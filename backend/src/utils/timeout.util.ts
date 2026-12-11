@@ -10,6 +10,8 @@ const DEFAULT_MEDIA_FETCH_TIMEOUT_MS = 10_000;
 // válidas que só chegam depois.
 const DEFAULT_SLOW_MEDIA_FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_LOCAL_PROCESS_TIMEOUT_MS = 20_000;
+const DEFAULT_EXTRACTOR_TIMEOUT_MS = 30_000;
+const DEFAULT_SPOTDL_TIMEOUT_MS = 300_000;
 
 function readTimeout(name: string, fallback: number, minimum: number = 100): number {
   const raw = process.env[name];
@@ -54,4 +56,12 @@ export function slowMediaFetchTimeoutMs(): number {
 
 export function localProcessTimeoutMs(): number {
   return readTimeout('LOCAL_PROCESS_TIMEOUT_MS', DEFAULT_LOCAL_PROCESS_TIMEOUT_MS, 1_000);
+}
+
+export function extractorTimeoutMs(): number {
+  return readTimeout('EXTRACTOR_TIMEOUT_MS', DEFAULT_EXTRACTOR_TIMEOUT_MS, 1_000);
+}
+
+export function spotdlTimeoutMs(): number {
+  return readTimeout('SPOTDL_TIMEOUT_MS', DEFAULT_SPOTDL_TIMEOUT_MS, 10_000);
 }

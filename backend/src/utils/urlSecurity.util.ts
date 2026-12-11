@@ -73,7 +73,7 @@ export const PLATFORM_RULES: Record<TrustedPlatform, PlatformRule> = {
   },
   capcut: {
     name: 'CapCut',
-    regex: /^(?:[a-zA-Z0-9-]+\.)*capcut\.com$/i,
+    regex: /^(?:[a-zA-Z0-9-]+\.)*(?:capcut\.com|capcutshare\.com)$/i,
     example: 'https://www.capcut.com/template-detail/...'
   },
   twitter: {
