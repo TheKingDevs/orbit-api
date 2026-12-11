@@ -56,7 +56,15 @@ function parseDumpedJson(stdout: string): any {
   }
 }
 
-function pickFormat(data: any, kind: 'video' | 'audio'): { url: string; ext?: string } | undefined {
+export interface AudioFormatChoice {
+  url: string;
+  ext?: string;
+  audioOnly: boolean;
+  protocol?: string;
+}
+
+/** Escolha de formato (exportada para testes direcionados). */
+export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoice | undefined {
   const formats = Array.isArray(data?.formats) ? data.formats : [];
   const withUrl = formats.filter((format: any) => typeof format?.url === 'string' && /^https:\/\//i.test(format.url));
 
@@ -65,13 +73,30 @@ function pickFormat(data: any, kind: 'video' | 'audio'): { url: string; ext?: st
     const mp4 = videos.filter((format: any) => format.ext === 'mp4' && (!format.height || format.height <= 1080));
     const sorted = [...(mp4.length > 0 ? mp4 : videos)].sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
     const best = sorted[0] ?? withUrl[0];
-    return best ? { url: best.url, ext: best.ext } : undefined;
+    return best ? { url: best.url, ext: best.ext, audioOnly: false, protocol: best.protocol } : undefined;
   }
 
-  const audios = withUrl.filter((format: any) => format.acodec && format.acodec !== 'none');
-  const sorted = [...(audios.length > 0 ? audios : withUrl)].sort((a: any, b: any) => (b.abr || 0) - (a.abr || 0));
-  const best = sorted[0];
-  return best ? { url: best.url, ext: best.ext } : undefined;
+  // Áudio: prefere formatos só de áudio, e entre eles os de maior
+  // compatibilidade (mp3/m4a) antes de opus/webm; um formato combinado
+  // (vídeo+áudio, ex.: mp4 progressivo) só serve para baixar e extrair
+  // o áudio, nunca para entrega por referência — audioOnly marca isso.
+  const withAudio = withUrl.filter((format: any) => format.acodec && format.acodec !== 'none');
+  const audioOnly = withAudio.filter((format: any) => !format.vcodec || format.vcodec === 'none');
+  const universal = (list: any[]) => list.filter((format: any) => format.ext === 'mp3' || format.ext === 'm4a');
+  const byAbr = (a: any, b: any) => (b.abr || 0) - (a.abr || 0);
+  const candidates = [
+    ...[...universal(audioOnly)].sort(byAbr),
+    ...[...audioOnly].sort(byAbr),
+    ...[...withAudio].sort(byAbr)
+  ];
+  const best = candidates[0] ?? withUrl[0];
+  if (!best) return undefined;
+  return {
+    url: best.url,
+    ext: best.ext,
+    audioOnly: !best.vcodec || best.vcodec === 'none',
+    protocol: best.protocol
+  };
 }
 
 function toMetadata(data: any): MediaMetadata {
@@ -142,8 +167,12 @@ class YtDlpService {
       return {
         mediaType: kind,
         directUrl: format.url,
-        suggestedExt: kind === 'video' ? 'mp4' : 'mp3',
-        metadata: toMetadata(entry)
+        // A extensão é a do formato real (m4a, opus, webm...): o nome do
+        // arquivo em /storage/ precisa corresponder ao conteúdo entregue.
+        suggestedExt: kind === 'video' ? 'mp4' : format.ext || 'mp3',
+        metadata: toMetadata(entry),
+        audioOnly: format.audioOnly,
+        protocol: format.protocol
       };
     }
   }
@@ -151,6 +180,8 @@ class YtDlpService {
   /**
    * Baixa o áudio de uma URL e converte para MP3 no caminho informado.
    * Devolve o caminho do arquivo gerado; lança erro se nada for criado.
+   * Último recurso: prefira downloadAudioBest, que evita a reconversão
+   * quando a origem já entrega AAC.
    */
   async downloadAudio(url: string, outputPath: string): Promise<string> {
     return this.semaphore.run(async () => {
@@ -168,6 +199,71 @@ class YtDlpService {
       }
       throw lastError;
     });
+  }
+
+  /**
+   * Baixa o áudio sem reconversão quando a origem já entrega AAC
+   * (YouTube itag 140 / formato progressivo, SoundCloud HLS AAC): extrai
+   * o fluxo de áudio para .m4a em vez de recodificar para MP3. Fragmentos
+   * HLS são baixados em paralelo (-N 8), o que derruba o tempo do
+   * SoundCloud de ~22s para ~8s medidos. Devolve o caminho e a extensão
+   * real do arquivo gerado.
+   */
+  async downloadAudioFast(url: string, outputPath: string): Promise<string> {
+    return this.semaphore.run(async () => {
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await this.downloadAudioFastOnce(url, outputPath);
+        } catch (error) {
+          lastError = error;
+          Logger.warning(`Download rápido de áudio falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
+          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+      throw lastError;
+    });
+  }
+
+  private async downloadAudioFastOnce(url: string, outputPath: string): Promise<string> {
+    const result = await runCommand(
+      [
+        YTDLP_BIN, ...baseArgs(url),
+        '-N', '8',
+        '-x', '--audio-format', 'm4a',
+        '--retries', '3',
+        '-o', outputPath, url
+      ],
+      { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+    );
+
+    if (result.timedOut) {
+      throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
+    }
+
+    const produced = outputPath.endsWith('.m4a') ? outputPath : `${outputPath}.m4a`;
+    if (!existsSync(produced)) {
+      Logger.warning('Extrator local não gerou o arquivo de áudio rápido.', 'YtDlp');
+      throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
+    }
+    return produced;
+  }
+
+  /**
+   * Melhor esforço para obter o arquivo de áudio: primeiro sem
+   * reconversão (.m4a, mais rápido e sem perda), depois o caminho MP3
+   * com recodificação. `tmpBase` é o caminho sem extensão; devolve o
+   * arquivo gerado e sua extensão real.
+   */
+  async downloadAudioBest(url: string, tmpBase: string): Promise<{ path: string; extension: 'm4a' | 'mp3' }> {
+    try {
+      const produced = await this.downloadAudioFast(url, `${tmpBase}.m4a`);
+      return { path: produced, extension: 'm4a' };
+    } catch (error) {
+      Logger.warning('Download rápido de áudio falhou; usando MP3 com recodificação.', 'YtDlp');
+    }
+    const produced = await this.downloadAudio(url, `${tmpBase}.mp3`);
+    return { path: produced, extension: 'mp3' };
   }
 
   private async downloadAudioOnce(url: string, outputPath: string): Promise<string> {

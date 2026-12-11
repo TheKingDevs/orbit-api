@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { DangerError } from '@errors/index';
-import { DownloaderService } from '@services/downloader.service';
+import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 
@@ -70,6 +70,9 @@ describe('origem pública dos links de storage', () => {
 
 describe('status de erros do provedor', () => {
   test('processDownload preserva o status 504 do provedor', async () => {
+    // O cache de downloads não pode mascarar o erro: garante que a
+    // chamada alcance o serviço e propague o status real.
+    clearResolvedDownloadCache();
     devWorldBRService.ytSearch = async () => {
       throw new DangerError('O serviço externo excedeu o tempo limite.', 504);
     };
