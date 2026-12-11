@@ -3,8 +3,12 @@
 const DEFAULT_PROVIDER_TIMEOUT_MS = 10_000;
 const DEFAULT_TRANSCRIPTION_TIMEOUT_MS = 60_000;
 const DEFAULT_TRANSCRIPTION_PROCESS_TIMEOUT_MS = 45_000;
-const DEFAULT_HORDE_TIMEOUT_MS = 10_000;
+const DEFAULT_HORDE_TIMEOUT_MS = 30_000;
 const DEFAULT_MEDIA_FETCH_TIMEOUT_MS = 10_000;
+// Fontes de mídia alternativas e lentas (ex.: mídia do TikTok) respondem
+// acima dos 10s do limite padrão; o limite maior evita descartar respostas
+// válidas que só chegam depois.
+const DEFAULT_SLOW_MEDIA_FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_LOCAL_PROCESS_TIMEOUT_MS = 20_000;
 
 function readTimeout(name: string, fallback: number, minimum: number = 100): number {
@@ -42,6 +46,10 @@ export function hordeTimeoutMs(): number {
 
 export function mediaFetchTimeoutMs(): number {
   return readTimeout('MEDIA_FETCH_TIMEOUT_MS', DEFAULT_MEDIA_FETCH_TIMEOUT_MS, 500);
+}
+
+export function slowMediaFetchTimeoutMs(): number {
+  return readTimeout('SLOW_MEDIA_FETCH_TIMEOUT_MS', DEFAULT_SLOW_MEDIA_FETCH_TIMEOUT_MS, 1_000);
 }
 
 export function localProcessTimeoutMs(): number {
