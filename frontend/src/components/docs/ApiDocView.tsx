@@ -50,9 +50,15 @@ interface PlaygroundValues {
   backgroundColor: string;
   textColor: string;
   position: PlaygroundPosition;
+  effect: string;
+  fontSize: string;
+  duration: string;
+  fps: string;
 }
 
 type PlaygroundKind = DocPlayground;
+
+const EFFECT_OPTIONS = ["pulse", "wave", "typing", "rainbow", "glow", "zoomin"];
 
 const COLOR_OPTIONS = [
   "#ffffff",
@@ -111,7 +117,11 @@ function playgroundDefaults(kind: PlaygroundKind, username: string): PlaygroundV
     text: canvas ? "" : plainSticker ? "Orbit API" : "Nem judas mentiu tanto assim",
     backgroundColor: plainSticker ? "#0f172a" : "#ffffff",
     textColor: plainSticker ? "#ffffff" : "#000000",
-    position: canvas || plainSticker ? "center" : "left"
+    position: canvas || plainSticker ? "center" : "left",
+    effect: kind === "abrat" ? "zoomin" : "pulse",
+    fontSize: "72",
+    duration: "3",
+    fps: "12"
   };
 }
 
@@ -135,6 +145,10 @@ function buildPreviewUrl(kind: PlaygroundKind, values: PlaygroundValues): string
   params.set("backgroundColor", values.backgroundColor);
   params.set("textColor", values.textColor);
   params.set("position", values.position);
+  if (values.effect.trim()) params.set("effect", values.effect.trim());
+  if (values.fontSize.trim()) params.set("fontSize", values.fontSize.trim());
+  if (values.duration.trim()) params.set("duration", values.duration.trim());
+  if (values.fps.trim()) params.set("fps", values.fps.trim());
   params.set("preview", "docs");
   params.set("_ts", String(Date.now()));
 
@@ -171,6 +185,10 @@ function buildExample(
       query.set("backgroundColor", values.backgroundColor);
       query.set("textColor", values.textColor);
       query.set("position", values.position);
+      if (values.effect.trim()) query.set("effect", values.effect.trim());
+      if (values.fontSize.trim()) query.set("fontSize", values.fontSize.trim());
+      if (values.duration.trim()) query.set("duration", values.duration.trim());
+      if (values.fps.trim()) query.set("fps", values.fps.trim());
     }
   } else {
     for (const param of doc.params) {
@@ -214,6 +232,40 @@ function buildExample(
   }
 
   if (method === "POST") {
+    const hasFileParam = doc.params.some((param) => param.type === "file");
+
+    if (!hasFileParam) {
+      // POST JSON (ex.: resumir texto): o corpo é JSON, não FormData.
+      const bodyFields: Record<string, string> = {};
+      for (const param of doc.params) {
+        if (param.type === "header" || param.name === "apikey" || param.name === "token" || param.type === "file") continue;
+        const example = doc.example?.[param.name];
+        const value = example ?? (param.required ? sampleValue(param) : null);
+        if (value) bodyFields[param.name] = value;
+      }
+      const bodyLines = Object.entries(bodyFields)
+        .map(([name, value]) => `      ${name}: ${JSON.stringify(value)}`)
+        .join(",\n");
+      return [
+        "const response = await fetch(",
+        `  "${url}",`,
+        "  {",
+        '    method: "POST",',
+        "    headers: {",
+        '      "Content-Type": "application/json",',
+        `      "x-apikey": \`${token}\``,
+        "    },",
+        "    body: JSON.stringify({",
+        bodyLines,
+        "    }),",
+        "  }",
+        ");",
+        "",
+        `const data = await response.${responseType}();`,
+        "console.log(data);"
+      ].join("\n");
+    }
+
     return [
       "const body = new FormData();",
       'body.append("file", fileInput.files[0]);',
@@ -516,6 +568,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
                         onChange={(event) => updateValue("username", event.target.value)}
                         placeholder="Fulano"
                         autoComplete="off"
+                        maxLength={100}
                       />
                       <Field
                         label="Título"
@@ -523,6 +576,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
                         onChange={(event) => updateValue("title", event.target.value)}
                         placeholder="Bem-vindo!"
                         autoComplete="off"
+                        maxLength={200}
                       />
                       <div className="sm:col-span-2">
                         <Field
@@ -531,6 +585,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
                           onChange={(event) => updateValue("subtitle", event.target.value)}
                           placeholder="Seja bem-vindo ao nosso grupo"
                           autoComplete="off"
+                          maxLength={200}
                         />
                       </div>
                       <Field
@@ -593,6 +648,52 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
                             </button>
                           ))}
                         </div>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-1.5 block text-xs font-medium text-zinc-500">Efeito</span>
+                          <select
+                            value={values.effect}
+                            onChange={(event) => updateValue("effect", event.target.value)}
+                            className="h-11 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0e] px-3 text-sm text-white outline-none transition focus:border-white/20"
+                          >
+                            {EFFECT_OPTIONS.map((effect) => (
+                              <option key={effect} value={effect}>
+                                {effect}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <Field
+                          label="Tamanho da fonte (16–120)"
+                          type="number"
+                          min={16}
+                          max={120}
+                          value={values.fontSize}
+                          onChange={(event) => updateValue("fontSize", event.target.value)}
+                          placeholder="72"
+                          autoComplete="off"
+                        />
+                        <Field
+                          label="Duração em segundos (1–8)"
+                          type="number"
+                          min={1}
+                          max={8}
+                          value={values.duration}
+                          onChange={(event) => updateValue("duration", event.target.value)}
+                          placeholder="3"
+                          autoComplete="off"
+                        />
+                        <Field
+                          label="Quadros por segundo (5–20)"
+                          type="number"
+                          min={5}
+                          max={20}
+                          value={values.fps}
+                          onChange={(event) => updateValue("fps", event.target.value)}
+                          placeholder="12"
+                          autoComplete="off"
+                        />
                       </div>
                     </div>
                   )}

@@ -42,11 +42,6 @@ interface PinItem {
   uploader: string | null;
 }
 
-interface MediaLink {
-  url: string;
-  quality: string;
-}
-
 function asObject(value: unknown): JsonObject | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as JsonObject)
@@ -161,16 +156,15 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
     case "pinterest":
       return [
         {
-          name: "query",
-          label: "Pesquisar pins",
-          placeholder: "gatos",
-          hint: "Se preenchido, a busca por termo tem prioridade."
+          name: "url",
+          label: "URL do pin",
+          placeholder: "https://br.pinterest.com/pin/..."
         },
         {
-          name: "url",
-          label: "Ou baixar por URL",
-          placeholder: "https://br.pinterest.com/pin/...",
-          hint: "Limpe a pesquisa acima para usar a URL."
+          name: "type",
+          label: "Tipo de mídia",
+          placeholder: "image, gif ou video",
+          hint: "Padrão: image"
         }
       ];
     case "shazam":
@@ -187,22 +181,6 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "url",
           label: "URL do post",
           placeholder: "https://www.tiktok.com/@usuario/photo/..."
-        }
-      ];
-    case "video":
-      return [
-        {
-          name: "url",
-          label: "URL do vídeo",
-          placeholder: "https://www.facebook.com/watch/?v=..."
-        }
-      ];
-    case "audio":
-      return [
-        {
-          name: "url",
-          label: "URL da faixa",
-          placeholder: "https://soundcloud.com/usuario/faixa"
         }
       ];
     case "download": {
@@ -223,14 +201,6 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         }
       ];
     }
-    case "ytdl":
-      return [
-        {
-          name: "url",
-          label: "URL do vídeo",
-          placeholder: "https://www.youtube.com/watch?v=..."
-        }
-      ];
     case "media":
       if (doc.slug.includes("play-audio")) {
         return [
@@ -274,6 +244,42 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           }
         ];
       }
+      if (doc.slug.includes("facebook")) {
+        return [
+          {
+            name: "url",
+            label: "URL do vídeo do Facebook",
+            placeholder: "https://www.facebook.com/.../videos/..."
+          }
+        ];
+      }
+      if (doc.slug.includes("soundcloud")) {
+        return [
+          {
+            name: "url",
+            label: "URL da faixa",
+            placeholder: "https://soundcloud.com/usuario/faixa"
+          }
+        ];
+      }
+      if (doc.slug.includes("spotify")) {
+        return [
+          {
+            name: "url",
+            label: "URL da faixa",
+            placeholder: "https://open.spotify.com/track/..."
+          }
+        ];
+      }
+      if (doc.slug.includes("capcut")) {
+        return [
+          {
+            name: "url",
+            label: "URL do template",
+            placeholder: "https://www.capcut.com/template-detail/..."
+          }
+        ];
+      }
       return [
         {
           name: "url",
@@ -298,6 +304,12 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "format",
           label: "Formato de saída",
           placeholder: "png ou webp"
+        },
+        {
+          name: "size",
+          label: "Tamanho máximo",
+          placeholder: "16 a 2048",
+          hint: "Opcional."
         }
       ];
     case "transcribe":
@@ -338,17 +350,11 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
     case "youtube":
       return { query: "gatos fofos" };
     case "pinterest":
-      return { query: "gatos" };
+      return { url: "https://br.pinterest.com/pin/769834130090232508/", type: "image" };
     case "shazam":
       return { audioUrl: SHAZAM_SAMPLE };
-    case "video":
-      return { url: "https://www.facebook.com/watch/?v=10153231379946729" };
-    case "audio":
-      return { url: SOUNDCLOUD_SAMPLE };
     case "download":
       return {};
-    case "ytdl":
-      return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" };
     case "media":
       if (doc.slug.includes("play-audio")) {
         return { name: "Shape of You" };
@@ -365,6 +371,18 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
       if (doc.slug.some((slug) => slug.includes("tiktok"))) {
         return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };
       }
+      if (doc.slug.includes("facebook")) {
+        return { url: "https://www.facebook.com/cnn/videos/10155529876156509/" };
+      }
+      if (doc.slug.includes("soundcloud")) {
+        return { url: SOUNDCLOUD_SAMPLE };
+      }
+      if (doc.slug.includes("spotify")) {
+        return { url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" };
+      }
+      if (doc.slug.includes("capcut")) {
+        return { url: "https://www.capcut.com/template-detail/7558294474535750973" };
+      }
       return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" };
     case "tiktok-images":
       return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };
@@ -372,7 +390,8 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
       return {
         url: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400",
         effect: "circle",
-        format: "png"
+        format: "png",
+        size: "512"
       };
     case "transcribe":
       return { language: "auto" };
@@ -834,116 +853,6 @@ function PinterestResult({ data }: { data: unknown }) {
   );
 }
 
-function FacebookResult({ data }: { data: unknown }) {
-  const links: MediaLink[] = [];
-
-  for (const entry of getArray(data, "videos")) {
-    const video = asObject(entry);
-    const hd = getText(video, "hd");
-    const normal = getText(video, "normal") ?? getText(video, "sd");
-
-    if (hd) links.push({ url: hd, quality: "HD" });
-    if (normal && normal !== hd) links.push({ url: normal, quality: "SD" });
-  }
-
-  if (links.length === 0) {
-    return <EmptyResult message="O Facebook não retornou links de vídeo para esta publicação." />;
-  }
-
-  return (
-    <div className="space-y-3">
-      {links.map((link) => (
-        <div
-          key={link.url}
-          className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]"
-        >
-          <video controls src={link.url} className="aspect-video w-full bg-black" />
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3">
-            <span className="text-xs text-zinc-500">Qualidade {link.quality}</span>
-            <a
-              href={link.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-violet-300 transition hover:text-violet-200"
-            >
-              Abrir vídeo
-              <Icon name="chevron" className="h-3.5 w-3.5" />
-            </a>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function SoundCloudResult({ data }: { data: unknown }) {
-  const track = asObject(get(data, "data"));
-
-  if (!track) {
-    return <EmptyResult message="O SoundCloud não retornou informações para esta faixa." />;
-  }
-
-  const title = getText(track, "title") ?? "Faixa do SoundCloud";
-  const thumbnail = getText(track, "thumbnail");
-  const audio = getText(track, "audio") ?? getText(track, "downloadMp3");
-  const downloadMp3 = getText(track, "downloadMp3");
-  const downloadArtwork = getText(track, "downloadArtwork");
-
-  return (
-    <div className="flex flex-col gap-4 rounded-xl border border-white/[0.07] bg-[#151517] p-4 sm:flex-row">
-      <div className="relative h-36 w-36 shrink-0 overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03]">
-        {thumbnail ? (
-          <RemoteImage src={thumbnail} alt={title} />
-        ) : (
-          <div className="flex h-full items-center justify-center text-zinc-600">
-            <Icon name="mic" className="h-8 w-8" />
-          </div>
-        )}
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-violet-300">
-          SoundCloud
-        </p>
-        <h3 className="mt-1 text-lg font-semibold text-white">{title}</h3>
-
-        {audio ? (
-          <audio controls preload="none" src={audio} className="mt-4 h-9 w-full">
-            Seu navegador não suporta a reprodução de áudio.
-          </audio>
-        ) : (
-          <p className="mt-3 text-xs text-zinc-500">
-            O provedor não retornou um link de áudio direto para esta faixa.
-          </p>
-        )}
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          {downloadMp3 && (
-            <a
-              href={downloadMp3}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
-            >
-              Baixar MP3
-            </a>
-          )}
-          {downloadArtwork && (
-            <a
-              href={downloadArtwork}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-400 transition hover:border-violet-400/30 hover:text-violet-200"
-            >
-              Baixar capa
-            </a>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function toApiPath(url: string): string {
   try {
     const parsed = new URL(url, window.location.origin);
@@ -1215,13 +1124,8 @@ function PreviewResult({
       return <TikTokImagesResult data={data} />;
     case "pinterest":
       return <PinterestResult data={data} />;
-    case "video":
-      return <FacebookResult data={data} />;
-    case "audio":
-      return <SoundCloudResult data={data} />;
     case "download":
       return <JsonFallback data={data} />;
-    case "ytdl":
     case "media":
       return <MediaResult data={data} />;
     case "effects":
@@ -1431,7 +1335,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
           fileBlob = await sampleRes.blob();
         }
         const formData = new FormData();
-        formData.append("file", fileBlob, "sticker.webp");
+        formData.append("file", fileBlob, "sticker.png");
         const data = await apiFetch<{ blobUrl: string }>("/api/utility/to-gif", {
           method: "POST",
           body: formData
@@ -1459,6 +1363,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         if (values.url?.trim()) params.set("url", values.url.trim());
         if (values.effect?.trim()) params.set("effect", values.effect.trim());
         if (values.format?.trim()) params.set("format", values.format.trim());
+        if (values.size?.trim()) params.set("size", values.size.trim());
         params.set("preview", "docs");
 
         const data = await apiFetch<{ blobUrl: string }>(`${doc.path}?${params.toString()}`);
@@ -1478,11 +1383,11 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     const params = new URLSearchParams();
 
     if (preview === "pinterest") {
-      const query = values.query?.trim();
       const url = values.url?.trim();
+      const type = values.type?.trim();
 
-      if (query) params.set("query", query);
-      else if (url) params.set("url", url);
+      if (url) params.set("url", url);
+      if (type) params.set("type", type);
     } else {
       for (const field of fields) {
         const value = values[field.name]?.trim();
@@ -1606,7 +1511,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         {preview === "to-gif" && (
           <div className="rounded-xl border border-white/[0.08] bg-[#0c0c0e] p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-zinc-400">Imagem WebP para converter</span>
+              <span className="text-xs font-medium text-zinc-400">Imagem para converter</span>
               <span className="text-[11px] text-zinc-500 truncate max-w-[200px]">
                 {selectedFile ? selectedFile.name : "Nenhum arquivo (usará sticker de exemplo)"}
               </span>
