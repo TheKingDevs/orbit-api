@@ -13,7 +13,7 @@ export async function stickerAttpRoute(req: Request, url: URL): Promise<Response
     headers: {
       'Content-Type': 'image/gif',
       'Content-Length': String(gifBuffer.length),
-      'Cache-Control': 'public, max-age=86400'
+      'Cache-Control': 'private, max-age=86400'
     }
   });
 }

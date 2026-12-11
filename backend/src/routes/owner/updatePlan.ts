@@ -18,7 +18,9 @@ export async function updatePlanRoute(req: Request, url: URL): Promise<Response>
     ? await req.json().catch(() => null) as Record<string, unknown> | null
     : null;
 
-  const targetApiKeyRaw = body?.targetApiKey ?? body?.targetToken ?? url.searchParams.get('targetApiKey') ?? url.searchParams.get('targetToken');
+  // A chave-alvo só é aceita no corpo JSON, nunca na query string
+  // (chaves em URL vazam para logs e histórico).
+  const targetApiKeyRaw = body?.targetApiKey ?? body?.targetToken;
   const planRaw = body?.plan ?? url.searchParams.get('plan') ?? 'free';
 
   if (typeof targetApiKeyRaw !== 'string' || !targetApiKeyRaw.trim()) {

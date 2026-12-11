@@ -27,6 +27,15 @@ interface RateLimitTracker {
 const MAX_RATE_LIMIT_TRACKERS = 50_000;
 const RATE_LIMIT_TRACKER_TTL_MS = 60 * 60 * 1000;
 const RATE_LIMIT_CLEANUP_INTERVAL_MS = 60 * 1000;
+
+// IP da conexão direta de cada requisição, registrado pelo servidor HTTP.
+// Usado para identificar o cliente quando não há proxy confiável no caminho.
+const requestSocketIps = new WeakMap<Request, string>();
+
+/** Registra o IP da conexão direta de uma requisição (fornecido pelo servidor). */
+export function bindRequestSocketIp(req: Request, socketIp?: string): void {
+  if (socketIp) requestSocketIps.set(req, socketIp);
+}
 const LEGACY_AUTOBAN_REASON = 'Banido permanentemente por 3 tentativas de ataques DDoS / RateLimit violado.';
 export const FREE_DAILY_LIMIT = 100;
 export const BASIC_MONTHLY_LIMIT = 1500;
@@ -311,12 +320,31 @@ class UserDatabase implements IUserService {
     const isProduction = process.env.NODE_ENV === 'production';
     const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
 
+    // Sem chave configurada em ambiente, nenhuma conta recebe chave conhecida:
+    // em produção a conta nem é semeada; fora de produção é gerada uma chave
+    // aleatória e efêmera para esta execução (nunca registrada em log).
+    let generatedDevKeys = false;
+    const resolveKey = (envValue: string | undefined): string => {
+      const value = envValue?.trim();
+      if (value) return value;
+      if (isProduction) return '';
+      generatedDevKeys = true;
+      return `orb_${randomBytes(24).toString('hex')}`;
+    };
+
+    const ownerKey = ownerEmail ? resolveKey(process.env.OWNER_API_KEY) : '';
+    const adminKey = resolveKey(process.env.ADMIN_API_KEY);
+    const publicKey = resolveKey(process.env.PUBLIC_API_KEY);
+    if (generatedDevKeys) {
+      Logger.warning('Chaves de desenvolvimento foram geradas para esta execução; configure as variáveis de ambiente para chaves estáveis.', 'Seed');
+    }
+
     const seeds: User[] = [
       ...(ownerEmail ? [{
         id: 'usr-owner-01',
         email: ownerEmail,
-        apiKey: process.env.OWNER_API_KEY ?? (isProduction ? '' : 'secret-owner-token'),
-        token: process.env.OWNER_API_KEY ?? (isProduction ? '' : 'secret-owner-token'),
+        apiKey: ownerKey,
+        token: ownerKey,
         plan: 'gold' as const,
         role: 'owner' as const,
         dailyRequests: 0,
@@ -329,8 +357,8 @@ class UserDatabase implements IUserService {
       {
         id: 'usr-admin-01',
         email: 'admin@orbit.com',
-        apiKey: process.env.ADMIN_API_KEY ?? (isProduction ? '' : 'secret-admin-token'),
-        token: process.env.ADMIN_API_KEY ?? (isProduction ? '' : 'secret-admin-token'),
+        apiKey: adminKey,
+        token: adminKey,
         plan: 'basic',
         role: 'admin',
         dailyRequests: 0,
@@ -343,8 +371,8 @@ class UserDatabase implements IUserService {
       {
         id: 'usr-free-01',
         email: 'user@free.com',
-        apiKey: process.env.PUBLIC_API_KEY ?? (isProduction ? '' : 'public-token'),
-        token: process.env.PUBLIC_API_KEY ?? (isProduction ? '' : 'public-token'),
+        apiKey: publicKey,
+        token: publicKey,
         plan: 'free',
         role: 'public',
         dailyRequests: 0,
@@ -990,13 +1018,19 @@ class UserDatabase implements IUserService {
     };
   }
 
-  public generateFingerprint(req: Request): string {
-    // Render overwrites CF-Connecting-IP at its edge. Do not trust client-controlled X-Forwarded-For.
-    const cfIp = req.headers.get('cf-connecting-ip') || 'unknown-client';
+  public generateFingerprint(req: Request, socketIp?: string): string {
+    // Só confie em cf-connecting-ip atrás de proxy conhecido (mesma condição
+    // usada no limite de autenticação); sem proxy confiável, use o IP da
+    // conexão direta. Nunca confie em X-Forwarded-For controlado pelo cliente.
+    const trustedProxy = process.env.RENDER === 'true';
+    const directIp = socketIp?.trim() || requestSocketIps.get(req) || '';
+    const clientIp = trustedProxy
+      ? req.headers.get('cf-connecting-ip')?.trim() || directIp || 'unknown-client'
+      : directIp || 'unknown-client';
     const userAgent = req.headers.get('user-agent') || 'unknown-ua';
     const acceptLang = req.headers.get('accept-language') || 'unknown-lang';
     const acceptEnc = req.headers.get('accept-encoding') || 'unknown-enc';
-    const rawSignature = `${cfIp}|${userAgent}|${acceptLang}|${acceptEnc}`;
+    const rawSignature = `${clientIp}|${userAgent}|${acceptLang}|${acceptEnc}`;
     return `fp_${createHash('sha256').update(rawSignature).digest('hex')}`;
   }
 

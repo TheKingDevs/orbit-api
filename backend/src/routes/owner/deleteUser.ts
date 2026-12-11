@@ -1,4 +1,4 @@
-import { InvalidParameterError } from '@errors/index';
+import { ForbiddenError, InvalidParameterError, NotFoundError } from '@errors/index';
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import { db } from '@utils/db.util';
 
@@ -20,6 +20,14 @@ export async function deleteUserRoute(req: Request, url: URL): Promise<Response>
   }
 
   const normalizedId = userIdToDelete.trim();
+  const target = db.findById(normalizedId);
+  if (!target) throw new NotFoundError('Usuário não encontrado.');
+  if (target.id === ownerUser.id) {
+    throw new ForbiddenError('Você não pode excluir a sua própria conta.');
+  }
+  if (target.role === 'owner') {
+    throw new ForbiddenError('Você não pode excluir a conta de outro owner.');
+  }
   const deleted = await db.deleteUserById(normalizedId);
 
   return Response.json({

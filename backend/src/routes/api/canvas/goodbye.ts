@@ -13,7 +13,7 @@ export async function canvasGoodbyeRoute(req: Request, url: URL): Promise<Respon
   return new Response(imageBuffer as unknown as BodyInit, {
     headers: {
       'Content-Type': 'image/png',
-      'Cache-Control': 'public, max-age=86400'
+      'Cache-Control': 'private, max-age=86400'
     }
   });
 }

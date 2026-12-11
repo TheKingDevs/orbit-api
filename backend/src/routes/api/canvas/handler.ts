@@ -150,7 +150,7 @@ export async function processImageRoute(
       'Content-Type': contentTypeOutput,
       'Content-Length': String(output.length),
       'Content-Disposition': `inline; filename="orbit-sticker.${format}"`,
-      'Cache-Control': 'public, max-age=3600'
+      'Cache-Control': 'private, max-age=3600'
     }
   });
 }
