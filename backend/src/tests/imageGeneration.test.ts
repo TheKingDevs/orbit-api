@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { existsSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
-import { imageGenerationRoute, imageGenerationStatusRoute, resetImageGenerationPacing } from '@routes/api/ai/image';
+import { imageGenerationRoute } from '@routes/api/ai/image';
+import { getImageJobRoute } from '@routes/api/ai/imageJobs';
+import { resetImageGenerationPacing } from '@services/imageGeneration.service';
 import { db } from '@utils/db.util';
 import type { User } from '@models/User';
 
@@ -180,10 +182,10 @@ describe('geração de imagem síncrona', () => {
     await expect(imageGenerationRoute(imageRequest({ prompt: 'x' }))).rejects.toMatchObject({ statusCode: 502 });
   });
 
-  test('consulta de status antiga devolve 410', async () => {
-    const req = new Request('http://localhost:3101/api/ai/image/status?id=abc', {
+  test('consulta de status antiga não existe mais: trabalho desconhecido devolve 404', async () => {
+    const req = new Request('http://localhost:3101/api/ai/image/jobs/inexistente', {
       headers: { 'x-apikey': apiKey, 'user-agent': userAgent }
     });
-    await expect(imageGenerationStatusRoute(req, new URL(req.url))).rejects.toMatchObject({ statusCode: 410 });
+    await expect(getImageJobRoute(req, new URL(req.url))).rejects.toMatchObject({ statusCode: 404 });
   });
 });
