@@ -5,6 +5,9 @@ import type { IOcrService, OcrResult } from '@interface/IOcr';
 import type { TranscribeLanguage } from '@apptypes/transcribe.type';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
+import { Semaphore } from '@utils/semaphore.util';
+
+const ocrSemaphore = new Semaphore(2);
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
@@ -23,6 +26,10 @@ function detectImageFormat(data: Buffer): string | undefined {
 
 class OcrServiceImpl implements IOcrService {
   async recognize(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
+    return ocrSemaphore.run(() => this.recognizeInternal(data, language));
+  }
+
+  private async recognizeInternal(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
     if (data.byteLength === 0) {
       throw new InvalidParameterError('A imagem enviada está vazia.');
     }

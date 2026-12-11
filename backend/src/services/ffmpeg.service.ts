@@ -1,12 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { CanvasEffect, ImageFormat, MirrorDirection } from '@apptypes/canvasEffects.type';
 import { getTempDir } from '@utils/temp.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import { localProcessTimeoutMs, mediaFetchTimeoutMs } from '@utils/timeout.util';
+import { Semaphore } from '@utils/semaphore.util';
+import { readBodyWithLimit } from '@utils/responseLimit.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
+const ffmpegSemaphore = new Semaphore(4);
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const CIRCLE_ALPHA_FILTER = `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(W/2)*(W/2)),255,0)'`;
 
@@ -76,6 +79,14 @@ class FfmpegServiceImpl {
   }
 
   async processBuffer(
+    source: Uint8Array,
+    effects: CanvasEffect[] = [],
+    options: FfmpegOptions = {}
+  ): Promise<Buffer> {
+    return ffmpegSemaphore.run(() => this.processBufferInternal(source, effects, options));
+  }
+
+  private async processBufferInternal(
     source: Uint8Array,
     effects: CanvasEffect[] = [],
     options: FfmpegOptions = {}
@@ -158,7 +169,7 @@ class FfmpegServiceImpl {
         );
       }
 
-      const output = readFileSync(outputPath);
+      const output = Buffer.from(await Bun.file(outputPath).arrayBuffer());
 
       if (output.length === 0) {
         throw new DangerError('ffmpeg não gerou a imagem processada.');
@@ -264,7 +275,7 @@ class FfmpegServiceImpl {
       throw new InvalidParameterError('A imagem excede o limite de 20 MB.');
     }
 
-    const buffer = new Uint8Array(await response.arrayBuffer());
+    const buffer = await readBodyWithLimit(response, MAX_INPUT_BYTES);
 
     if (buffer.byteLength > MAX_INPUT_BYTES) {
       throw new InvalidParameterError('A imagem excede o limite de 20 MB.');

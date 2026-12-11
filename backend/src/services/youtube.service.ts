@@ -1,5 +1,14 @@
 import { Logger } from '@utils/logger';
 import { providerTimeoutMs } from '@utils/timeout.util';
+import { TtlCache } from '@utils/ttlCache.util';
+import { readTextWithLimit } from '@utils/responseLimit.util';
+
+const searchCache = new TtlCache<YouTubeSearchResponse>(60 * 1000, 200);
+
+/** Invalida o cache de busca (ex.: testes ou mudança de comportamento). */
+export function clearYoutubeSearchCache(): void {
+  searchCache.clear();
+}
 
 export interface YouTubeSearchItem {
   tipo: 'video';
@@ -228,6 +237,10 @@ export async function youtubeSearchDirect(query: string, limit = 20): Promise<Yo
     return { status: 200, query: q, total: 0, resultados: [], data: [], results: [] };
   }
 
+  const cacheKey = `${q.toLowerCase()}|${Math.max(1, Math.min(limit, 50))}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached) return cached;
+
   const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=pt&gl=BR`;
   const controller = new AbortController();
   const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
@@ -247,7 +260,7 @@ export async function youtubeSearchDirect(query: string, limit = 20): Promise<Yo
       throw new Error(`YouTube search returned ${res.status}`);
     }
 
-    const html = await res.text();
+    const html = await readTextWithLimit(res, 10 * 1024 * 1024);
     const data = extractYtInitialData(html);
     if (!data) {
       throw new Error('Não foi possível extrair dados da busca do YouTube.');
@@ -258,7 +271,7 @@ export async function youtubeSearchDirect(query: string, limit = 20): Promise<Yo
     collectVideoRenderers(data, out, seen);
     const resultados = out.slice(0, Math.max(1, Math.min(limit, 50)));
 
-    return {
+    const response: YouTubeSearchResponse = {
       status: 200,
       query: q,
       total: resultados.length,
@@ -266,6 +279,9 @@ export async function youtubeSearchDirect(query: string, limit = 20): Promise<Yo
       data: resultados,
       results: resultados,
     };
+    // Só resultados válidos entram no cache; erro nunca é cacheado.
+    if (resultados.length > 0) searchCache.set(cacheKey, response);
+    return response;
   } catch (error: any) {
     Logger.warning(`Busca direta YouTube falhou: ${error?.message || error}`, 'YouTubeSearch');
     throw error;
