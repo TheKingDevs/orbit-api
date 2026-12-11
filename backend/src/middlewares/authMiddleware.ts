@@ -93,6 +93,10 @@ export function sessionAuthMiddleware(req: Request, requiredRoles?: UserRole[]):
     throw new AccountSuspendedError(`Esta conta está suspensa${sessionUser.suspensionType === 'temporary' ? ' temporariamente' : ' permanentemente'}. Motivo: ${(sessionUser.suspensionReason || 'Violação das diretrizes').slice(0, 500)}`, sessionUser.suspensionType !== 'temporary');
   }
 
+  // Mesmo teto por sessão aplicado às rotas por chave: limita rajadas sem
+  // consumir a cota do plano (o login não passa por aqui).
+  db.checkRateLimitAndDDoS(sessionUser, `session:${authenticated.sessionHash}`, db.generateFingerprint(req));
+
   db.refreshUserPlan(sessionUser);
 
   if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(sessionUser.role)) {
