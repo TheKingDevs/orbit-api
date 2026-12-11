@@ -94,6 +94,25 @@ class YtDlpService {
 
   async resolve(url: string, kind: 'video' | 'audio'): Promise<ResolvedMedia> {
     return this.semaphore.run(async () => {
+      // A resposta do YouTube varia por requisição a partir de IPs de
+      // nuvem (às vezes sem formatos reproduzíveis): retenta a extração
+      // poucas vezes antes de desistir.
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await this.resolveOnce(url, kind);
+        } catch (error) {
+          lastError = error;
+          Logger.warning(`Extração local falhou (tentativa ${attempt + 1}/3).`, 'YtDlp');
+          if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+      throw lastError;
+    });
+  }
+
+  private async resolveOnce(url: string, kind: 'video' | 'audio'): Promise<ResolvedMedia> {
+    {
       const result = await runCommand(
         [YTDLP_BIN, ...baseArgs(url), '--dump-single-json', url],
         { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
@@ -126,7 +145,7 @@ class YtDlpService {
         suggestedExt: kind === 'video' ? 'mp4' : 'mp3',
         metadata: toMetadata(entry)
       };
-    });
+    }
   }
 
   /**
@@ -135,6 +154,24 @@ class YtDlpService {
    */
   async downloadAudio(url: string, outputPath: string): Promise<string> {
     return this.semaphore.run(async () => {
+      // Mesma variação por requisição do YouTube: retenta o download
+      // poucas vezes antes de desistir.
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await this.downloadAudioOnce(url, outputPath);
+        } catch (error) {
+          lastError = error;
+          Logger.warning(`Download de áudio falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
+          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+      throw lastError;
+    });
+  }
+
+  private async downloadAudioOnce(url: string, outputPath: string): Promise<string> {
+    {
       const result = await runCommand(
         [
           YTDLP_BIN, ...baseArgs(url),
@@ -155,7 +192,7 @@ class YtDlpService {
         throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
       }
       return produced;
-    });
+    }
   }
 
   /** Busca no YouTube e devolve o primeiro resultado com duração. */

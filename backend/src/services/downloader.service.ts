@@ -7,11 +7,13 @@ import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecuri
 import { devWorldBRService } from '@services/devworldbr.service';
 import { cobaltService } from '@services/cobalt.service';
 import { ytDlpService } from '@services/ytdlp.service';
+import { invidiousService } from '@services/invidious.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { join } from 'node:path';
+import { createWriteStream, unlinkSync } from 'node:fs';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
@@ -35,25 +37,17 @@ class BaseDownloaderService implements IDownloaderService {
           if (!videoUrl) throw new WarningError('Não foi possível encontrar o vídeo para o nome informado.', 404);
 
           const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
-          const sourceUrl = devWorldBRService.youtubeMediaSource(videoUrl, mediaType);
-          const downloaded = await storageService.registerRemote(
-            sourceUrl,
-            mediaType,
-            mediaType === 'audio' ? 'mp3' : 'mp4'
-          );
           const title = item?.titulo || item?.title || name.trim();
           const thumbnail = item?.imagen || item?.thumbnail;
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return {
-            success: true,
-            message: this.successMessage(mediaType),
-            mediaType,
-            downloadUrl: `${baseUrl}/storage/${downloaded.filename}`,
-            thumbnail,
-            metadata: { title, duration, author, thumbnail }
-          };
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail });
+        }
+
+        if (platform === 'youtube' && url) {
+          const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
+          return this.downloadYouTube(url, mediaType, baseUrl, {});
         }
 
         if (platform === 'tiktok') {
@@ -168,6 +162,10 @@ class BaseDownloaderService implements IDownloaderService {
 
       validateSafeUrl(url, { platform: platform as TrustedPlatform, fieldName: 'url' });
 
+      if (platform === 'youtube') {
+        return ytDlpService.resolve(url, type === 'audio' ? 'audio' : 'video');
+      }
+
       const resolved = await this.resolveWithDevWorld(url, type, platform);
 
       return {
@@ -194,6 +192,278 @@ class BaseDownloaderService implements IDownloaderService {
     if (typeof value !== 'string') return 0;
     const parts = value.split(':').map(Number);
     return parts.every(Number.isFinite) ? parts.reduce((total, part) => total * 60 + part, 0) : 0;
+  }
+
+  /**
+   * Baixa vídeo/áudio do YouTube pelo extrator local (sem chave, sem
+   * conta): vídeo resolve a URL direta e é entregue por referência,
+   * áudio é baixado e convertido para MP3 agora (mesmo modelo do
+   * SoundCloud), porque o link direto expira rápido e o formato varia.
+   * Se o extrator local falhar (resposta do YouTube sem formatos
+   * reproduzíveis a partir de IPs de nuvem), usa o espelho público de
+   * vídeos como fallback, baixando e juntando os fluxos com ffmpeg.
+   */
+  private async downloadYouTube(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata
+  ): Promise<DownloadResponseDTO> {
+    if (mediaType === 'audio') {
+      try {
+        const tmpPath = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp3`);
+        const [metadata, produced] = await Promise.all([
+          ytDlpService.resolve(videoUrl, 'audio').then(
+            resolved => resolved.metadata,
+            () => fallbackMeta
+          ),
+          ytDlpService.downloadAudio(videoUrl, tmpPath)
+        ]);
+        const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
+        const meta = this.mergeMeta(fallbackMeta, metadata);
+        return {
+          success: true,
+          message: this.successMessage('audio'),
+          mediaType: 'audio',
+          downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+          thumbnail: meta.thumbnail,
+          metadata: {
+            title: meta.title || 'YouTube Audio',
+            duration: meta.duration || 0,
+            author: meta.author || 'YouTube',
+            thumbnail: meta.thumbnail
+          }
+        };
+      } catch (error) {
+        Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
+        return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
+      }
+    }
+
+    try {
+      const resolved = await ytDlpService.resolve(videoUrl, 'video');
+      const stored = await storageService.registerRemote(resolved.directUrl, 'video', resolved.suggestedExt || 'mp4');
+      const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: meta.duration || 0,
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } catch (error) {
+      Logger.warning('Extrator local de vídeo falhou; usando espelho público.', 'YouTubeDownloader');
+      return this.downloadYouTubeViaMirror(videoUrl, 'video', baseUrl, fallbackMeta);
+    }
+  }
+
+  private async downloadYouTubeViaMirror(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata
+  ): Promise<DownloadResponseDTO> {
+    // Orçamento total do espelho: sem ele, um espelho lento (fluxos
+    // de vídeo/áudio lentos) deixava a requisição pendurada por 4 min
+    // ou mais. Estourado o prazo, devolve 502 rápido; o trabalho em
+    // andamento continua em segundo plano e limpa seus temporários.
+    const MIRROR_BUDGET_MS = 150_000;
+    const startedAt = Date.now();
+    const elapsed = () => `${Date.now() - startedAt}ms`;
+    const timeout = new Promise<never>((_, reject) => {
+      const id = setTimeout(
+        () => reject(new WarningError('Não foi possível obter este vídeo do YouTube agora.', 502)),
+        MIRROR_BUDGET_MS
+      );
+      id.unref?.();
+    });
+    return Promise.race([this.downloadYouTubeViaMirrorInner(videoUrl, mediaType, baseUrl, fallbackMeta, elapsed), timeout]);
+  }
+
+  private async downloadYouTubeViaMirrorInner(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata,
+    elapsed: () => string
+  ): Promise<DownloadResponseDTO> {
+    const videoId = this.extractYouTubeVideoId(videoUrl);
+    if (!videoId) {
+      throw new WarningError('Não foi possível obter este vídeo do YouTube agora.', 502);
+    }
+    const streams = await invidiousService.getStreams(videoId);
+    Logger.info(`Espelho público resolveu os fluxos em ${elapsed()}.`, 'YouTubeDownloader');
+    const meta = this.mergeMeta(fallbackMeta, {
+      title: streams.title,
+      duration: streams.duration,
+      author: streams.author,
+      thumbnail: streams.thumbnail
+    });
+    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    if (mediaType === 'audio') {
+      const inputPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
+      const outputPath = join(getTempDir(), `yt-mirror-${tag}.mp3`);
+      try {
+        await this.downloadToTemp(streams.audioUrl, inputPath, 100 * 1024 * 1024, 60_000);
+        Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
+        await this.runFfmpeg(['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', outputPath], 60_000);
+        const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
+        return {
+          success: true,
+          message: this.successMessage('audio'),
+          mediaType: 'audio',
+          downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+          thumbnail: meta.thumbnail,
+          metadata: {
+            title: meta.title || 'YouTube Audio',
+            duration: meta.duration || 0,
+            author: meta.author || 'YouTube',
+            thumbnail: meta.thumbnail
+          }
+        };
+      } finally {
+        this.removeQuietly(inputPath);
+      }
+    }
+
+    const videoPath = join(getTempDir(), `yt-mirror-${tag}.mp4`);
+    const audioPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
+    const outputPath = join(getTempDir(), `yt-mirror-${tag}-mux.mp4`);
+    try {
+      await this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 90_000);
+      Logger.info(`Espelho público baixou o vídeo em ${elapsed()}.`, 'YouTubeDownloader');
+      await this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 60_000);
+      Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
+      await this.runFfmpeg(['-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 60_000);
+      Logger.info(`Espelho público concluiu a montagem em ${elapsed()}.`, 'YouTubeDownloader');
+      const stored = await storageService.registerLocalFile(outputPath, 'video', 'mp4');
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: meta.duration || 0,
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } finally {
+      this.removeQuietly(videoPath);
+      this.removeQuietly(audioPath);
+    }
+  }
+
+  private extractYouTubeVideoId(url: string): string | undefined {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'youtu.be') {
+        const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+        return /^[A-Za-z0-9_-]{6,}$/.test(id) ? id : undefined;
+      }
+      if (/(^|\.)youtube\.com$/.test(host) || /(^|\.)music\.youtube\.com$/.test(host)) {
+        const id = parsed.searchParams.get('v')
+          || parsed.pathname.split('/').filter(Boolean).pop();
+        return id && /^[A-Za-z0-9_-]{6,}$/.test(id) ? id : undefined;
+      }
+    } catch { /* url inválida abaixo */ }
+    return undefined;
+  }
+
+  private async downloadToTemp(url: string, filePath: string, maxBytes: number, timeoutMs = 120_000): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetchSafeUrl(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: '*/*'
+        },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    } catch (error) {
+      // AbortSignal.timeout estoura como TimeoutError: é falha de origem
+      // lenta, não erro interno — devolve 504 em vez de 500.
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DangerError('O download da mídia excedeu o tempo limite.', 504);
+      }
+      throw error;
+    }
+    if (!response.ok || !response.body) {
+      throw new WarningError(`Falha ao baixar a mídia (HTTP ${response.status}).`, 502);
+    }
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body.cancel().catch(() => undefined);
+      throw new WarningError('A mídia excede o limite permitido.', 400);
+    }
+    const reader = response.body.getReader();
+    const stream = createWriteStream(filePath);
+    let written = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        written += value.byteLength;
+        if (written > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new WarningError('A mídia excede o limite permitido.', 400);
+        }
+        await new Promise<void>((resolveWrite, rejectWrite) => {
+          stream.write(value, error => (error ? rejectWrite(error) : resolveWrite()));
+        });
+      }
+    } catch (error) {
+      // O sinal de tempo também pode estourar no meio da leitura do corpo.
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DangerError('O download da mídia excedeu o tempo limite.', 504);
+      }
+      throw error;
+    } finally {
+      await new Promise<void>(resolveClose => stream.end(() => resolveClose()));
+    }
+  }
+
+  private async runFfmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
+    const ffmpeg = Bun.which('ffmpeg');
+    if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar a mídia.', 502);
+    const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args], {
+      stdout: 'ignore',
+      stderr: 'pipe'
+    });
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, timeoutMs);
+    timeout.unref?.();
+    const stderr = await new Response(proc.stderr).text();
+    const exitCode = await proc.exited;
+    clearTimeout(timeout);
+    if (timedOut) throw new DangerError('A montagem da mídia excedeu o tempo limite.', 504);
+    if (exitCode !== 0) {
+      Logger.warning(`ffmpeg falhou: ${stderr.split('\n').pop() || 'erro desconhecido'}`, 'YouTubeDownloader');
+      throw new WarningError('Não foi possível montar o arquivo de mídia.', 502);
+    }
+  }
+
+  private removeQuietly(filePath: string): void {
+    try { unlinkSync(filePath); } catch { /* arquivo pode não existir */ }
+  }
+
+  private mergeMeta(fallback: MediaMetadata, primary: MediaMetadata): MediaMetadata {
+    return {
+      title: primary.title || fallback.title,
+      duration: primary.duration || fallback.duration,
+      author: primary.author || fallback.author,
+      thumbnail: primary.thumbnail || fallback.thumbnail
+    };
   }
 
   private async respondWithRemote(resolved: ResolvedMedia, baseUrl: string): Promise<DownloadResponseDTO> {

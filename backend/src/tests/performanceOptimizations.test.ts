@@ -13,6 +13,7 @@ const originalSaveFromUrl = storageService.saveFromUrl;
 const originalRegisterRemote = storageService.registerRemote;
 const originalYtSearch = devWorldBRService.ytSearch;
 const originalYoutubeMediaSource = devWorldBRService.youtubeMediaSource;
+const originalYtDlpResolve = ytDlpService.resolve;
 
 function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
@@ -40,6 +41,7 @@ afterEach(() => {
   storageService.registerRemote = originalRegisterRemote;
   devWorldBRService.ytSearch = originalYtSearch;
   devWorldBRService.youtubeMediaSource = originalYoutubeMediaSource;
+  ytDlpService.resolve = originalYtDlpResolve;
 });
 
 describe('rotas rápidas sem provedores externos', () => {
@@ -74,7 +76,14 @@ describe('rotas rápidas sem provedores externos', () => {
 
   test('YouTube devolve referência de storage sem baixar o arquivo na requisição', async () => {
     globalThis.fetch = asFetch(async () => Response.json({ title: 'Vídeo de teste', author_name: 'Canal', thumbnail_url: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }));
-    devWorldBRService.youtubeMediaSource = () => 'https://api.devworldbr.site/api/downloads/youtube/video/v1?link=https%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3Dtest';
+    // O vídeo do YouTube agora resolve pela extração local (a URL do
+    // provedor antigo devolvia 401 sem chave): o teste fixa a extração
+    // para manter o contrato rápido e preguiçoso (sem baixar o arquivo).
+    ytDlpService.resolve = async () => ({
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&test=1',
+      suggestedExt: 'mp4',
+      metadata: { title: 'Vídeo de teste', duration: 0, author: 'Canal', thumbnail: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }
+    });
     storageService.saveFromUrl = async () => {
       throw new Error('A rota não deve baixar o arquivo durante a resolução.');
     };

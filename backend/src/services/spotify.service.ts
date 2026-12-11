@@ -9,7 +9,8 @@ import { getTempDir } from '@utils/temp.util';
 import { spotdlTimeoutMs } from '@utils/timeout.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
-import { ytDlpService } from '@services/ytdlp.service';
+import { ytDlpService, type YouTubeSearchResult } from '@services/ytdlp.service';
+import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
 
 export interface SpotifyDownload {
@@ -128,7 +129,7 @@ class SpotifyService {
     }
 
     const query = `${metadata.artist} - ${metadata.title}`;
-    const match = await ytDlpService.searchYouTube(query);
+    const match = await this.searchYouTubeMatch(query);
 
     if (metadata.duration && Math.abs(match.duration - metadata.duration) > DURATION_TOLERANCE_SECONDS) {
       Logger.warning('Correspondência de áudio do Spotify divergiu na duração.', 'Spotify');
@@ -149,6 +150,30 @@ class SpotifyService {
         author: metadata.artist,
         thumbnail: metadata.thumbnail
       }
+    };
+  }
+
+  /**
+   * Busca a faixa correspondente no YouTube: primeiro pela busca do
+   * extrator (bloqueada por confirmação de robô a partir de IPs de
+   * nuvem) e, se falhar, pela busca direta na página de resultados,
+   * que não depende do extrator.
+   */
+  private async searchYouTubeMatch(query: string): Promise<YouTubeSearchResult> {
+    try {
+      return await ytDlpService.searchYouTube(query);
+    } catch {
+      Logger.warning('Busca do extrator falhou; usando busca direta do YouTube.', 'Spotify');
+    }
+    const direct = await youtubeService.search(query);
+    const first = (direct.data ?? [])[0];
+    if (!first?.id) {
+      throw new WarningError('Não foi encontrado áudio correspondente.', 502);
+    }
+    return {
+      videoId: first.id,
+      title: first.titulo || first.title || '',
+      duration: Number(first.segundos) || 0
     };
   }
 
