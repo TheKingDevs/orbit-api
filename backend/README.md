@@ -47,7 +47,7 @@ O servidor escuta em `http://localhost:3000` por padrão. Para executar frontend
 | `MERCADO_PAGO_ACCESS_TOKEN` | Access token da aplicação Mercado Pago usada para criar e consultar pedidos da Orders API. |
 | `MERCADO_PAGO_WEBHOOK_SECRET` | Chave secreta de assinatura configurada para o webhook de pedidos. O endpoint é `/api/webhooks/mercado-pago`. |
 | `DATA_ENCRYPTION_KEY` | Chave Base64 de 32 bytes para criptografia AES-256-GCM e hashes HMAC dos dados persistidos. Gere com `openssl rand -base64 32`. |
-| `AIHORDE_API_KEY` | Chave opcional para geração de imagens pelo AI Horde; sem ela, a integração usa a chave pública de baixa prioridade. |
+| `IMAGE_GEN_TIMEOUT_MS`, `IMAGE_GEN_MIN_INTERVAL_MS` | Geração de imagem: tempo limite da geração e intervalo mínimo entre gerações, respeitando o limite gratuito do serviço (1 imagem a cada 45s por IP de saída). |
 | `TESSERACT_PATH` | Caminho opcional do executável Tesseract. Se vazio, procura `tesseract` no `PATH`. |
 
 O arquivo [`.env.example`](.env.example) contém valores de desenvolvimento. Não use as chaves de exemplo em produção. `DATA_ENCRYPTION_KEY` precisa permanecer estável enquanto os dados criptografados existentes forem usados; uma troca sem migração impede sua leitura.
@@ -62,7 +62,7 @@ A tabela completa de parâmetros e exemplos de consumo fica no dashboard, em `/a
 
 - **Autenticação e conta:** Google OAuth, sessão, logout, API Key, saldo e métricas de uso.
 - **Downloads:** Instagram, TikTok (áudio, vídeo e carrossel), Pinterest, YouTube por URL ou busca, Facebook, SoundCloud, Spotify, Threads, Google Drive, CapCut e Twitter/X.
-- **IA:** GPT, Groq, Gemini, OCR local (`POST /api/ai/ocr`), resumo de texto (`POST /api/ai/summarize`), resumo de áudio (`POST /api/audio/summarize`), Shazam por URL ou arquivo (`POST /api/ai/shazam`, multipart `file`, até 50 MB) e geração assíncrona de imagens com Stable Diffusion/AI Horde (`POST /api/ai/image`, consulta em `/api/ai/image/status`).
+- **IA:** GPT, Groq, Gemini, OCR local (`POST /api/ai/ocr`), resumo de texto (`POST /api/ai/summarize`), resumo de áudio (`POST /api/audio/summarize`), Shazam por URL ou arquivo (`POST /api/ai/shazam`, multipart `file`, até 50 MB) e geração síncrona de imagens (`POST /api/ai/image`, devolve a imagem pronta na mesma resposta).
 - **Canvas e stickers:** cartões welcome/goodbye, TTP/ATTP, efeitos, stickers e conversão para GIF.
 - **Pesquisa e utilitários:** pesquisa do YouTube v1/v2, transcrição Whisper de áudio/vídeo e armazenamento de mídia.
 

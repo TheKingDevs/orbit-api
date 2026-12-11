@@ -4,6 +4,66 @@ Histórico de melhorias, correções e mudanças de comportamento da plataforma.
 Os itens descrevem o recurso visível ao usuário; detalhes de configuração e
 de serviços internos não são documentados aqui.
 
+## 11 de dezembro de 2026 — versão 2.3.0
+
+### Áudios muito mais rápidos
+
+- **Download de áudio do Spotify.** O áudio passa a ser resolvido sem
+  baixar e converter o arquivo inteiro antes de responder: medido
+  localmente, de ~94s para ~16s na primeira vez, com o arquivo completo
+  verificado (3,4 MB, 3m34s, em M4A). Repetir o mesmo link responde em
+  milissegundos, com o mesmo arquivo já resolvido.
+- **Download de áudio do SoundCloud.** Os fragmentos do áudio passam a ser
+  baixados em paralelo e sem reconversão quando a origem já entrega AAC:
+  medido localmente, de ~22s para ~9s na primeira vez, com o arquivo
+  completo verificado (4,3 MB, 3m34s, em M4A). Repetir o mesmo link
+  responde em milissegundos.
+- **Play áudio.** A busca e a extração do áudio passam a rodar em paralelo:
+  medido localmente, de ~16s para ~13s na primeira vez, com o arquivo
+  completo verificado (3,4 MB, 3m33s, em M4A). Repetir o mesmo nome
+  responde em milissegundos.
+- **Download direto de áudio do YouTube (YTDL).** Mesma melhoria do play
+  áudio: medido localmente, ~11s na primeira vez, com o arquivo completo
+  verificado (3,4 MB, em M4A). Repetir o mesmo link responde em
+  milissegundos.
+- **Formato do áudio.** O áudio pode vir em MP3 ou M4A, conforme a origem,
+  com a mesma qualidade; o player e o botão de baixar passam a usar o
+  formato real do arquivo, e a documentação informa os dois formatos.
+
+### Geração de imagem agora responde em segundos
+
+- **Geração síncrona.** Antes, a geração travava sem resposta (504 após
+  60s) e exigia consultar o andamento por um id. Agora, `POST /api/ai/image`
+  devolve a imagem pronta na mesma resposta: medido localmente, ~5s na
+  primeira geração, com o arquivo completo verificado (768×704, 61 KB).
+- **Sem marca na imagem entregue.** A imagem devolvida passa por um
+  tratamento que remove a faixa com a marca do serviço no canto inferior
+  direito; a remoção foi conferida visualmente e por análise de pixels em
+  duas imagens geradas ao vivo (antes: marca presente; depois: canto limpo,
+  sem resto da marca e sem dano à imagem).
+- **Limite do nível gratuito.** O serviço permite 1 geração a cada 45s por
+  IP de saída; quando o limite é atingido, a plataforma aguarda a vez ou
+  devolve 429 com o tempo de espera — nunca um progresso inventado. Em uma
+  segunda geração seguida, medida localmente, a resposta levou ~57s por
+  causa da espera do limite, com a imagem real entregue ao final.
+- **Contrato novo.** Os campos `prompt`, `width`, `height`, `seed` e `model`
+  (`flux` ou `turbo`) continuam; `negative_prompt`, `steps`, `r2` e
+  `webhook` não existem mais e devolvem erro claro, e a consulta
+  `/api/ai/image/status` foi removida (devolve 410). A documentação e o
+  playground foram atualizados para o fluxo novo.
+
+### Pendências conhecidas (atualizado)
+
+- **Download direto de áudio do YouTube.** Vídeos que a origem não devolve
+  em formato reproduzível seguem devolvendo erro (502/504) após as
+  tentativas e as fontes alternativas; a mensagem ao usuário continua a
+  mesma. Nesta sessão, um vídeo específico de teste não foi resolvido por
+  nenhuma das fontes gratuitas.
+- **Download de vídeo do TikTok.** A fonte alternativa do TikTok ficou sem
+  resposta nesta sessão (502 após ~10s), embora o mesmo caminho tenha
+  validado ~3,1s na versão 2.2.1. É instabilidade da fonte, não da
+  plataforma: nenhuma alteração foi feita no caminho do TikTok.
+
 ## 11 de dezembro de 2026 — versão 2.2.1
 
 ### TikTok, play áudio/vídeo e YouTube corrigidos

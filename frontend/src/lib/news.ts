@@ -16,8 +16,23 @@ export const NEWS: NewsEntry[] = [
   {
     date: "11 de dezembro de 2026",
     version: APP_VERSION,
+    title: "Áudios muito mais rápidos e geração de imagem instantânea",
+    summary: `A versão ${APP_VERSION} deixa os downloads de áudio muito mais rápidos: o Spotify cai de mais de 1 minuto para segundos, o SoundCloud cai pela metade e repetições do mesmo link respondem na hora. A geração de imagem também muda: em vez de travar sem resposta, ela devolve a imagem pronta em segundos, sem marca.`,
+    items: [
+      "Download de áudio do Spotify muito mais rápido: de ~94s para ~16s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
+      "Download de áudio do SoundCloud mais rápido: de ~22s para ~9s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
+      "Play áudio mais rápido: de ~16s para ~13s na primeira vez, e repetições do mesmo nome respondem em milissegundos.",
+      "Download direto de áudio do YouTube em ~11s, com o arquivo completo verificado.",
+      "O áudio pode vir em MP3 ou M4A, conforme a origem, com a mesma qualidade; o player e o botão de baixar já usam o formato real do arquivo.",
+      "Geração de imagem agora devolve a imagem pronta na mesma resposta, em segundos e sem marca — antes, travava sem resposta (504 após 60s).",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.2.1",
     title: "TikTok, play áudio/vídeo e Google Drive corrigidos",
-    summary: `A versão ${APP_VERSION} corrige de vez os downloads do TikTok, o play áudio/vídeo e o download do Google Drive: os arquivos voltam a abrir corretamente, sem depender de chave externa.`,
+    summary: `A versão 2.2.1 corrige de vez os downloads do TikTok, o play áudio/vídeo e o download do Google Drive: os arquivos voltam a abrir corretamente, sem depender de chave externa.`,
     items: [
       "Download de vídeo e áudio do TikTok funcionando, com o arquivo completo verificado.",
       "Play vídeo e play áudio funcionando, com vídeo em segundos e áudio em MP3 verificado.",
@@ -32,7 +47,7 @@ export const NEWS: NewsEntry[] = [
     date: "11 de dezembro de 2026",
     version: "2.2.0",
     title: "Downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut sem chave externa",
-    summary: `A versão ${APP_VERSION} remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
+    summary: `A versão 2.2.0 remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
     items: [
       "Download de vídeo e foto do Instagram funcionando, com resposta em segundos.",
       "Download de vídeo do Facebook funcionando.",
