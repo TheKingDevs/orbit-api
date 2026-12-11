@@ -16,6 +16,22 @@ export const NEWS: NewsEntry[] = [
   {
     date: "11 de dezembro de 2026",
     version: APP_VERSION,
+    title: "Downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut sem chave externa",
+    summary: `A versão ${APP_VERSION} remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
+    items: [
+      "Download de vídeo e foto do Instagram funcionando, com resposta em segundos.",
+      "Download de vídeo do Facebook funcionando.",
+      "Download de áudio do SoundCloud funcionando, com o arquivo hospedado pela Orbit.",
+      "Download de imagem, GIF e vídeo do Pinterest por URL do pin funcionando.",
+      "Download de áudio do Spotify funcionando, com o arquivo hospedado pela Orbit.",
+      "Download de vídeo de template do CapCut funcionando.",
+      "Documentação atualizada: exemplos reais em todos os downloads, novos controles nos playgrounds de figurinhas e docs novas para a busca do YouTube v2 e para o status da geração de imagem.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.1.0",
     title: "Downloads mais rápidos e plataforma mais segura",
     summary: `A versão ${APP_VERSION} deixa downloads e gerações de mídia muito mais rápidos e reforça a segurança da plataforma.`,
     items: [
@@ -29,9 +45,9 @@ export const NEWS: NewsEntry[] = [
   },
   {
     date: "10 de novembro de 2026",
-    version: APP_VERSION,
+    version: "2.0.0",
     title: "Ajustes na API e no painel",
-    summary: `A versão ${APP_VERSION} traz novos recursos e melhorias para a Orbit API.`,
+    summary: "A versão 2.0.0 traz novos recursos e melhorias para a Orbit API.",
     items: [
       "Novos endpoints de IA para imagens, OCR e resumos.",
       "Mais opções de download em diferentes plataformas.",
@@ -53,7 +69,7 @@ export const NEWS: NewsEntry[] = [
       "Versão 2.0.0 com novas APIs de inteligência artificial, downloads ampliados, pesquisa no YouTube e painel de consumo de requisições.",
     items: [
       "Novos endpoints de inteligência artificial: GPT, Groq, Gemini e identificação de músicas com Shazam.",
-      "Downloads ampliados com suporte para TikTok (incluindo carrossel de imagens), Kwai, Facebook e SoundCloud.",
+      "Downloads ampliados com suporte para TikTok (incluindo carrossel de imagens), Facebook e SoundCloud.",
       "Pesquisa no YouTube integrada à API com retorno rápido de vídeos, canais e metadados.",
       "Play Áudio e Play Vídeo com busca direta pelo nome da música ou vídeo.",
       "YTDL Áudio e YTDL Vídeo para obter o link direto de download a partir do link do YouTube.",
@@ -76,7 +92,7 @@ export const NEWS: NewsEntry[] = [
       "Menu lateral aprimorado para deixar as ferramentas mais fáceis de encontrar.",
       "Página de novidades com a linha do tempo de atualizações da plataforma.",
       "Página inicial renovada com apresentação de recursos, benefícios e perguntas frequentes.",
-      "Prévias na documentação com limite diário dedicado sem consumir requisições do plano.",
+      "Prévias de imagem na documentação com limite diário dedicado, sem consumir requisições do plano.",
       "Cópia rápida da API Key diretamente pelo painel.",
       "Identidade visual oficial da Orbit atualizada."
     ]

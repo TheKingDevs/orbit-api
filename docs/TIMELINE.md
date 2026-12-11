@@ -4,6 +4,64 @@ Histórico de melhorias, correções e mudanças de comportamento da plataforma.
 Os itens descrevem o recurso visível ao usuário; detalhes de configuração e
 de serviços internos não são documentados aqui.
 
+## 11 de dezembro de 2026 — versão 2.2.0
+
+### Downloads sem chave externa
+
+- **Download de vídeo e foto do Instagram.** Vídeos e fotos públicos passam
+  a baixar direto na plataforma, sem depender de chave externa. Medido
+  localmente: vídeo em ~3,2s e foto em ~1,2s, com o arquivo hospedado pela
+  Orbit (`/storage/...`).
+- **Download de vídeo do Facebook.** Vídeos públicos passam a baixar direto
+  na plataforma. Medido localmente: ~2,8s, com o arquivo hospedado pela
+  Orbit.
+- **Download de áudio do SoundCloud.** Faixas públicas passam a baixar como
+  MP3 hospedado pela Orbit. Medido localmente: ~18,6s para uma faixa de
+  3m34s, com o arquivo completo verificado (6,8 MB).
+- **Download de imagem, GIF e vídeo do Pinterest por URL do pin.** Pins
+  públicos passam a baixar direto na plataforma. Medido localmente: imagem
+  em ~1,5s. A busca de pins por termo foi descontinuada (não há fonte
+  gratuita equivalente): a rota agora devolve 410 com a orientação de usar
+  a URL do pin.
+- **Download de áudio do Spotify.** Faixas públicas passam a baixar como
+  MP3 hospedado pela Orbit. Medido localmente: ~73,6s para uma faixa de
+  3m34s, com o arquivo completo verificado (5,3 MB). É o download mais
+  lento da plataforma, porque envolve localizar a faixa e converter o
+  áudio; o tempo limite é de 5 minutos.
+- **Download de vídeo de template do CapCut.** Templates públicos passam a
+  baixar direto na plataforma. Medido localmente: ~0,9s, com o arquivo
+  hospedado pela Orbit.
+
+### Documentação e playgrounds
+
+- **Playgrounds de figurinhas completos.** TTP, ATTP, Brat e Abrat ganham
+  controles de efeito (6 opções), tamanho da fonte, duração e quadros por
+  segundo; a prévia e o exemplo de código passam a incluir esses
+  parâmetros.
+- **Parâmetros de Brat e Abrat corrigidos.** A tabela passa a mostrar os
+  padrões reais (texto preto sobre fundo branco, alinhado à esquerda;
+  Abrat com efeito de zoom).
+- **Descrição do Instagram corrigida.** A doc passa a listar só vídeo e
+  imagem (áudio e GIF não são aceitos).
+- **Geração de imagem sem "padrão 512".** A doc passa a informar os limites
+  reais (dimensões 64–2048, passos 1–50, prompt até 2000 caracteres) e os
+  parâmetros `params`, `r2` e `webhook`.
+- **Exemplo de resumir texto corrigido.** O exemplo em JavaScript passa a
+  enviar JSON, como o endpoint espera.
+- **Exemplos reais em todos os downloads.** TikTok (áudio, vídeo e
+  imagens), Facebook, SoundCloud, Spotify e CapCut passam a ter URLs de
+  exemplo que funcionam.
+- **Docs novas.** Busca do YouTube v2 e consulta de status da geração de
+  imagem ganham páginas próprias; a v2 deixava de ser confundida com a v1.
+- **Previews ajustados.** Pinterest ganha campo de tipo de mídia; Efeitos
+  ganha campo de tamanho; Facebook, SoundCloud, Spotify e CapCut passam a
+  mostrar o player da mídia em vez do JSON cru; a amostra de conversão
+  para GIF passa a usar o nome de arquivo correto.
+- **Linha do tempo corrigida.** Versão da entrada de 10 de novembro
+  corrigida, menção a recurso inexistente removida e nota sobre prévias
+  gratuitas precisada (só as prévias de imagem são gratuitas; os demais
+  testadores consomem quota do plano).
+
 ## 11 de dezembro de 2026 — versão 2.1.0
 
 ### Desempenho
@@ -61,10 +119,9 @@ de serviços internos não são documentados aqui.
 - **Diagnóstico preciso de falhas do provedor de downloads e IA.** Quando o
   provedor rejeita a autenticação, o registro interno passa a indicar a
   causa exata (HTTP 401, chave inválida) em vez de uma falha genérica.
-  Atenção: esses recursos exigem a chave do provedor configurada (ver
-  `PROVIDER_API_KEY` no `backend/.env.example`); sem ela, downloads de
-  Instagram, Facebook, SoundCloud e Pinterest via provedor, chat por texto e
-  resumo de texto continuam indisponíveis — ver "Pendências" abaixo.
+  Atenção: esses recursos exigem a chave do provedor de IA configurada no
+  ambiente; sem ela, chat por texto e resumo de texto continuam
+  indisponíveis — ver "Pendências" abaixo.
 - **Mensagem de erro da entrega de mídia corrigida.** A falha ao acessar a
   origem de uma mídia passa a registrar a causa real internamente e a
   devolver uma mensagem genérica correta, em vez de afirmar que a conexão
@@ -113,19 +170,20 @@ de serviços internos não são documentados aqui.
 
 ### Pendências conhecidas
 
-- **Chave do provedor de downloads e IA.** Downloads de Instagram, Facebook,
-  SoundCloud e Pinterest via provedor, chat por texto (3 rotas) e resumo de
-  texto dependem de uma chave válida do provedor, que não está configurada
+- **Chave do provedor de IA.** Chat por texto (3 rotas) e resumo de texto
+  dependem de uma chave válida do provedor de IA, que não está configurada
   neste ambiente. Opções:
-  1. Obter a chave no painel do provedor e definir `PROVIDER_API_KEY` no
-     ambiente (recomendado; resolve todos esses recursos de uma vez).
-  2. Substituir o provedor por outra fonte gratuita e sem limite (exige
-     integração e revalidação; muda qualidade e latência).
-  3. Manter os recursos indisponíveis e documentar a indisponibilidade.
-- **Download do Spotify.** O provedor secundário devolve erro de proteção
-  anti-robô até por outros caminhos; não é corrigível por ajuste de
-  transporte. Opções: fonte alternativa só para Spotify, ou aceitar a
-  indisponibilidade e documentar.
+  1. Obter a chave no painel do provedor e defini-la no ambiente
+     (recomendado; resolve esses recursos de uma vez).
+  2. Manter os recursos indisponíveis e documentar a indisponibilidade.
+- **Download do Threads.** O serviço externo de downloads devolve erro
+  para publicações do Threads no momento (três URLs públicas testadas).
+  A plataforma agora devolve 502 com mensagem genérica em vez de repassar
+  o erro como sucesso. Opções: aguardar a normalização do serviço externo
+  e retestar, ou substituir a fonte só para Threads.
+- **Download do Google Drive.** Não foi possível validar ao vivo nesta
+  sessão por falta de um arquivo público de teste; o caminho de código não
+  foi alterado nesta versão. Opção: retestar com um arquivo público.
 - **OCR de imagens.** Requer o executável de OCR instalado no host
   (`TESSERACT_PATH` ou `tesseract` no PATH). Não foi possível instalar
   neste ambiente. Opções:
@@ -133,10 +191,11 @@ de serviços internos não são documentados aqui.
      gratuito, sem limite, mantém o código atual).
   2. OCR em WebAssembly no processo (sem binário externo; precisão menor).
   3. OCR via provedor externo (custo/limite).
-- **Entrega de mídia referenciada.** Arquivos de áudio/vídeo são entregues
-  buscando a origem a cada acesso; neste ambiente de testes a origem não é
-  alcançável por DNS. Em produção, com DNS real, a entrega funciona. Opção
-  futura: persistir o arquivo no momento do download para entrega local.
+- **Entrega de mídia referenciada.** Arquivos de vídeo, imagem e GIF são
+  entregues buscando a origem a cada acesso; neste ambiente de testes a
+  origem não é alcançável por DNS. Em produção, com DNS real, a entrega
+  funciona. Áudios do SoundCloud e do Spotify já são persistidos no
+  momento do download e entregues localmente.
 - **Efeitos de imagem por URL externa.** Neste ambiente de testes, URLs
   externas são rejeitadas pela validação de segurança porque o DNS local
   resolve tudo para uma faixa não pública. Em produção, com DNS real,
