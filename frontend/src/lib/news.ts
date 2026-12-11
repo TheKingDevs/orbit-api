@@ -16,6 +16,21 @@ export const NEWS: NewsEntry[] = [
   {
     date: "11 de dezembro de 2026",
     version: APP_VERSION,
+    title: "Trabalhos em fila com status real e geração de imagem sem espera",
+    summary: `A versão ${APP_VERSION} cria trabalhos em fila para a geração de imagem e para os downloads lentos: o pedido responde na hora e o andamento real é consultado por id, sem travar a conexão e sem nenhuma informação inventada. A geração de imagem também aceita uma chave registrada gratuita para sair do limite do nível gratuito, e a mesma imagem nunca é gerada duas vezes.`,
+    items: [
+      "Geração de imagem por trabalhos: o pedido responde em menos de 1 segundo e a imagem é acompanhada com status real — na fila, em execução ou pronta — com a posição real na fila e o tempo decorrido.",
+      "Downloads lentos (Spotify, SoundCloud, play áudio/vídeo e YouTube direto) também entram na fila, com até 3 rodando em paralelo e consulta de status real.",
+      "O playground de geração de imagem passa a enviar, acompanhar e cancelar o trabalho, mostrando só o que é real: posição na fila e segundos decorridos, sem barra de progresso inventada.",
+      "A consulta do andamento não consome cota do plano: só a criação do trabalho conta 1 requisição.",
+      "Geração de imagem com chave registrada: com a chave gratuita configurada, a geração sai do limite de 1 imagem a cada 45 segundos do nível gratuito; sem ela, vale o nível gratuito com fila.",
+      "Mesma imagem, mesma seed: repetir o mesmo pedido reutiliza a imagem já gerada, sem gerar de novo.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.3.0",
     title: "Áudios muito mais rápidos e geração de imagem instantânea",
     summary: `A versão ${APP_VERSION} deixa os downloads de áudio muito mais rápidos: o Spotify cai de mais de 1 minuto para segundos, o SoundCloud cai pela metade e repetições do mesmo link respondem na hora. A geração de imagem também muda: em vez de travar sem resposta, ela devolve a imagem pronta em segundos, sem marca.`,
     items: [
