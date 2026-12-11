@@ -493,13 +493,13 @@ export const DOCS: ApiDoc[] = [
     "play-audio",
     "play_audio",
     "Play Audio",
-    "Pesquisa uma música pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3).",
+    "Pesquisa uma música pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3 ou M4A, conforme a origem).",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome da música para buscar no YouTube e baixar como MP3 (máx. 500 caracteres)."
+        description: "Nome da música para buscar no YouTube e baixar o áudio (máx. 500 caracteres)."
       }
     ],
     {
@@ -532,7 +532,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Áudio",
     description:
-      "Recebe a URL de um vídeo do YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3).",
+      "Recebe a URL de um vídeo do YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3 ou M4A, conforme a origem).",
     method: "GET",
     path: "/api/download/ytdl_audio",
     cost: "1 request",
@@ -544,7 +544,7 @@ export const DOCS: ApiDoc[] = [
         name: "url",
         type: "link",
         required: true,
-        description: "URL do vídeo do YouTube para extrair o link de download do áudio (MP3)."
+        description: "URL do vídeo do YouTube para extrair o link de download do áudio (MP3 ou M4A, conforme a origem)."
       }
     ]
   },
@@ -619,7 +619,7 @@ export const DOCS: ApiDoc[] = [
     "soundcloud",
     "soundcloud",
     "SoundCloud",
-    "Baixa o áudio de uma faixa pública do SoundCloud como MP3 hospedado pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa o áudio de uma faixa pública do SoundCloud como áudio (MP3 ou M4A, conforme a origem) hospedado pela Orbit (campo downloadUrl, /storage/...).",
     [],
     {
       preview: "media",
@@ -631,7 +631,7 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa pública do Spotify como MP3 hospedado pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa o áudio de uma faixa pública do Spotify como áudio (MP3 ou M4A, conforme a origem) hospedado pela Orbit (campo downloadUrl, /storage/...).",
     [],
     {
       preview: "media",
@@ -741,45 +741,26 @@ export const DOCS: ApiDoc[] = [
   {
     slug: ["image-ai", "stable-diffusion"],
     section: "Image AI",
-    title: "Stable Diffusion",
-    description: "Gera imagens com modelos Stable Diffusion disponíveis no AI Horde. Envie um prompt, ajustes de geração e, opcionalmente, um prompt negativo. A geração é assíncrona: a resposta traz um id; consulte GET /api/ai/image/status?id=... para acompanhar.",
+    title: "Geração de imagem",
+    description:
+      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta, sem fila nem consulta de status. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera.",
     method: "POST",
     path: "/api/ai/image",
     cost: "1 request",
     preview: "image-generation",
     example: {
       prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
-      negative_prompt: "texto, marca d'água, imagem borrada"
+      width: "1024",
+      height: "1024"
     },
     params: [
       TOKEN_PARAM,
-      { name: "prompt", type: "text", required: true, description: "Descrição positiva da imagem que deseja gerar (máx. 2000 caracteres)." },
-      { name: "negative_prompt", type: "text", required: false, description: "Características que deseja reduzir ou evitar. O efeito depende do modelo." },
-      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048). Sem padrão fixo: omitir usa o padrão do serviço de geração." },
-      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048). Sem padrão fixo: omitir usa o padrão do serviço de geração." },
-      { name: "steps", type: "number", required: false, description: "Número de etapas de geração (1 a 50)." },
-      { name: "params", type: "object", required: false, description: "Objeto {width, height, steps} com os mesmos ajustes; os campos no nível superior têm prioridade." },
-      { name: "r2", type: "link", required: false, description: "URL de retorno (webhook) para notificação quando a geração terminar." },
-      { name: "webhook", type: "link", required: false, description: "Alias de r2: URL de retorno (webhook) para notificação quando a geração terminar." }
-    ]
-  },
-  {
-    slug: ["image-ai", "image-status"],
-    section: "Image AI",
-    title: "Status da geração de imagem",
-    description:
-      "Consulta o andamento de uma geração de imagem criada em /api/ai/image. Devolve se a geração terminou (done), as imagens geradas e o motivo de falha (faulted), quando houver.",
-    method: "GET",
-    path: "/api/ai/image/status",
-    cost: "1 request",
-    params: [
-      TOKEN_PARAM,
-      {
-        name: "id",
-        type: "text",
-        required: true,
-        description: "Identificador da geração devolvido por POST /api/ai/image (letras, números e hífens)."
-      }
+      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
+      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
+      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Sem ela, uma semente é sorteada e devolvida na resposta." },
+      { name: "model", type: "text", required: false, description: "Modelo: flux (padrão, mais qualidade) ou turbo (mais rápido). O nível gratuito serve seu modelo padrão." },
+      { name: "params", type: "object", required: false, description: "Objeto {width, height, seed, model} com os mesmos ajustes; os campos no nível superior têm prioridade." }
     ]
   },
   {

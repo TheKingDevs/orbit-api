@@ -69,7 +69,7 @@ async function start(): Promise<void> {
       const url = new URL(req.url);
       if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/storage/')) {
         const mayMergeFullVideo = url.pathname === '/api/download/play_video' || url.pathname === '/api/download/ytdl_video';
-        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/summarize|ai\/ocr|ai\/shazam|sticker\/|download\/)/.test(url.pathname);
+        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/summarize|ai\/ocr|ai\/shazam|ai\/image|sticker\/|download\/)/.test(url.pathname);
         server.timeout(req, mayMergeFullVideo ? 180 : heavyRoute ? 120 : 30);
       }
 

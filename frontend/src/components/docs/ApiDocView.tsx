@@ -207,7 +207,6 @@ function buildExample(
 
   if (doc.preview === "image-generation") {
     const prompt = doc.example?.prompt ?? "Uma cidade futurista ao pôr do sol, arte digital";
-    const negativePrompt = doc.example?.negative_prompt;
     return [
       "const response = await fetch(",
       `  "${url}",`,
@@ -219,15 +218,15 @@ function buildExample(
       "    },",
       "    body: JSON.stringify({",
       `      prompt: ${JSON.stringify(prompt)},`,
-      ...(negativePrompt ? [`      negative_prompt: ${JSON.stringify(negativePrompt)},`] : []),
-      "      params: { width: 512, height: 512, steps: 20 },",
+      "      width: 1024,",
+      "      height: 1024,",
       "    }),",
       "  }",
       ");",
       "",
       "const data = await response.json();",
-      "console.log(data); // { id: \"...\", ... }",
-      "// Consulte GET /api/ai/image/status?id=... para acompanhar a geração."
+      "console.log(data); // { success: true, imageUrl: \"...\", width, height, seed }",
+      "// A imagem vem pronta na mesma resposta; não há consulta de status."
     ].join("\n");
   }
 

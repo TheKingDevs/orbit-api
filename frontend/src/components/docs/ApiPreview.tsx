@@ -138,12 +138,10 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
     case "image-generation":
       return [
         { name: "prompt", label: "Descrição da imagem", placeholder: "Uma cidade futurista ao pôr do sol, arte digital" },
-        ...(doc.slug.includes("stable-diffusion")
-          ? [{ name: "negative_prompt", label: "Prompt negativo (opcional)", placeholder: "texto, marca d'água, imagem borrada" }]
-          : []),
-        { name: "width", label: "Largura", placeholder: "512" },
-        { name: "height", label: "Altura", placeholder: "512" },
-        { name: "steps", label: "Etapas", placeholder: "20" }
+        { name: "width", label: "Largura", placeholder: "1024" },
+        { name: "height", label: "Altura", placeholder: "1024" },
+        { name: "seed", label: "Semente (opcional)", placeholder: "42" },
+        { name: "model", label: "Modelo (opcional)", placeholder: "flux ou turbo" }
       ];
     case "youtube":
       return [
@@ -344,9 +342,7 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
     case "ocr":
       return { language: "auto" };
     case "image-generation":
-      return doc.slug.includes("stable-diffusion")
-        ? { prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital", negative_prompt: "texto, marca d'água, imagem borrada", width: "512", height: "512", steps: "20" }
-        : { prompt: "Uma cidade futurista ao pôr do sol, arte digital", width: "512", height: "512", steps: "20" };
+      return { prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital", width: "1024", height: "1024" };
     case "youtube":
       return { query: "gatos fofos" };
     case "pinterest":
@@ -443,7 +439,7 @@ function GeneratedImageResult({ generation }: { generation: JsonObject }) {
       <EmptyResult
         message={generation.censored === true
           ? "A imagem foi ocultada pelo filtro de segurança do worker."
-          : "O AI Horde concluiu a geração, mas não retornou uma imagem exibível."}
+          : "A geração terminou, mas não retornou uma imagem exibível."}
       />
     );
   }
@@ -898,6 +894,15 @@ function MediaResult({ data }: { data: unknown }) {
   const isAudio = mediaType === "audio" || /\.(mp3|m4a|ogg|opus)($|\?)/i.test(downloadUrl || "");
   const isVideo = mediaType === "video" || /\.(mp4|webm|mkv|mov)($|\?)/i.test(downloadUrl || "");
   const isImage = !isAudio && !isVideo;
+  // A extensão do arquivo é a da URL devolvida (o áudio pode ser MP3
+  // ou M4A, conforme a origem): baixar com a extensão errada corrompe
+  // o nome do arquivo no dispositivo do usuário.
+  const urlExt = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(downloadUrl || "")?.[1]?.toLowerCase();
+  const fileExt = isAudio
+    ? (urlExt && ["mp3", "m4a", "ogg", "opus", "wav"].includes(urlExt) ? urlExt : "mp3")
+    : isVideo
+      ? "mp4"
+      : "jpg";
   const media = useAuthedMediaUrl(downloadUrl);
 
   if (!downloadUrl) {
@@ -952,7 +957,7 @@ function MediaResult({ data }: { data: unknown }) {
           {src && (
             <a
               href={src}
-              download={`${title}.${isAudio ? "mp3" : isVideo ? "mp4" : "jpg"}`}
+              download={`${title}.${fileExt}`}
               className="rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
             >
               Baixar {isAudio ? "Áudio" : isVideo ? "Vídeo" : "Imagem"}
@@ -1112,9 +1117,11 @@ function PreviewResult({
     case "ocr":
       return <OcrResult data={data} />;
     case "image-generation": {
+      const imageUrl = asText((data as JsonObject | null)?.imageUrl);
+      if (imageUrl) return <GeneratedImageResult generation={{ image: imageUrl }} />;
       const generations = getArray(data, "generations");
       const first = asObject(generations[0]);
-      return first ? <GeneratedImageResult generation={first} /> : <EmptyResult message="O AI Horde concluiu a solicitação sem retornar uma imagem." />;
+      return first ? <GeneratedImageResult generation={first} /> : <EmptyResult message="A geração terminou sem retornar uma imagem exibível." />;
     }
     case "youtube":
       return <YouTubeResult data={data} />;
@@ -1164,29 +1171,18 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
       setError(null);
       setResult(null);
       try {
-        const params: Record<string, number> = {};
-        for (const name of ["width", "height", "steps"]) {
+        const body: Record<string, unknown> = { prompt: values.prompt?.trim() };
+        for (const name of ["width", "height", "seed"]) {
           const value = Number(values[name]);
-          if (Number.isFinite(value) && value > 0) params[name] = value;
+          if (Number.isFinite(value) && value > 0) body[name] = value;
         }
-        const body: Record<string, unknown> = { prompt: values.prompt?.trim(), params };
-        if (values.negative_prompt?.trim()) body.negative_prompt = values.negative_prompt.trim();
-        const submitted = await apiFetch<{ id?: string; message?: string }>(doc.path, {
+        if (values.model?.trim()) body.model = values.model.trim();
+        const data = await apiFetch<unknown>(doc.path, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body)
         });
-        if (!submitted.id) throw new Error(submitted.message || "AI Horde não retornou o id da geração.");
-        for (let attempt = 0; attempt < 54; attempt += 1) {
-          await new Promise((resolve) => window.setTimeout(resolve, 10000));
-          const status = await apiFetch<unknown>(`/api/ai/image/status?id=${encodeURIComponent(submitted.id)}`);
-          if (get(status, "done") === true) {
-            setResult(status);
-            return;
-          }
-          if (get(status, "faulted") === true) throw new Error("A geração falhou no AI Horde. Tente novamente.");
-        }
-        throw new Error(`A geração ainda está na fila. ID da requisição: ${submitted.id}`);
+        setResult(data);
       } catch (requestError) {
         setError(requestError instanceof ApiError ? requestError.message : requestError instanceof Error ? requestError.message : "Não foi possível gerar a imagem.");
       } finally {
@@ -1552,7 +1548,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
             <span aria-hidden="true" className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-violet-400/25 border-t-violet-300 motion-reduce:animate-none" />
             <div className="min-w-0">
               <p className="text-sm font-medium text-zinc-300">{preview === "image-generation" ? "Criando sua imagem" : "Processando requisição"}</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{preview === "image-generation" ? "Aguarde enquanto a imagem é criada. Isso pode levar alguns minutos." : "Aguarde a resposta da API."}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{preview === "image-generation" ? "Aguarde enquanto a imagem é criada — geralmente alguns segundos." : "Aguarde a resposta da API."}</p>
             </div>
           </div>
         ) : result !== null ? (
