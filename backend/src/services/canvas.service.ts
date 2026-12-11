@@ -6,29 +6,50 @@ import { StickerEffect } from '@apptypes/sticker.type';
 import { FontUtil } from '@utils/font.util';
 import { Logger } from '@utils/logger';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
+import { Semaphore } from '@utils/semaphore.util';
+import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { readBodyWithLimit } from '@utils/responseLimit.util';
+import { createHash } from 'crypto';
 
 type FontWeight = 'normal' | 'bold';
 const REMOTE_IMAGE_TIMEOUT_MS = 1_200;
+const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
+const canvasSemaphore = new Semaphore(4);
+const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100);
 
 export class CanvasService implements ICanvasService {
 
   static async generateWelcomeCard(dto: CanvasDTO): Promise<Buffer> {
+    const cacheKey = `welcome:${hashParams(dto)}`;
+    const cached = canvasCache.get(cacheKey);
+    if (cached) return cached;
+
+    const result = await canvasSemaphore.run(() => this.generateWelcomeCardInternal(dto));
+    canvasCache.set(cacheKey, result);
+    return result;
+  }
+
+  private static async generateWelcomeCardInternal(dto: CanvasDTO): Promise<Buffer> {
     const width = 800;
     const height = 300;
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
-    if (dto.bgUrl) {
-      try {
-        const bgImg = await this.loadRemoteImage(dto.bgUrl);
-        ctx.drawImage(bgImg, 0, 0, width, height);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
-        ctx.fillRect(0, 0, width, height);
-      } catch (e) {
-        Logger.warning('Falha ao carregar bgUrl. Usando padrão.', 'CanvasService');
-        this.renderDefaultBackground(ctx, width, height, '#0f172a', '#1e1b4b', '#311042');
-      }
+    // Fundo e avatar são buscados em paralelo; cada falha usa o padrão local.
+    const bgPromise = dto.bgUrl
+      ? this.loadRemoteImage(dto.bgUrl).catch(() => null)
+      : Promise.resolve(null);
+    const avatarPromise = dto.avatarUrl
+      ? this.loadRemoteImage(dto.avatarUrl).catch(() => null)
+      : Promise.resolve(null);
+    const [bgImg, avatarImage] = await Promise.all([bgPromise, avatarPromise]);
+
+    if (bgImg) {
+      ctx.drawImage(bgImg, 0, 0, width, height);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.fillRect(0, 0, width, height);
     } else {
+      if (dto.bgUrl) Logger.warning('Falha ao carregar bgUrl. Usando padrão.', 'CanvasService');
       this.renderDefaultBackground(ctx, width, height, '#0f172a', '#1e1b4b', '#311042');
     }
 
@@ -36,7 +57,7 @@ export class CanvasService implements ICanvasService {
     ctx.lineWidth = 3;
     ctx.strokeRect(15, 15, width - 30, height - 30);
 
-    await this.drawAvatar(ctx, dto, '#c084fc');
+    await this.drawAvatar(ctx, dto, '#c084fc', avatarImage);
 
     this.drawTextBlock(ctx, dto, {
       accentColor: '#818cf8',
@@ -49,22 +70,35 @@ export class CanvasService implements ICanvasService {
   }
 
   static async generateGoodbyeCard(dto: CanvasDTO): Promise<Buffer> {
+    const cacheKey = `goodbye:${hashParams(dto)}`;
+    const cached = canvasCache.get(cacheKey);
+    if (cached) return cached;
+
+    const result = await canvasSemaphore.run(() => this.generateGoodbyeCardInternal(dto));
+    canvasCache.set(cacheKey, result);
+    return result;
+  }
+
+  private static async generateGoodbyeCardInternal(dto: CanvasDTO): Promise<Buffer> {
     const width = 800;
     const height = 300;
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
-    if (dto.bgUrl) {
-      try {
-        const bgImg = await this.loadRemoteImage(dto.bgUrl);
-        ctx.drawImage(bgImg, 0, 0, width, height);
-        ctx.fillStyle = 'rgba(24, 24, 27, 0.75)';
-        ctx.fillRect(0, 0, width, height);
-      } catch (e) {
-        Logger.warning('Falha ao carregar bgUrl no Goodbye.', 'CanvasService');
-        this.renderDefaultBackground(ctx, width, height, '#18181b', '#27272a', '#3f3f46');
-      }
+    const bgPromise = dto.bgUrl
+      ? this.loadRemoteImage(dto.bgUrl).catch(() => null)
+      : Promise.resolve(null);
+    const avatarPromise = dto.avatarUrl
+      ? this.loadRemoteImage(dto.avatarUrl).catch(() => null)
+      : Promise.resolve(null);
+    const [bgImg, avatarImage] = await Promise.all([bgPromise, avatarPromise]);
+
+    if (bgImg) {
+      ctx.drawImage(bgImg, 0, 0, width, height);
+      ctx.fillStyle = 'rgba(24, 24, 27, 0.75)';
+      ctx.fillRect(0, 0, width, height);
     } else {
+      if (dto.bgUrl) Logger.warning('Falha ao carregar bgUrl no Goodbye.', 'CanvasService');
       this.renderDefaultBackground(ctx, width, height, '#18181b', '#27272a', '#3f3f46');
     }
 
@@ -72,7 +106,7 @@ export class CanvasService implements ICanvasService {
     ctx.lineWidth = 3;
     ctx.strokeRect(15, 15, width - 30, height - 30);
 
-    await this.drawAvatar(ctx, dto, '#fb923c');
+    await this.drawAvatar(ctx, dto, '#fb923c', avatarImage);
 
     this.drawTextBlock(ctx, dto, {
       accentColor: '#f87171',
@@ -89,7 +123,16 @@ export class CanvasService implements ICanvasService {
     effects: StickerEffect[] = [],
     options: FfmpegOptions = {}
   ): Promise<Buffer> {
-    return FfmpegService.process(source, effects, options);
+    const sourceHash = typeof source === 'string'
+      ? createHash('sha256').update(source).digest('hex')
+      : createHash('sha256').update(Buffer.from(source.buffer, source.byteOffset, source.byteLength)).digest('hex');
+    const cacheKey = `effects:${hashParams({ sourceHash, effects, options })}`;
+    const cached = canvasCache.get(cacheKey);
+    if (cached) return cached;
+
+    const result = await FfmpegService.process(source, effects, options);
+    canvasCache.set(cacheKey, result);
+    return result;
   }
 
   async generateWelcomeCard(dto: CanvasDTO): Promise<Buffer> {
@@ -108,10 +151,12 @@ export class CanvasService implements ICanvasService {
     return CanvasService.applyEffects(source, effects, options);
   }
 
-  private static async drawAvatar(ctx: any, dto: CanvasDTO, ringColor: string): Promise<void> {
-    let avatarImage;
+  private static async drawAvatar(ctx: any, dto: CanvasDTO, ringColor: string, preloadedAvatar?: unknown): Promise<void> {
+    // Quando o avatar já foi buscado em paralelo, usa o resultado (null = falha, usa inicial).
+    // `undefined` mantém o caminho antigo (busca aqui) para compatibilidade.
+    let avatarImage = preloadedAvatar;
 
-    if (dto.avatarUrl) {
+    if (preloadedAvatar === undefined && dto.avatarUrl) {
       try {
         avatarImage = await this.loadRemoteImage(dto.avatarUrl);
       } catch {
@@ -157,10 +202,10 @@ export class CanvasService implements ICanvasService {
 
     if (!response.ok) throw new Error(`Falha ao carregar imagem (HTTP ${response.status}).`);
     const contentLength = Number(response.headers.get('content-length') || 0);
-    if (contentLength > 20 * 1024 * 1024) throw new Error('Imagem excede o limite de 20 MB.');
+    if (contentLength > MAX_REMOTE_IMAGE_BYTES) throw new Error('Imagem excede o limite de 20 MB.');
 
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > 20 * 1024 * 1024) throw new Error('Imagem excede o limite de 20 MB.');
+    const bytes = await readBodyWithLimit(response, MAX_REMOTE_IMAGE_BYTES);
+    if (bytes.byteLength > MAX_REMOTE_IMAGE_BYTES) throw new Error('Imagem excede o limite de 20 MB.');
     return loadImage(Buffer.from(bytes));
   }
 
