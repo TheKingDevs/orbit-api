@@ -24,7 +24,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/orbit-python && \
-    /opt/orbit-python/bin/pip install --no-cache-dir shazamio==0.9.0
+    /opt/orbit-python/bin/pip install --no-cache-dir shazamio==0.9.0 \
+    yt-dlp==2026.12.6 gallery-dl==1.32.22 spotdl==4.6.0
 
 WORKDIR /app
 

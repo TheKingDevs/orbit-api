@@ -28,3 +28,25 @@ services:
         sync: false
       - key: DATA_ENCRYPTION_KEY
         sync: false
+      # Descomente após subir a instância própria de resolução de mídia
+      # (segundo web service, imagem ghcr.io/imputnet/cobalt:11, porta 9000,
+      # variável API_URL com a URL pública da própria instância).
+      # - key: COBALT_API_URL
+      #   value: https://cobalt.seudominio.com
+      # - key: COBALT_API_KEY
+      #   sync: false
+
+# Instância própria de resolução de mídia (opcional; os extratores locais
+# assumem sem ela). Para ativar, descomente o bloco e a variável
+# COBALT_API_URL acima com a URL pública deste serviço.
+#  - type: web
+#    name: orbit-cobalt
+#    runtime: image
+#    image:
+#      url: ghcr.io/imputnet/cobalt:11
+#    plan: free
+#    envVars:
+#      - key: API_URL
+#        value: https://orbit-cobalt.onrender.com
+#      - key: PORT
+#        value: 9000
