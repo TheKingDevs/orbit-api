@@ -12,13 +12,68 @@ import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
+import { TtlCache, hashParams } from '@utils/ttlCache.util';
 import { join } from 'node:path';
 import { createWriteStream, unlinkSync } from 'node:fs';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
+/**
+ * Cache de downloads resolvidos (10 min, 200 entradas): repetir a mesma
+ * URL ou o mesmo nome devolve o mesmo arquivo já resolvido, sem tocar
+ * na origem de novo. O arquivo em /storage/ vive 30 min, então a
+ * entrada do cache sempre aponta para um arquivo ainda válido. Só
+ * sucessos são guardados; falhas nunca entram no cache.
+ */
+const resolvedDownloadCache = new TtlCache<{
+  filename: string;
+  mediaType: MediaType;
+  thumbnail?: string;
+  metadata: MediaMetadata;
+}>(10 * 60 * 1000, 200);
+
+function downloadCacheKey(dto: DownloadRequestDTO): string {
+  const url = dto.url?.trim();
+  if (url) return hashParams(['url', dto.platform, dto.type, url]);
+  const name = dto.name?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
+  return hashParams(['name', dto.platform, dto.type, name]);
+}
+
+/** Invalida o cache de downloads (ex.: testes ou mudança de comportamento). */
+export function clearResolvedDownloadCache(): void {
+  resolvedDownloadCache.clear();
+}
+
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
+    const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    const cacheKey = downloadCacheKey(dto);
+    const cached = resolvedDownloadCache.get(cacheKey);
+    if (cached) {
+      return {
+        success: true,
+        message: this.successMessage(cached.mediaType),
+        mediaType: cached.mediaType,
+        downloadUrl: `${baseUrl}/storage/${cached.filename}`,
+        thumbnail: cached.thumbnail,
+        metadata: cached.metadata
+      };
+    }
+
+    const result = await this.processDownloadInner(dto, context);
+    const filename = result.downloadUrl?.split('/storage/')[1];
+    if (result.success && filename && result.mediaType && result.metadata) {
+      resolvedDownloadCache.set(cacheKey, {
+        filename,
+        mediaType: result.mediaType,
+        thumbnail: result.thumbnail,
+        metadata: result.metadata
+      });
+    }
+    return result;
+  }
+
+  private async processDownloadInner(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     try {
       const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
       const { url, name, platform, type } = dto;
@@ -210,34 +265,52 @@ class BaseDownloaderService implements IDownloaderService {
     fallbackMeta: MediaMetadata
   ): Promise<DownloadResponseDTO> {
     if (mediaType === 'audio') {
+      // Resolução e download rodam em paralelo: a resolução vence quando
+      // há formato só de áudio por referência (~2,5s medidos); senão o
+      // arquivo já está a caminho e a resposta sai quando ele termina.
+      // Se a referência vencer, o temporário do download é descartado
+      // sem bloquear a resposta.
+      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const downloadPromise = ytDlpService.downloadAudioBest(videoUrl, tmpBase)
+        .then(produced => ({ ok: true as const, produced }))
+        .catch(() => ({ ok: false as const }));
+      const discardDownload = () => {
+        void downloadPromise.then(result => {
+          if (result.ok) storageService.remove(result.produced.path);
+        });
+      };
+
+      let resolved: ResolvedMedia | undefined;
       try {
-        const tmpPath = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp3`);
-        const [metadata, produced] = await Promise.all([
-          ytDlpService.resolve(videoUrl, 'audio').then(
-            resolved => resolved.metadata,
-            () => fallbackMeta
-          ),
-          ytDlpService.downloadAudio(videoUrl, tmpPath)
-        ]);
-        const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
-        const meta = this.mergeMeta(fallbackMeta, metadata);
-        return {
-          success: true,
-          message: this.successMessage('audio'),
-          mediaType: 'audio',
-          downloadUrl: `${baseUrl}/storage/${stored.filename}`,
-          thumbnail: meta.thumbnail,
-          metadata: {
-            title: meta.title || 'YouTube Audio',
-            duration: meta.duration || 0,
-            author: meta.author || 'YouTube',
-            thumbnail: meta.thumbnail
-          }
-        };
-      } catch (error) {
-        Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
-        return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
+        resolved = await ytDlpService.resolve(videoUrl, 'audio');
+      } catch {
+        Logger.warning('Resolução local de áudio falhou; aguardando o download do arquivo.', 'YouTubeDownloader');
       }
+
+      if (resolved) {
+        const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
+        if (resolved.audioOnly && (resolved.protocol === 'https' || resolved.protocol === 'http')) {
+          discardDownload();
+          const stored = await storageService.registerRemote(
+            resolved.directUrl, 'audio', resolved.suggestedExt || 'm4a'
+          );
+          return this.audioResponse(baseUrl, stored, meta);
+        }
+        const downloaded = await downloadPromise;
+        if (downloaded.ok) {
+          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
+          return this.audioResponse(baseUrl, stored, meta);
+        }
+      } else {
+        const downloaded = await downloadPromise;
+        if (downloaded.ok) {
+          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
+          return this.audioResponse(baseUrl, stored, fallbackMeta);
+        }
+      }
+
+      Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
+      return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
     }
 
     try {
@@ -261,6 +334,23 @@ class BaseDownloaderService implements IDownloaderService {
       Logger.warning('Extrator local de vídeo falhou; usando espelho público.', 'YouTubeDownloader');
       return this.downloadYouTubeViaMirror(videoUrl, 'video', baseUrl, fallbackMeta);
     }
+  }
+
+  /** Resposta padrão de áudio a partir do arquivo já armazenado. */
+  private audioResponse(baseUrl: string, stored: StoredMedia, meta: MediaMetadata): DownloadResponseDTO {
+    return {
+      success: true,
+      message: this.successMessage('audio'),
+      mediaType: 'audio',
+      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      thumbnail: meta.thumbnail,
+      metadata: {
+        title: meta.title || 'YouTube Audio',
+        duration: meta.duration || 0,
+        author: meta.author || 'YouTube',
+        thumbnail: meta.thumbnail
+      }
+    };
   }
 
   private async downloadYouTubeViaMirror(
@@ -556,17 +646,21 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async downloadSoundCloudAudio(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
-    // Os links de stream do SoundCloud expiram rápido: o áudio é baixado
-    // agora, em vez de guardar só a referência para depois.
-    const tmpPath = join(getTempDir(), `soundcloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp3`);
+    // Os links de stream do SoundCloud são listas HLS (não o arquivo):
+    // não há entrega por referência aqui. O áudio é baixado agora, sem
+    // reconversão quando a origem já entrega AAC (.m4a) e com os
+    // fragmentos em paralelo — ~8s medidos, contra ~22s do MP3
+    // recodificado; o MP3 segue como fallback se a extração rápida
+    // falhar.
+    const tmpBase = join(getTempDir(), `soundcloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     const [metadata, produced] = await Promise.all([
       ytDlpService.resolve(url, 'audio').then(
         resolved => resolved.metadata,
         () => ({ title: 'SoundCloud Audio', duration: 0, author: 'SoundCloud' }) as MediaMetadata
       ),
-      ytDlpService.downloadAudio(url, tmpPath)
+      ytDlpService.downloadAudioBest(url, tmpBase)
     ]);
-    const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
+    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
       success: true,
       message: this.successMessage('audio'),

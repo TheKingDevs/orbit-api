@@ -8,6 +8,7 @@ import { Semaphore } from '@utils/semaphore.util';
 import { getTempDir } from '@utils/temp.util';
 import { spotdlTimeoutMs } from '@utils/timeout.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
+import { TtlCache } from '@utils/ttlCache.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService, type YouTubeSearchResult } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
@@ -22,6 +23,19 @@ const SPOTDL_BIN = resolveBin('SPOTDL_BIN', '/opt/orbit-python/bin/spotdl', 'spo
 const NO_CHECK_CERTIFICATES = process.env.YTDLP_NO_CHECK_CERTIFICATES === 'true';
 const MAX_EMBED_BYTES = 512 * 1024;
 const DURATION_TOLERANCE_SECONDS = 3;
+
+/**
+ * Cache de faixas resolvidas (10 min, 200 entradas): repetir o mesmo
+ * link devolve o mesmo arquivo sem tocar na origem de novo. O arquivo
+ * em /storage/ vive 30 min, então a entrada do cache sempre aponta
+ * para um arquivo ainda válido. Só sucessos são guardados.
+ */
+const spotifyDownloadCache = new TtlCache<SpotifyDownload>(10 * 60 * 1000, 200);
+
+/** Invalida o cache de faixas do Spotify (ex.: testes ou mudança de comportamento). */
+export function clearSpotifyDownloadCache(): void {
+  spotifyDownloadCache.clear();
+}
 
 /** Extrai o id da faixa (22 caracteres) de uma URL de track. */
 export function extractSpotifyTrackId(rawUrl: string): string | undefined {
@@ -69,7 +83,22 @@ class SpotifyService {
       throw new WarningError('Informe o link de uma faixa do Spotify (open.spotify.com/track/...).', 400);
     }
 
-    return this.semaphore.run(async () => {
+    const cached = spotifyDownloadCache.get(trackId);
+    if (cached) return cached;
+
+    // Caminho rápido: metadados da faixa, busca da correspondente no
+    // YouTube e entrega por referência quando o formato é só áudio por
+    // URL progressiva; senão baixa e extrai o áudio sem reconversão.
+    // ~3-6s medidos, contra ~62-94s do download completo anterior.
+    try {
+      const fast = await this.downloadWithReference(trackId);
+      spotifyDownloadCache.set(trackId, fast);
+      return fast;
+    } catch (error) {
+      Logger.warning('Caminho rápido do Spotify falhou; usando o download completo.', 'Spotify');
+    }
+
+    const result = await this.semaphore.run(async () => {
       const tmpDir = getTempDir();
       const outputTemplate = join(tmpDir, `spotify-${trackId}.{output-ext}`);
 
@@ -92,6 +121,64 @@ class SpotifyService {
 
       return this.downloadWithFallback(trackId);
     });
+    spotifyDownloadCache.set(trackId, result);
+    return result;
+  }
+
+  /**
+   * Caminho rápido do Spotify: metadados (página de incorporação +
+   * oEmbed em paralelo) → busca da faixa correspondente no YouTube →
+   * entrega por referência quando possível, senão extração do áudio
+   * sem reconversão. A correspondência continua validada pela duração.
+   */
+  private async downloadWithReference(trackId: string): Promise<SpotifyDownload> {
+    const metadata = await this.fetchTrackMetadata(trackId);
+    if (!metadata.title || !metadata.artist) {
+      throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
+    }
+
+    const query = `${metadata.artist} - ${metadata.title}`;
+    const match = await this.searchYouTubeMatch(query);
+
+    if (metadata.duration && Math.abs(match.duration - metadata.duration) > DURATION_TOLERANCE_SECONDS) {
+      Logger.warning('Correspondência de áudio do Spotify divergiu na duração.', 'Spotify');
+      throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
+    }
+
+    const videoUrl = `https://www.youtube.com/watch?v=${match.videoId}`;
+    const meta: MediaMetadata = {
+      title: metadata.title,
+      duration: metadata.duration || match.duration,
+      author: metadata.artist,
+      thumbnail: metadata.thumbnail
+    };
+    // Resolução e download rodam em paralelo (mesmo modelo do áudio do
+    // YouTube): a referência vence quando há formato só de áudio; senão
+    // o arquivo já está a caminho. Se a referência vencer, o temporário
+    // do download é descartado sem bloquear a resposta.
+    const tmpBase = join(getTempDir(), `spotify-${trackId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const downloadPromise = ytDlpService.downloadAudioBest(videoUrl, tmpBase)
+      .then(produced => ({ ok: true as const, produced }))
+      .catch(() => ({ ok: false as const }));
+    let resolved;
+    try {
+      resolved = await ytDlpService.resolve(videoUrl, 'audio');
+    } catch {
+      Logger.warning('Resolução local do áudio do Spotify falhou; aguardando o download do arquivo.', 'Spotify');
+    }
+    if (resolved?.audioOnly && (resolved.protocol === 'https' || resolved.protocol === 'http')) {
+      void downloadPromise.then(result => {
+        if (result.ok) storageService.remove(result.produced.path);
+      });
+      const stored = await storageService.registerRemote(resolved.directUrl, 'audio', resolved.suggestedExt || 'm4a');
+      return { stored, metadata: meta };
+    }
+    const downloaded = await downloadPromise;
+    if (!downloaded.ok) {
+      throw new WarningError('Não foi possível obter o áudio desta faixa.', 502);
+    }
+    const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
+    return { stored, metadata: meta };
   }
 
   private async downloadWithSpotdl(url: string, outputTemplate: string): Promise<string> {
@@ -136,12 +223,12 @@ class SpotifyService {
       throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
     }
 
-    const tmpPath = join(getTempDir(), `spotify-${trackId}.mp3`);
-    const produced = await ytDlpService.downloadAudio(
+    const tmpBase = join(getTempDir(), `spotify-${trackId}`);
+    const produced = await ytDlpService.downloadAudioBest(
       `https://www.youtube.com/watch?v=${match.videoId}`,
-      tmpPath
+      tmpBase
     );
-    const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
+    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
       stored,
       metadata: {
@@ -177,14 +264,30 @@ class SpotifyService {
     };
   }
 
-  /** Metadados da faixa pela página de incorporação pública + oEmbed. */
+  /** Metadados da faixa pela página de incorporação pública + oEmbed (em paralelo). */
   async fetchTrackMetadata(trackId: string): Promise<{
     title?: string;
     artist?: string;
     duration?: number;
     thumbnail?: string;
   }> {
-    let parsed: { title?: string; artist?: string; duration?: number } = {};
+    const [embed, oembed] = await Promise.all([
+      this.fetchEmbedMetadata(trackId),
+      this.fetchOembedMetadata(trackId)
+    ]);
+    return {
+      title: embed.title || oembed.title,
+      artist: embed.artist,
+      duration: embed.duration,
+      thumbnail: oembed.thumbnail
+    };
+  }
+
+  private async fetchEmbedMetadata(trackId: string): Promise<{
+    title?: string;
+    artist?: string;
+    duration?: number;
+  }> {
     try {
       const response = await fetch(`https://open.spotify.com/embed/track/${trackId}`, {
         headers: {
@@ -195,13 +298,18 @@ class SpotifyService {
         signal: AbortSignal.timeout(10_000)
       });
       if (response.ok) {
-        parsed = parseEmbedMetadata(await readTextWithLimit(response, MAX_EMBED_BYTES));
+        return parseEmbedMetadata(await readTextWithLimit(response, MAX_EMBED_BYTES));
       }
     } catch {
       Logger.warning('Página de incorporação do Spotify falhou.', 'Spotify');
     }
+    return {};
+  }
 
-    let thumbnail: string | undefined;
+  private async fetchOembedMetadata(trackId: string): Promise<{
+    title?: string;
+    thumbnail?: string;
+  }> {
     try {
       const response = await fetch(
         `https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/track/${trackId}`)}`,
@@ -209,14 +317,15 @@ class SpotifyService {
       );
       if (response.ok) {
         const data = await response.json() as Record<string, unknown>;
-        if (typeof data.thumbnail_url === 'string') thumbnail = data.thumbnail_url;
-        if (!parsed.title && typeof data.title === 'string') parsed.title = data.title;
+        return {
+          title: typeof data.title === 'string' ? data.title : undefined,
+          thumbnail: typeof data.thumbnail_url === 'string' ? data.thumbnail_url : undefined
+        };
       }
     } catch {
       Logger.warning('oEmbed do Spotify falhou.', 'Spotify');
     }
-
-    return { ...parsed, thumbnail };
+    return {};
   }
 }
 

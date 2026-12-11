@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
-import { DownloaderService } from '@services/downloader.service';
+import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
-import { ytDlpService } from '@services/ytdlp.service';
+import { pickFormat, ytDlpService } from '@services/ytdlp.service';
+import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { storageService } from '@services/storage.service';
 import { db } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
@@ -11,9 +12,13 @@ import type { User } from '@models/User';
 const originalFetch = globalThis.fetch;
 const originalSaveFromUrl = storageService.saveFromUrl;
 const originalRegisterRemote = storageService.registerRemote;
+const originalRegisterLocalFile = storageService.registerLocalFile;
 const originalYtSearch = devWorldBRService.ytSearch;
 const originalYoutubeMediaSource = devWorldBRService.youtubeMediaSource;
 const originalYtDlpResolve = ytDlpService.resolve;
+const originalYtDlpSearchYouTube = ytDlpService.searchYouTube;
+const originalYtDlpDownloadAudioBest = ytDlpService.downloadAudioBest;
+const originalSpotifyFetchMetadata = spotifyService.fetchTrackMetadata;
 
 function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
@@ -39,9 +44,15 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   storageService.saveFromUrl = originalSaveFromUrl;
   storageService.registerRemote = originalRegisterRemote;
+  storageService.registerLocalFile = originalRegisterLocalFile;
   devWorldBRService.ytSearch = originalYtSearch;
   devWorldBRService.youtubeMediaSource = originalYoutubeMediaSource;
   ytDlpService.resolve = originalYtDlpResolve;
+  ytDlpService.searchYouTube = originalYtDlpSearchYouTube;
+  ytDlpService.downloadAudioBest = originalYtDlpDownloadAudioBest;
+  spotifyService.fetchTrackMetadata = originalSpotifyFetchMetadata;
+  clearResolvedDownloadCache();
+  clearSpotifyDownloadCache();
 });
 
 describe('rotas rápidas sem provedores externos', () => {
@@ -219,6 +230,217 @@ describe('cache de uso e índice de usuários', () => {
     } finally {
       await db.deleteUserById(user.id);
     }
+  });
+});
+
+describe('áudio rápido: referência, extração sem reconversão e cache', () => {
+  test('pickFormat prefere áudio só de áudio em m4a antes de opus com mais bitrate', () => {
+    const data = {
+      formats: [
+        { format_id: '251', ext: 'webm', acodec: 'opus', vcodec: 'none', abr: 160, url: 'https://x/251', protocol: 'https' },
+        { format_id: '140', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 128, url: 'https://x/140', protocol: 'https' },
+        { format_id: '18', ext: 'mp4', acodec: 'mp4a.40.2', vcodec: 'avc1.42001E', abr: null, url: 'https://x/18', protocol: 'https' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.url).toBe('https://x/140');
+    expect(picked?.ext).toBe('m4a');
+    expect(picked?.audioOnly).toBe(true);
+    expect(picked?.protocol).toBe('https');
+  });
+
+  test('pickFormat marca formato combinado (vídeo+áudio) como não só de áudio', () => {
+    const data = {
+      formats: [
+        { format_id: '18', ext: 'mp4', acodec: 'mp4a.40.2', vcodec: 'avc1.42001E', abr: null, url: 'https://x/18', protocol: 'https' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.url).toBe('https://x/18');
+    expect(picked?.audioOnly).toBe(false);
+  });
+
+  test('pickFormat preserva o protocolo HLS do SoundCloud', () => {
+    const data = {
+      formats: [
+        { format_id: 'hls_aac_160k', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 160, url: 'https://playback.test/aac_160k/playlist.m3u8', protocol: 'm3u8_native' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.audioOnly).toBe(true);
+    expect(picked?.protocol).toBe('m3u8_native');
+  });
+
+  test('áudio do YouTube com formato só de áudio devolve a referência (download paralelo descartado)', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Áudio de teste', duration: 213, author: 'Canal' },
+      audioOnly: true,
+      protocol: 'https'
+    });
+    // Resolução e download rodam em paralelo: a referência vence e o
+    // arquivo baixado é descartado; o teste fixa o arquivo devolvido
+    // pela referência, não pelo download.
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-paralelo.m4a', extension: 'm4a' as const });
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'c'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-audio-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const start = performance.now();
+    const result = await new DownloaderService().processDownload({
+      url: 'https://www.youtube.com/watch?v=audioref1',
+      platform: 'youtube',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.m4a`);
+  });
+
+  test('áudio do YouTube com formato combinado baixa e extrai sem reconversão', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1',
+      suggestedExt: 'mp4',
+      metadata: { title: 'Áudio de teste', duration: 213, author: 'Canal' },
+      audioOnly: false,
+      protocol: 'https'
+    });
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-test.m4a', extension: 'm4a' as const });
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
+      filename: `${'d'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-test.m4a',
+      extension,
+      mediaType
+    });
+
+    const result = await new DownloaderService().processDownload({
+      url: 'https://www.youtube.com/watch?v=audiocomb1',
+      platform: 'youtube',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'d'.repeat(32)}.m4a`);
+  });
+
+  test('SoundCloud HLS não usa referência: baixa o arquivo sem reconversão', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://playback.test/aac_160k/playlist.m3u8',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Faixa de teste', duration: 214, author: 'Artista' },
+      audioOnly: true,
+      protocol: 'm3u8_native'
+    });
+    let downloaded = 0;
+    ytDlpService.downloadAudioBest = async () => {
+      downloaded += 1;
+      return { path: '/tmp/soundcloud-test.m4a', extension: 'm4a' as const };
+    };
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
+      filename: `${'e'.repeat(32)}.${extension}`,
+      path: '/tmp/soundcloud-test.m4a',
+      extension,
+      mediaType
+    });
+
+    const result = await new DownloaderService().processDownload({
+      url: 'https://soundcloud.com/teste/faixa',
+      platform: 'soundcloud',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(downloaded).toBe(1);
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'e'.repeat(32)}.m4a`);
+  });
+
+  test('repetir o mesmo download devolve o arquivo em cache sem resolver de novo', async () => {
+    let resolves = 0;
+    ytDlpService.resolve = async () => {
+      resolves += 1;
+      return {
+        mediaType: 'audio',
+        directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+        suggestedExt: 'm4a',
+        metadata: { title: 'Áudio em cache', duration: 100, author: 'Canal' },
+        audioOnly: true,
+        protocol: 'https'
+      };
+    };
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'f'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-cache-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const dto = {
+      url: 'https://www.youtube.com/watch?v=cacheaudio1',
+      platform: 'youtube',
+      type: 'audio'
+    } as const;
+    const first = await new DownloaderService().processDownload(dto, { baseUrl: 'http://localhost:3000' });
+    const second = await new DownloaderService().processDownload(dto, { baseUrl: 'http://localhost:3000' });
+
+    expect(first.downloadUrl).toBe(second.downloadUrl);
+    expect(resolves).toBe(1);
+  });
+
+  test('Spotify usa o caminho rápido por referência sem o download completo', async () => {
+    spotifyService.fetchTrackMetadata = async () => ({
+      title: 'Never Gonna Give You Up',
+      artist: 'Rick Astley',
+      duration: 214,
+      thumbnail: 'https://example.test/thumb.jpg'
+    });
+    ytDlpService.searchYouTube = async () => ({
+      videoId: 'dQw4w9WgXcQ',
+      title: 'Rick Astley - Never Gonna Give You Up',
+      duration: 213
+    });
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Rick Astley - Never Gonna Give You Up', duration: 213, author: 'Rick Astley' },
+      audioOnly: true,
+      protocol: 'https'
+    });
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/spotify-paralelo.m4a', extension: 'm4a' as const });
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'a'.repeat(31)}1.${extension}`,
+      path: '/tmp/spotify-fast-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const start = performance.now();
+    const result = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(result.stored.filename).toContain('.m4a');
+    expect(result.metadata.title).toBe('Never Gonna Give You Up');
+    expect(result.metadata.author).toBe('Rick Astley');
+
+    // Repetição usa o cache: a resolução não roda de novo.
+    let resolves = 0;
+    ytDlpService.resolve = async () => {
+      resolves += 1;
+      throw new Error('O cache deve evitar nova resolução.');
+    };
+    const cached = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    expect(cached.stored.filename).toBe(result.stored.filename);
+    expect(resolves).toBe(0);
   });
 });
 
