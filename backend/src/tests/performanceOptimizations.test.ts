@@ -6,17 +6,14 @@ import { storageService } from '@services/storage.service';
 import { db } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
 import type { User } from '@models/User';
-import dwbr from 'devworldbr-sdk';
 
 const originalFetch = globalThis.fetch;
 const originalSaveFromUrl = storageService.saveFromUrl;
 const originalRegisterRemote = storageService.registerRemote;
 const originalYtSearch = devWorldBRService.ytSearch;
 const originalYoutubeMediaSource = devWorldBRService.youtubeMediaSource;
-const originalChatgpt = dwbr.chatgpt;
-const originalTiktokImages = dwbr.tiktok_images;
 
-function asFetch(handler: () => Promise<Response>): typeof fetch {
+function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
 }
 
@@ -42,8 +39,6 @@ afterEach(() => {
   storageService.registerRemote = originalRegisterRemote;
   devWorldBRService.ytSearch = originalYtSearch;
   devWorldBRService.youtubeMediaSource = originalYoutubeMediaSource;
-  dwbr.chatgpt = originalChatgpt;
-  dwbr.tiktok_images = originalTiktokImages;
 });
 
 describe('rotas rápidas sem provedores externos', () => {
@@ -131,8 +126,10 @@ describe('rotas rápidas sem provedores externos', () => {
   test('provedor lento devolve timeout e não registra o prompt', async () => {
     const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
     process.env.PROVIDER_TIMEOUT_MS = '250';
-    dwbr.chatgpt = async () => new Promise(resolve => {
-      setTimeout(() => resolve({ response: 'ok' }), 1_000);
+    // O cliente do provedor usa fetch global: simula resposta lenta (1s).
+    globalThis.fetch = asFetch(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      return Response.json({ response: 'ok' });
     });
 
     try {
@@ -241,17 +238,23 @@ describe('corrida de fontes redundantes', () => {
   });
 
   test('imagens do TikTok usam o fallback TikWM sem aguardar o provedor lento', async () => {
-    dwbr.tiktok_images = async () => new Promise(resolve => {
-      setTimeout(() => resolve({ resultado: { 1: 'https://cdn.devworldbr.test/1.jpg' } }), 800);
-    });
-    globalThis.fetch = asFetch(async () => Response.json({
-      code: 0,
-      data: {
-        title: 'Fotos de teste',
-        author: { nickname: 'Autora' },
-        images: ['https://cdn.tiktok.test/1.jpg', 'https://cdn.tiktok.test/2.jpg']
+    // O cliente do provedor e o fallback usam fetch global: o mock distingue
+    // pela URL — provedor lento (800ms), fonte alternativa imediata.
+    globalThis.fetch = asFetch(async (url) => {
+      const href = String(url);
+      if (href.includes('tikwm.com')) {
+        return Response.json({
+          code: 0,
+          data: {
+            title: 'Fotos de teste',
+            author: { nickname: 'Autora' },
+            images: ['https://cdn.tiktok.test/1.jpg', 'https://cdn.tiktok.test/2.jpg']
+          }
+        });
       }
-    }));
+      await new Promise(resolve => setTimeout(resolve, 800));
+      return Response.json({ resultado: { 1: 'https://cdn.devworldbr.test/1.jpg' } });
+    });
 
     const start = performance.now();
     const result = await devWorldBRService.tiktokImages(

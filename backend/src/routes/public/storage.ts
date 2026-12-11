@@ -3,6 +3,7 @@ import { authMiddleware } from '@middlewares/authMiddleware';
 import { storageService } from '@services/storage.service';
 import { mediaFetchTimeoutMs } from '@utils/timeout.util';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
+import { Logger } from '@utils/logger';
 
 function parseRange(range: string, size: number): { start: number; end: number } | undefined {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -61,9 +62,18 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
         ...(range ? { Range: range } : {})
       },
       signal: AbortSignal.timeout(mediaFetchTimeoutMs())
-    }).catch(() => null);
+    }).catch((error: unknown) => {
+      // Registra a causa real (ex.: origem rejeitada na validação de URL)
+      // sem vazar detalhes internos na resposta: a mensagem ao usuário
+      // continua genérica.
+      Logger.warning(
+        `Entrega de mídia remota falhou: ${error instanceof Error ? error.message : 'erro desconhecido'}`,
+        'Storage'
+      );
+      return null;
+    });
 
-    if (!upstream) throw new DangerError('A origem da mídia encerrou a conexão. Tente novamente.', 502);
+    if (!upstream) throw new DangerError('Não foi possível acessar a origem da mídia. Tente novamente.', 502);
     if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
       throw new DangerError(`A origem da mídia respondeu com HTTP ${upstream.status}.`, 502);
     }

@@ -12,8 +12,6 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.60",
-    "btch-downloader": "6.4.0",
-    "devworldbr-sdk": "^1.1.0",
     "html-to-image": "^1.11.13",
     "jose": "^6.2.18",
     "mongodb": "^7.9.1",

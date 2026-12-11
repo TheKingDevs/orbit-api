@@ -6,9 +6,11 @@ import { MediaType, StoredMedia, storageService } from '@services/storage.servic
 import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { devWorldBRService } from '@services/devworldbr.service';
 import { firstSuccessful } from '@utils/async.util';
-import { mediaFetchTimeoutMs } from '@utils/timeout.util';
+import { mediaFetchTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
+import { readTextWithLimit } from '@utils/responseLimit.util';
 
 const PINTEREST_FALLBACK_DELAY_MS = 600;
+const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
@@ -179,7 +181,7 @@ class BaseDownloaderService implements IDownloaderService {
         signal: AbortSignal.timeout(2_200)
       });
 
-      const html = await res.text();
+      const html = await readTextWithLimit(res, MAX_PINTEREST_PAGE_BYTES);
 
       if (type === 'video') {
         const videoMatch = html.match(/<meta property="og:video" content="([^"]+)"/i) ||
@@ -331,19 +333,22 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async resolveTikTokMedia(url: string, type: string): Promise<ResolvedMedia | undefined> {
-    try {
-      const res = await fetch('https://www.tikwm.com/api/', {
-        method: 'POST',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'https://www.tikwm.com/',
-          'Origin': 'https://www.tikwm.com'
-        },
-        body: new URLSearchParams({ url, hd: '1' }),
-        signal: AbortSignal.timeout(mediaFetchTimeoutMs())
-      });
-      const json = (await res.json()) as any;
+    // A fonte alternativa de mídia do TikTok é lenta (~10s); usa timeout
+    // maior e 1 retentativa em caso de tempo limite antes de desistir.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch('https://www.tikwm.com/api/', {
+          method: 'POST',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Referer': 'https://www.tikwm.com/',
+            'Origin': 'https://www.tikwm.com'
+          },
+          body: new URLSearchParams({ url, hd: '1' }),
+          signal: AbortSignal.timeout(slowMediaFetchTimeoutMs())
+        });
+        const json = (await res.json()) as any;
       if (json.code === 0 && json.data) {
         const cover = json.data.cover || json.data.origin_cover || json.data.music_info?.cover;
         if (type === 'audio') {
@@ -375,8 +380,13 @@ class BaseDownloaderService implements IDownloaderService {
           };
         }
       }
-    } catch (err: any) {
-      Logger.warning('Fallback TikWM falhou.', 'TikTokDownloader');
+      // Resposta definitiva sem mídia: não há o que retentar.
+      return undefined;
+      } catch (err: any) {
+        if (attempt === 0 && err instanceof Error && err.name === 'TimeoutError') continue;
+        Logger.warning('Fallback TikWM falhou.', 'TikTokDownloader');
+        return undefined;
+      }
     }
     return undefined;
   }
