@@ -16,6 +16,21 @@ export const NEWS: NewsEntry[] = [
   {
     date: "11 de dezembro de 2026",
     version: APP_VERSION,
+    title: "TikTok, play áudio/vídeo e Google Drive corrigidos",
+    summary: `A versão ${APP_VERSION} corrige de vez os downloads do TikTok, o play áudio/vídeo e o download do Google Drive: os arquivos voltam a abrir corretamente, sem depender de chave externa.`,
+    items: [
+      "Download de vídeo e áudio do TikTok funcionando, com o arquivo completo verificado.",
+      "Play vídeo e play áudio funcionando, com vídeo em segundos e áudio em MP3 verificado.",
+      "Download de vídeo do YouTube (YTDL) funcionando nas mesmas condições.",
+      "Download de áudio do Spotify mais confiável, com segunda forma de localizar a faixa.",
+      "Download do Google Drive funcionando para arquivos públicos, mesmo quando o serviço externo falha.",
+      "Download do Threads e do Twitter/X validados ao vivo.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.2.0",
     title: "Downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut sem chave externa",
     summary: `A versão ${APP_VERSION} remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
     items: [

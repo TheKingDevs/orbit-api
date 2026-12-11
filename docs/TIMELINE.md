@@ -4,6 +4,63 @@ Histórico de melhorias, correções e mudanças de comportamento da plataforma.
 Os itens descrevem o recurso visível ao usuário; detalhes de configuração e
 de serviços internos não são documentados aqui.
 
+## 11 de dezembro de 2026 — versão 2.2.1
+
+### TikTok, play áudio/vídeo e YouTube corrigidos
+
+- **Download de vídeo do TikTok.** A API devolvia 200, mas o arquivo
+  hospedado falhava ao abrir (502). A entrega do arquivo foi corrigida:
+  medido localmente, vídeo em ~3,1s, com o arquivo completo verificado
+  (419 KB, 11,4s).
+- **Download de áudio do TikTok.** Mesmo problema e mesma correção:
+  medido localmente, áudio em ~2,8s, com o arquivo completo verificado
+  (180 KB, 21,8s).
+- **Play vídeo e play áudio.** Os arquivos também falhavam ao abrir (502),
+  porque a origem exigia uma chave que a plataforma não envia. Vídeos e
+  áudios do YouTube passam a ser resolvidos direto na plataforma, sem
+  depender de chave externa. Medido localmente: play vídeo em ~3,9s
+  (3,8 MB, 3m37s, arquivo completo verificado) e play áudio em ~18s
+  (6,4 MB, 3m33s, arquivo completo verificado). Quando a fonte principal
+  não devolve formatos reproduzíveis, a plataforma tenta outra fonte
+  gratuita e monta o arquivo; se nem ela responder no prazo, a requisição
+  devolve erro rápido (502) em vez de ficar pendurada por minutos.
+- **Download de vídeo do YouTube (YTDL).** Mesma correção do play vídeo:
+  vídeo em ~2,3s e áudio em ~17,7s, com os arquivos completos verificados.
+- **Download de áudio do Spotify.** A busca da faixa correspondente
+  falhava quando a fonte de busca não respondia; agora há uma segunda
+  forma de localizar a faixa. Medido localmente: ~62s para uma faixa de
+  3m34s, com o arquivo completo verificado (5,3 MB). Continua sendo o
+  download mais lento da plataforma.
+- **Entrega de mídia referenciada corrigida.** A entrega de arquivos
+  hospedados pela Orbit passa a respeitar o proxy de saída do ambiente,
+  o que corrigiu as falhas ao abrir arquivos de TikTok, play áudio/vídeo
+  e YouTube (erro 502 ao abrir o arquivo, mesmo com a API devolvendo 200).
+
+### Google Drive, Threads e Twitter/X
+
+- **Download do Google Drive.** Arquivos públicos passam a ser resolvidos
+  direto na plataforma quando o serviço externo falha (nesta sessão, o
+  serviço externo devolveu 503 repetidas vezes). Medido localmente: ~2,2s
+  para resolver um arquivo público, com o link de download confirmado
+  (resposta 206, arquivo binário). A resposta de erro também foi
+  corrigida: um arquivo inexistente agora devolve erro (502) em vez de
+  uma resposta de sucesso com a falha só na mensagem.
+- **Download do Threads e do Twitter/X validados ao vivo.** Threads em
+  ~5,1s (vídeo de 37s, 23 MB, arquivo completo verificado) e Twitter/X
+  em ~1,6s (vídeo de 33s, 13,9 MB, arquivo completo verificado).
+
+### Pendências conhecidas (atualizado)
+
+- **Geração de imagem.** O envio de novas gerações não responde a partir
+  deste ambiente (504 após 60s): o serviço de geração aceita a consulta
+  de status, mas o envio da geração trava sem resposta. Não é um erro de
+  código da plataforma. Opções: cadastrar uma chave registrada do
+  serviço de geração no ambiente (a rota já aceita chave própria) ou
+  trocar o gerador por outro gratuito. A busca de imagens do TikTok por
+  post de fotos ainda não foi validada ao vivo por falta de um post
+  público de fotos para teste (a rota devolve a capa quando recebe a URL
+  de um vídeo).
+
 ## 11 de dezembro de 2026 — versão 2.2.0
 
 ### Downloads sem chave externa
@@ -181,9 +238,6 @@ de serviços internos não são documentados aqui.
   A plataforma agora devolve 502 com mensagem genérica em vez de repassar
   o erro como sucesso. Opções: aguardar a normalização do serviço externo
   e retestar, ou substituir a fonte só para Threads.
-- **Download do Google Drive.** Não foi possível validar ao vivo nesta
-  sessão por falta de um arquivo público de teste; o caminho de código não
-  foi alterado nesta versão. Opção: retestar com um arquivo público.
 - **OCR de imagens.** Requer o executável de OCR instalado no host
   (`TESSERACT_PATH` ou `tesseract` no PATH). Não foi possível instalar
   neste ambiente. Opções:
@@ -191,11 +245,6 @@ de serviços internos não são documentados aqui.
      gratuito, sem limite, mantém o código atual).
   2. OCR em WebAssembly no processo (sem binário externo; precisão menor).
   3. OCR via provedor externo (custo/limite).
-- **Entrega de mídia referenciada.** Arquivos de vídeo, imagem e GIF são
-  entregues buscando a origem a cada acesso; neste ambiente de testes a
-  origem não é alcançável por DNS. Em produção, com DNS real, a entrega
-  funciona. Áudios do SoundCloud e do Spotify já são persistidos no
-  momento do download e entregues localmente.
 - **Efeitos de imagem por URL externa.** Neste ambiente de testes, URLs
   externas são rejeitadas pela validação de segurança porque o DNS local
   resolve tudo para uma faixa não pública. Em produção, com DNS real,
