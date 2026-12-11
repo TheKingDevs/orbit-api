@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
 import { DownloaderService } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
+import { ytDlpService } from '@services/ytdlp.service';
 import { storageService } from '@services/storage.service';
 import { db } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
@@ -270,51 +271,46 @@ describe('corrida de fontes redundantes', () => {
     expect(result.autor).toBe('Autora');
   });
 
-  test('Pinterest escolhe a mídia principal e ignora avatares do provedor', () => {
-    const service = new DownloaderService() as unknown as {
-      pickPinterestUrl: (response: unknown, type: string) => string | undefined;
-    };
-    const response = {
-      resultado: {
-        imagem: 'https://i.pinimg.com/236x/aa/bb/cc.jpg',
-        avatar: 'https://i.pinimg.com/75x75/avatar.jpg',
-        video: 'https://v1.pinimg.com/videos/iht/720p/clip.mp4'
-      }
-    };
-
-    expect(service.pickPinterestUrl(response, 'image'))
-      .toBe('https://i.pinimg.com/236x/aa/bb/cc.jpg');
-    expect(service.pickPinterestUrl(response, 'video'))
-      .toBe('https://v1.pinimg.com/videos/iht/720p/clip.mp4');
-  });
-
-  test('Pinterest vence pelo provedor no hedge sem esperar o scraper lento', async () => {
+  test('Pinterest usa o scraper quando ele resolve a mídia', async () => {
     const service = new DownloaderService() as unknown as {
       resolvePinterestMedia: (url: string, type: string) => Promise<unknown>;
-      resolvePinterestViaProvider: (url: string, type: string) => Promise<unknown>;
       resolvePinterestWithFallback: (url: string, type: string) => Promise<{ directUrl: string }>;
     };
 
-    service.resolvePinterestMedia = async () => {
-      await new Promise(resolve => setTimeout(resolve, 900));
-      return undefined;
-    };
-    service.resolvePinterestViaProvider = async () => {
-      await new Promise(resolve => setTimeout(resolve, 10));
-      return {
-        mediaType: 'image',
-        directUrl: 'https://i.pinimg.com/originals/test.jpg',
-        metadata: { title: 'Pinterest', duration: 0, author: 'Pinterest' }
-      };
-    };
+    service.resolvePinterestMedia = async () => ({
+      mediaType: 'image',
+      directUrl: 'https://i.pinimg.com/736x/aa/bb/cc.jpg',
+      metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
+    });
 
-    const start = performance.now();
     const result = await service.resolvePinterestWithFallback(
       'https://www.pinterest.com/pin/123456789/',
       'image'
     );
 
-    expect(result.directUrl).toContain('pinimg.com');
-    expect(performance.now() - start).toBeLessThan(750);
+    expect(result.directUrl).toBe('https://i.pinimg.com/736x/aa/bb/cc.jpg');
+  });
+
+  test('Pinterest cai para o extrator local quando o scraper não resolve', async () => {
+    const service = new DownloaderService() as unknown as {
+      resolvePinterestMedia: (url: string, type: string) => Promise<unknown>;
+      resolvePinterestWithFallback: (url: string, type: string) => Promise<{ directUrl: string }>;
+    };
+
+    service.resolvePinterestMedia = async () => undefined;
+    const originalGalleryDlUrls = ytDlpService.galleryDlUrls;
+    ytDlpService.galleryDlUrls = async () => [
+      'https://i.pinimg.com/originals/36/f7/76/test.jpg'
+    ];
+
+    try {
+      const result = await service.resolvePinterestWithFallback(
+        'https://www.pinterest.com/pin/123456789/',
+        'image'
+      );
+      expect(result.directUrl).toContain('pinimg.com');
+    } finally {
+      ytDlpService.galleryDlUrls = originalGalleryDlUrls;
+    }
   });
 });

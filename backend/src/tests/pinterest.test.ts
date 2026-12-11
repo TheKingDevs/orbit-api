@@ -7,11 +7,11 @@ import { db } from '@utils/db.util';
 const apiKey = db.getAllUsers().find(u => u.role === 'public')?.apiKey || process.env.PUBLIC_API_KEY || 'public-token';
 const basePrototype = Object.getPrototypeOf((new DownloaderService() as any).target);
 const originalResolvePinterestMedia = basePrototype.resolvePinterestMedia;
-const originalSaveFromUrl = storageService.saveFromUrl;
+const originalRegisterRemote = storageService.registerRemote;
 
 afterEach(() => {
   basePrototype.resolvePinterestMedia = originalResolvePinterestMedia;
-  storageService.saveFromUrl = originalSaveFromUrl;
+  storageService.registerRemote = originalRegisterRemote;
 });
 
 describe('Endpoint /api/download/pinterest', () => {
@@ -22,7 +22,7 @@ describe('Endpoint /api/download/pinterest', () => {
       metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
     });
 
-    storageService.saveFromUrl = async () => ({
+    storageService.registerRemote = async () => ({
       filename: 'pinterest-test.jpg',
       path: '/tmp/pinterest-test.jpg',
       extension: 'jpg',
