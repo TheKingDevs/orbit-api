@@ -14,6 +14,20 @@ export interface NewsEntry {
 
 export const NEWS: NewsEntry[] = [
   {
+    date: "11 de dezembro de 2026",
+    version: APP_VERSION,
+    title: "Downloads mais rápidos e plataforma mais segura",
+    summary: `A versão ${APP_VERSION} deixa downloads e gerações de mídia muito mais rápidos e reforça a segurança da plataforma.`,
+    items: [
+      "Downloads de TikTok (vídeo, áudio e imagens), Threads, Google Drive e Twitter/X destravados e mais rápidos.",
+      "Busca de vídeo com cache: pesquisas repetidas respondem em milissegundos.",
+      "Cartões e figurinhas com cache: gerações repetidas respondem em milissegundos.",
+      "Geração de imagem de volta ao ar, com resposta em menos de 1s.",
+      "Mais segurança: sem chaves padrão, limite de requisições em rotas de sessão, proteção contra repetição de notificações de pagamento e cache privado em imagens autenticadas.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
     date: "10 de novembro de 2026",
     version: APP_VERSION,
     title: "Ajustes na API e no painel",
