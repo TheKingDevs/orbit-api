@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiFetch, ApiError } from "@lib/auth/http";
 import { Icon } from "@components/dashboard/icons";
 import type { ApiDoc, DocPreview } from "@lib/docs";
@@ -1146,6 +1146,30 @@ function PreviewResult({
   }
 }
 
+interface ImageJobStatus {
+  id: string;
+  status: string;
+  queuePosition: number | null;
+  result?: unknown;
+  error?: { message?: string };
+}
+
+/** Espera que pode ser interrompida pelo cancelamento. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException("Abortado", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort(): void {
+      clearTimeout(timer);
+      reject(new DOMException("Abortado", "AbortError"));
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: DocPreview }) {
   const fields = fieldsFor(doc, preview);
   const [values, setValues] = useState<Record<string, string>>(() => defaultsFor(doc, preview));
@@ -1153,6 +1177,32 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
   const [result, setResult] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Estado real do trabalho de geração de imagem (sem progresso inventado):
+  // só status, posição real na fila e segundos decorridos desde o envio.
+  const [jobInfo, setJobInfo] = useState<{ status: string; queuePosition: number | null } | null>(null);
+  const [jobElapsedSec, setJobElapsedSec] = useState(0);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const jobIdRef = useRef<string | null>(null);
+
+  // Ao desmontar, interrompe o polling.
+  useEffect(() => {
+    return () => {
+      pollAbortRef.current?.abort();
+    };
+  }, []);
+
+  async function cancelImageJob(): Promise<void> {
+    const jobId = jobIdRef.current;
+    if (!jobId) return;
+    try {
+      await apiFetch(`${doc.path}/jobs/${jobId}`, { method: "DELETE" });
+    } catch {
+      // O abort abaixo encerra o polling; se o cancelamento falhar no
+      // servidor, o status real aparece na próxima consulta.
+    }
+    pollAbortRef.current?.abort();
+    setError("Geração cancelada.");
+  }
 
   const hasValues =
     preview === "to-gif" ||
@@ -1167,9 +1217,22 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     event.preventDefault();
 
     if (preview === "image-generation") {
+      // Geração por trabalhos: envia, recebe 202 na hora e consulta o
+      // status real a cada 2s. A consulta não consome cota do plano.
+      // Nenhum texto aqui inventa tempo ou progresso: só o estado real,
+      // a posição real na fila e os segundos decorridos desde o envio.
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
       setLoading(true);
       setError(null);
       setResult(null);
+      setJobInfo(null);
+      setJobElapsedSec(0);
+      const submittedAt = Date.now();
+      const elapsedTimer = window.setInterval(
+        () => setJobElapsedSec(Math.floor((Date.now() - submittedAt) / 1000)),
+        1000
+      );
       try {
         const body: Record<string, unknown> = { prompt: values.prompt?.trim() };
         for (const name of ["width", "height", "seed"]) {
@@ -1177,16 +1240,54 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
           if (Number.isFinite(value) && value > 0) body[name] = value;
         }
         if (values.model?.trim()) body.model = values.model.trim();
-        const data = await apiFetch<unknown>(doc.path, {
+        const submitted = await apiFetch<{ job: ImageJobStatus }>(`${doc.path}/jobs`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: controller.signal
         });
-        setResult(data);
+        const jobId = submitted.job.id;
+        jobIdRef.current = jobId;
+        setJobInfo({ status: submitted.job.status, queuePosition: submitted.job.queuePosition });
+        for (;;) {
+          await abortableSleep(2000, controller.signal);
+          const data = await apiFetch<{ job: ImageJobStatus }>(`${doc.path}/jobs/${jobId}`, {
+            signal: controller.signal
+          });
+          const job = data.job;
+          setJobInfo({ status: job.status, queuePosition: job.queuePosition });
+          if (job.status === "succeeded") {
+            setResult(job.result ?? null);
+            break;
+          }
+          if (job.status === "failed") {
+            setError(job.error?.message || "A geração falhou.");
+            break;
+          }
+          if (job.status === "cancelled") {
+            setError("Geração cancelada.");
+            break;
+          }
+          if (job.status === "expired") {
+            setError("A geração expirou antes de terminar. Envie novamente.");
+            break;
+          }
+        }
       } catch (requestError) {
-        setError(requestError instanceof ApiError ? requestError.message : requestError instanceof Error ? requestError.message : "Não foi possível gerar a imagem.");
+        if (!controller.signal.aborted) {
+          setError(
+            requestError instanceof ApiError
+              ? requestError.message
+              : requestError instanceof Error
+                ? requestError.message
+                : "Não foi possível gerar a imagem."
+          );
+        }
       } finally {
+        window.clearInterval(elapsedTimer);
         setLoading(false);
+        pollAbortRef.current = null;
+        jobIdRef.current = null;
       }
       return;
     }
@@ -1546,10 +1647,35 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         {loading ? (
           <div className="flex min-w-0 items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-4">
             <span aria-hidden="true" className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-violet-400/25 border-t-violet-300 motion-reduce:animate-none" />
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-zinc-300">{preview === "image-generation" ? "Criando sua imagem" : "Processando requisição"}</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{preview === "image-generation" ? "Aguarde enquanto a imagem é criada — geralmente alguns segundos." : "Aguarde a resposta da API."}</p>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-zinc-300">
+                {preview === "image-generation"
+                  ? jobInfo?.status === "queued"
+                    ? "Na fila para gerar"
+                    : jobInfo?.status === "running"
+                      ? "Gerando imagem…"
+                      : "Criando sua imagem"
+                  : "Processando requisição"}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+                {preview === "image-generation"
+                  ? jobInfo?.status === "queued"
+                    ? `Na fila — posição ${jobInfo.queuePosition ?? "—"} · aguardando há ${jobElapsedSec}s`
+                    : jobInfo?.status === "running"
+                      ? `Gerando imagem… · em execução há ${jobElapsedSec}s`
+                      : "Enviando o pedido de geração."
+                  : "Aguarde a resposta da API."}
+              </p>
             </div>
+            {preview === "image-generation" && (
+              <button
+                type="button"
+                onClick={() => void cancelImageJob()}
+                className="shrink-0 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:bg-white/[0.08]"
+              >
+                Cancelar
+              </button>
+            )}
           </div>
         ) : result !== null ? (
           <PreviewResult preview={preview} data={result} />
