@@ -1,0 +1,111 @@
+import { DangerError, WarningError } from '@errors/index';
+import { Logger } from '@utils/logger';
+import { readTextWithLimit } from '@utils/responseLimit.util';
+
+export type CobaltDownloadMode = 'auto' | 'audio' | 'mute';
+
+export interface CobaltPickerItem {
+  type: 'photo' | 'video' | 'gif' | 'audio';
+  url: string;
+  thumb?: string;
+}
+
+export type CobaltResult =
+  | { status: 'redirect' | 'tunnel'; url: string; filename?: string; audio?: string }
+  | { status: 'picker'; picker: CobaltPickerItem[] }
+  | { status: 'error'; code: string };
+
+const COBALT_API_URL = (process.env.COBALT_API_URL || '').replace(/\/+$/, '');
+const COBALT_API_KEY = process.env.COBALT_API_KEY?.trim() || '';
+const MAX_RESPONSE_BYTES = 1 * 1024 * 1024;
+
+/**
+ * Cliente da instância própria de resolução de mídia (serviço separado,
+ * sem modificação). Só é usado quando COBALT_API_URL está configurado;
+ * sem ele, os extratores locais assumem. A instância pública não é usada.
+ */
+export class CobaltService {
+  isConfigured(): boolean {
+    return COBALT_API_URL.length > 0;
+  }
+
+  async resolve(
+    url: string,
+    options: { downloadMode?: CobaltDownloadMode; audioFormat?: string } = {}
+  ): Promise<CobaltResult> {
+    if (!this.isConfigured()) {
+      throw new DangerError('Resolução de mídia externa não configurada.', 502);
+    }
+
+    const body = {
+      url,
+      downloadMode: options.downloadMode ?? 'auto',
+      videoQuality: '1080',
+      audioFormat: options.audioFormat ?? 'mp3',
+      audioBitrate: '128',
+      filenameStyle: 'basic'
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(`${COBALT_API_URL}/`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          ...(COBALT_API_KEY ? { Authorization: `Api-Key ${COBALT_API_KEY}` } : {})
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000)
+      });
+    } catch (error: any) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new DangerError('O serviço de resolução excedeu o tempo limite.', 504);
+      }
+      Logger.warning('Falha ao consultar o serviço de resolução de mídia.', 'Cobalt');
+      throw new DangerError('Não foi possível resolver a mídia agora.', 502);
+    }
+
+    const text = await readTextWithLimit(response, MAX_RESPONSE_BYTES).catch(() => '');
+    let data: any = null;
+    try { data = JSON.parse(text); } catch { /* corpo inválido abaixo */ }
+
+    if (!response.ok || !data || typeof data !== 'object') {
+      throw new DangerError('O serviço de resolução devolveu uma resposta inválida.', 502);
+    }
+
+    if (data.status === 'redirect' || data.status === 'tunnel') {
+      if (typeof data.url !== 'string' || !/^https:\/\//i.test(data.url)) {
+        throw new DangerError('O serviço de resolução não devolveu um link válido.', 502);
+      }
+      return { status: data.status, url: data.url, filename: data.filename, audio: data.audio };
+    }
+
+    if (data.status === 'picker' && Array.isArray(data.picker)) {
+      const picker: CobaltPickerItem[] = data.picker
+        .filter((item: any) => item && typeof item.url === 'string' && /^https:\/\//i.test(item.url))
+        .map((item: any) => ({ type: item.type, url: item.url, thumb: item.thumb }));
+      if (picker.length === 0) {
+        throw new DangerError('O serviço de resolução não devolveu itens de mídia.', 502);
+      }
+      return { status: 'picker', picker };
+    }
+
+    if (data.status === 'error') {
+      const code = typeof data.error?.code === 'string' ? data.error.code : 'error.api.unknown';
+      Logger.warning(`Resolução de mídia falhou (${code}).`, 'Cobalt');
+      throw new WarningError('Não foi possível obter a mídia deste link.', 502);
+    }
+
+    throw new DangerError('O serviço de resolução devolveu uma resposta inválida.', 502);
+  }
+
+  /** Escolhe o primeiro item do tipo pedido no picker (carrossel). */
+  pickItem(picker: CobaltPickerItem[], wanted: 'photo' | 'video' | 'gif'): CobaltPickerItem | undefined {
+    return picker.find(item => item.type === wanted)
+      ?? picker.find(item => wanted === 'video' ? item.type === 'gif' : item.type === 'video')
+      ?? picker[0];
+  }
+}
+
+export const cobaltService = new CobaltService();

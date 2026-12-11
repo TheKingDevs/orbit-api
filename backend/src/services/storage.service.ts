@@ -92,6 +92,50 @@ class StorageService {
     return CONTENT_TYPES[extension] || 'application/octet-stream';
   }
 
+  /**
+   * Adota um arquivo já baixado por um processo local (ex.: extrator de
+   * áudio) no diretório de mídia, com nome gerado, teto de disco e
+   * expiração. O arquivo de origem é movido, não copiado.
+   */
+  async registerLocalFile(
+    tmpPath: string,
+    mediaType: MediaType,
+    extension: string
+  ): Promise<StoredMedia> {
+    this.ensureDirectory();
+    this.enforceDiskQuota();
+    const normalizedExt = extension.toLowerCase().replace(/^\./, '');
+    if (!MEDIA_EXTENSIONS.has(normalizedExt)) {
+      throw new WarningError('Extensão de mídia não suportada.', 400);
+    }
+    const filename = `${this.createId()}.${normalizedExt}`;
+    const filePath = join(this.directory, filename);
+    try {
+      const { copyFileSync, renameSync, rmSync, statSync } = await import('fs');
+      const info = statSync(tmpPath);
+      const maxBytes = this.getMaxDownloadBytes(mediaType);
+      if (info.size > maxBytes) {
+        this.remove(tmpPath);
+        throw new WarningError(`A mídia excede o limite permitido de ${Math.floor(maxBytes / (1024 * 1024))} MB.`, 400);
+      }
+      try {
+        renameSync(tmpPath, filePath);
+      } catch (renameError: any) {
+        // /tmp pode estar em outro dispositivo que o diretório de mídia
+        // (EXDEV): copia e remove o original em vez de renomear.
+        if (renameError?.code !== 'EXDEV') throw renameError;
+        copyFileSync(tmpPath, filePath);
+        rmSync(tmpPath, { force: true });
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      this.remove(tmpPath);
+      throw new WarningError('Não foi possível armazenar o arquivo de mídia.', 500);
+    }
+    this.scheduleCleanup(filePath);
+    return { filename, path: filePath, extension: normalizedExt, mediaType };
+  }
+
   async registerRemote(
     sourceUrl: string,
     mediaType: MediaType,

@@ -14,7 +14,7 @@ const sanitizeUrl = (val: unknown) => {
 export const DownloadSchema = z.object({
   url: z.preprocess(sanitizeUrl, z.string().optional()),
   name: z.string().min(1, { message: 'Nome da música não pode ficar vazio.' }).optional(),
-  platform: z.enum(['youtube', 'tiktok', 'instagram', 'pinterest'], {
+  platform: z.enum(['youtube', 'tiktok', 'instagram', 'pinterest', 'facebook', 'soundcloud'], {
     error: "Plataforma inválida."
   }).optional().default('youtube'),
   type: z.enum(['video', 'audio', 'image', 'gif', 'auto'], {
@@ -44,7 +44,7 @@ export const DownloadSchema = z.object({
 
 export type DownloadRequestDTO = z.infer<typeof DownloadSchema>;
 
-export type BtchDownloadPlatform = 'spotify' | 'threads' | 'google-drive' | 'capcut' | 'twitter';
+export type BtchDownloadPlatform = 'threads' | 'google-drive' | 'twitter';
 
 export interface DownloadContext {
   baseUrl?: string;

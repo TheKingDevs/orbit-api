@@ -239,11 +239,6 @@ class DevWorldBRService implements IDevWorldBRService {
     return `${DEVWORLD_API_BASE}/downloads/youtube/${type}/v1?link=${encodeURIComponent(link)}`;
   }
 
-  instagram(url: string | undefined | null): Promise<SdkResponse> {
-    const link = requireUrl(url, 'url', 'instagram');
-    return execute('instagram_download', () => providerRequest('downloads/instagram/dl/v1', { link }));
-  }
-
   async tiktokImages(url: string | undefined | null): Promise<SdkResponse> {
     const link = requireUrl(url, 'url', 'tiktok');
     const response = await firstSuccessful<SdkResponse>([
@@ -289,24 +284,6 @@ class DevWorldBRService implements IDevWorldBRService {
     }
 
     return undefined;
-  }
-
-  pinterest(queryOrUrl: string | undefined | null): Promise<SdkResponse> {
-    const value = requireText(queryOrUrl, 'query');
-    if (/^https?:\/\//i.test(value)) {
-      validateSafeUrl(value, { platform: 'pinterest', fieldName: 'url' });
-    }
-    return execute('pinterest', () => providerRequest('downloads/pinterest/dl/v1', { query_ou_url: value }));
-  }
-
-  facebook(url: string | undefined | null): Promise<SdkResponse> {
-    const link = requireUrl(url, 'url', 'facebook');
-    return execute('facebook', () => providerRequest('downloads/facebook/dl/v1', { link }));
-  }
-
-  soundcloud(url: string | undefined | null): Promise<SdkResponse> {
-    const link = requireUrl(url, 'url', 'soundcloud');
-    return execute('soundcloud', () => providerRequest('downloads/soundcloud/dl/v1', { link }));
   }
 }
 

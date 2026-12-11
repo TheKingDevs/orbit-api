@@ -6,7 +6,7 @@ import { validateSafeUrl } from '@utils/urlSecurity.util';
 import type { TrustedPlatform } from '@utils/urlSecurity.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
 
-type DownloaderName = 'spotify' | 'threads' | 'gdrive' | 'capcut' | 'twitter';
+type DownloaderName = 'threads' | 'gdrive' | 'twitter';
 type DownloaderDefinition = { label: string; platform: TrustedPlatform; method: DownloaderName; endpoint: string };
 const MAX_CONCURRENT_CALLS = 4;
 let activeCalls = 0;
@@ -16,10 +16,8 @@ const PROVIDER_BASE = (process.env.BTCH_API_BASE || 'https://backend1.tioo.eu.or
 const CLIENT_VERSION = '6.4.0';
 
 const DOWNLOADERS: Record<BtchDownloadPlatform, DownloaderDefinition> = {
-  spotify: { label: 'Spotify', platform: 'spotify', method: 'spotify', endpoint: 'spotify' },
   threads: { label: 'Threads', platform: 'threads', method: 'threads', endpoint: 'threads' },
   'google-drive': { label: 'Google Drive', platform: 'google-drive', method: 'gdrive', endpoint: 'gdrive' },
-  capcut: { label: 'CapCut', platform: 'capcut', method: 'capcut', endpoint: 'capcut' },
   twitter: { label: 'Twitter/X', platform: 'twitter', method: 'twitter', endpoint: 'twitter' }
 };
 
@@ -72,6 +70,9 @@ function providerFailure(response: unknown): string | undefined {
 
   const result = response as Record<string, unknown>;
   if (result.status === false) return 'status';
+  // O provedor também sinaliza falha no nível superior
+  // ({ status: 500, type: 'error', message: 'Failed request!' }).
+  if (typeof result.status === 'number' && result.status >= 400) return 'http';
 
   const nested = result.result;
   if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return undefined;
