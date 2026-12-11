@@ -1,0 +1,125 @@
+import { DangerError, WarningError } from '@errors/index';
+import { Logger } from '@utils/logger';
+import { validateSafeUrl } from '@utils/urlSecurity.util';
+
+export interface InvidiousStreams {
+  title?: string;
+  author?: string;
+  duration: number;
+  thumbnail?: string;
+  videoUrl: string;
+  audioUrl: string;
+}
+
+const INSTANCES_URL = 'https://api.invidious.io/instances.json';
+const INSTANCES_TTL_MS = 60 * 60 * 1000;
+const VIDEO_TIMEOUT_MS = 10_000;
+const MAX_MIRROR_HOSTS = 3;
+
+// Itags de vídeo progressivo separado (só vídeo, sem áudio): h264 em
+// MP4 até 720p, do maior para o menor. Áudio: AAC em MP4 (itag 140).
+const VIDEO_ITAGS = [136, 135, 134, 133];
+const AUDIO_ITAG = 140;
+
+let cachedInstances: { at: number; hosts: string[] } | null = null;
+
+async function discoverInstances(): Promise<string[]> {
+  if (cachedInstances && Date.now() - cachedInstances.at < INSTANCES_TTL_MS) {
+    return cachedInstances.hosts;
+  }
+
+  try {
+    const response = await fetch(INSTANCES_URL, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = (await response.json()) as unknown;
+    const hosts: Array<{ host: string; uptime: number }> = [];
+    if (Array.isArray(data)) {
+      for (const entry of data) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const [host, info] = entry as [unknown, any];
+        if (typeof host !== 'string' || !info || typeof info !== 'object') continue;
+        if (info.api !== true || info.type !== 'https') continue;
+        const monitor = info.monitor as any;
+        if (!monitor || monitor.down === true) continue;
+        const uptime = typeof monitor.uptime === 'number' ? monitor.uptime : 0;
+        if (uptime < 90) continue;
+        hosts.push({ host, uptime });
+      }
+    }
+    hosts.sort((a, b) => b.uptime - a.uptime);
+    const list = hosts.slice(0, MAX_MIRROR_HOSTS).map(item => item.host);
+    if (list.length > 0) cachedInstances = { at: Date.now(), hosts: list };
+    return list;
+  } catch (error) {
+    Logger.warning('Não foi possível listar os espelhos públicos de vídeo.', 'YouTubeFallback');
+    // Reaproveita a última lista conhecida, se houver.
+    return cachedInstances?.hosts ?? [];
+  }
+}
+
+function pickThumbnail(data: any, videoId: string): string | undefined {
+  const thumbs = Array.isArray(data?.videoThumbnails) ? data.videoThumbnails : [];
+  const best = thumbs
+    .filter((t: any) => typeof t?.url === 'string')
+    .sort((a: any, b: any) => (b.width || 0) - (a.width || 0))[0];
+  if (best) {
+    const url = String(best.url);
+    return url.startsWith('http') ? url : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  }
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+/**
+ * Espelho público de vídeos (gratuito, sem chave, sem conta), usado
+ * como fallback quando o extrator local não consegue resolver o vídeo
+ * do YouTube (resposta sem formatos reproduzíveis a partir de IPs de
+ * nuvem). Devolve as URLs diretas dos fluxos de vídeo (720p ou menos)
+ * e de áudio, além dos metadados.
+ */
+class InvidiousService {
+  async getStreams(videoId: string): Promise<InvidiousStreams> {
+    const hosts = await discoverInstances();
+    if (hosts.length === 0) {
+      throw new DangerError('Não foi possível localizar um espelho público de vídeo.', 502);
+    }
+
+    let lastError: unknown = null;
+    for (const host of hosts) {
+      try {
+        const response = await fetch(`https://${host}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS)
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = (await response.json()) as any;
+        const adaptive = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
+        const video = VIDEO_ITAGS
+          .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))
+          .find(Boolean);
+        const audio = adaptive.find((f: any) => Number(f?.itag) === AUDIO_ITAG && typeof f?.url === 'string');
+        if (!video || !audio) throw new Error('Espelho sem fluxos de vídeo/áudio.');
+        return {
+          title: typeof data.title === 'string' ? data.title : undefined,
+          author: typeof data.author === 'string' ? data.author : undefined,
+          duration: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
+          thumbnail: pickThumbnail(data, videoId),
+          videoUrl: validateSafeUrl(String(video.url)),
+          audioUrl: validateSafeUrl(String(audio.url))
+        };
+      } catch (error) {
+        lastError = error;
+        Logger.warning(`Espelho público ${host} não devolveu os fluxos.`, 'YouTubeFallback');
+      }
+    }
+
+    throw new WarningError(
+      'Não foi possível obter este vídeo agora. Tente novamente mais tarde.',
+      502
+    );
+  }
+}
+
+export const invidiousService = new InvidiousService();
