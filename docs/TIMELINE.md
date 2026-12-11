@@ -4,6 +4,68 @@ Histórico de melhorias, correções e mudanças de comportamento da plataforma.
 Os itens descrevem o recurso visível ao usuário; detalhes de configuração e
 de serviços internos não são documentados aqui.
 
+## 11 de dezembro de 2026 — versão 2.4.0
+
+### Trabalhos em fila com status real
+
+- **Geração de imagem por trabalhos.** `POST /api/ai/image/jobs` devolve
+  202 na hora com o id do trabalho, e `GET /api/ai/image/jobs/:id`
+  devolve o andamento real: estado (`queued`, `running`, `succeeded`,
+  `failed`, `cancelled` ou `expired`), posição real na fila e instantes
+  reais de criação, início e término. Não existe porcentagem, progresso
+  nem tempo estimado em nenhuma resposta: o que é mostrado é só o que
+  realmente aconteceu. `DELETE` cancela o trabalho. Medido localmente, o
+  envio responde em menos de 200ms mesmo com o gerador ocupado, e a
+  consulta de status responde em menos de 1s com a fila cheia.
+- **Downloads lentos na fila.** `POST /api/download/jobs` cria trabalhos
+  para Spotify, SoundCloud, play áudio/vídeo e download direto do YouTube,
+  com até 3 downloads em paralelo e o mesmo andamento real por id. As
+  rotas síncronas de download e a geração síncrona de imagem continuam
+  funcionando como antes.
+- **Consulta de status gratuita.** Só a criação do trabalho consome 1
+  requisição do plano; consultar o andamento e cancelar não consomem nada
+  e não aparecem no histórico de uso — o acompanhamento a cada 2s não
+  cobra a cada consulta.
+- **Corrida do intervalo corrigida.** Antes, duas gerações simultâneas
+  podiam ocupar o mesmo intervalo do limite gratuito; agora o intervalo é
+  reservado no ato e o worker único da fila serializa as gerações. Com 10
+  envios simultâneos, as posições na fila são 1 a 10, distintas.
+- **Limites reais.** No máximo 2 trabalhos ativos por chave em cada tipo;
+  fila de imagem cheia (10) ou de downloads cheia (20) devolve 429 com o
+  tempo de espera real. Consultar o trabalho de outra chave devolve 404,
+  sem confirmar que ele existe. O resultado fica disponível por 30 minutos
+  e depois expira.
+- **Consulta antiga removida.** `/api/ai/image/status` (que devolvia 410)
+  foi removida e substituída por `GET /api/ai/image/jobs/:id`.
+
+### Geração de imagem com chave registrada e sem gerar duas vezes
+
+- **Chave registrada gratuita.** Quem configura a chave gratuita do
+  serviço de geração no ambiente passa a gerar sem o limite de 1 imagem a
+  cada 45 segundos do nível gratuito; sem a chave, vale o nível gratuito
+  com fila. Para habilitar, basta definir `IMAGE_GEN_API_KEY` no `.env`
+  com a chave obtida no painel do serviço — a chave nunca vai para o
+  código nem para a documentação. O caminho com chave foi validado com
+  testes simulados; a validação ao vivo depende de uma chave real e ainda
+  não foi feita neste ambiente.
+- **Rotação de IP não implementada — por decisão.** Girar o endereço de
+  saída para contornar o limite por IP violaria os termos do serviço de
+  geração (§5, que proíbe contornar limites de taxa), com risco de
+  bloqueio do endereço do servidor e encerramento da conta; além disso,
+  endereços gratuitos falham em mais de 95% dos casos. A alternativa
+  legítima é a chave registrada acima, mais fila e cache.
+- **Mesma imagem nunca gerada duas vezes.** Repetir o mesmo pedido (mesmo
+  prompt, modelo, dimensões e seed) reutiliza a imagem já gerada: medido
+  localmente, o segundo envio igual não consulta o serviço de novo e
+  devolve a mesma imagem.
+
+### Pendências conhecidas (atualizado)
+
+- **Validação ao vivo com chave registrada.** O endpoint autenticado foi
+  implementado conforme a documentação oficial do serviço e coberto por
+  testes simulados, mas não foi validado com uma chave real — é preciso
+  definir a chave no ambiente e gerar uma imagem para confirmar o caminho.
+
 ## 11 de dezembro de 2026 — versão 2.3.0
 
 ### Áudios muito mais rápidos

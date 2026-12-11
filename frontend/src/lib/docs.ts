@@ -743,7 +743,7 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "Geração de imagem",
     description:
-      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta, sem fila nem consulta de status. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera.",
+      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera. Para gerações sem travar a conexão, use os trabalhos de imagem: POST /api/ai/image/jobs devolve 202 na hora e o andamento real é consultado por GET /api/ai/image/jobs/:id (a consulta não consome cota).",
     method: "POST",
     path: "/api/ai/image",
     cost: "1 request",
@@ -758,9 +758,52 @@ export const DOCS: ApiDoc[] = [
       { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
-      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Sem ela, uma semente é sorteada e devolvida na resposta." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Sem ela, uma semente é sorteada e devolvida na resposta. Com a mesma seed, a imagem é reutilizada sem gerar de novo." },
       { name: "model", type: "text", required: false, description: "Modelo: flux (padrão, mais qualidade) ou turbo (mais rápido). O nível gratuito serve seu modelo padrão." },
       { name: "params", type: "object", required: false, description: "Objeto {width, height, seed, model} com os mesmos ajustes; os campos no nível superior têm prioridade." }
+    ]
+  },
+  {
+    slug: ["image-ai", "image-jobs"],
+    section: "Image AI",
+    title: "Trabalhos de geração de imagem",
+    description:
+      "Cria um trabalho de geração de imagem e devolve 202 na hora com o id do trabalho. As gerações rodam uma por vez, em fila; o andamento real é consultado por GET /api/ai/image/jobs/:id, que devolve o estado (queued, running, succeeded, failed, cancelled ou expired), a posição real na fila e os instantes reais — sem porcentagem ou tempo estimado inventado. DELETE cancela o trabalho. A consulta de status e o cancelamento não consomem cota do plano; só a criação do trabalho consome 1 requisição.",
+    method: "POST",
+    path: "/api/ai/image/jobs",
+    cost: "1 request",
+    example: {
+      prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
+      width: "1024",
+      height: "1024"
+    },
+    params: [
+      TOKEN_PARAM,
+      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
+      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
+      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Com a mesma seed, a imagem é reutilizada sem gerar de novo." },
+      { name: "model", type: "text", required: false, description: "Modelo: flux (padrão, mais qualidade) ou turbo (mais rápido)." }
+    ]
+  },
+  {
+    slug: ["downloads", "download-jobs"],
+    section: "Downloads",
+    title: "Trabalhos de download",
+    description:
+      "Cria um trabalho de download e devolve 202 na hora com o id do trabalho. Até 3 downloads rodam em paralelo, em fila; o andamento real é consultado por GET /api/download/jobs/:id, que devolve o estado, a posição real na fila e os instantes reais — sem porcentagem ou tempo estimado inventado. DELETE cancela o trabalho. A consulta de status e o cancelamento não consomem cota do plano; só a criação do trabalho consome 1 requisição. Plataformas: spotify, soundcloud, play_audio, play_video, ytdl_audio e ytdl_video.",
+    method: "POST",
+    path: "/api/download/jobs",
+    cost: "1 request",
+    example: {
+      platform: "spotify",
+      url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
+    },
+    params: [
+      TOKEN_PARAM,
+      { name: "platform", type: "text", required: true, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
+      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para spotify, soundcloud, ytdl_audio e ytdl_video." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video." }
     ]
   },
   {
