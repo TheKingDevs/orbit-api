@@ -1,17 +1,32 @@
-import { createSdkRoute } from '@routes/api/sdkHandler';
+import { authMiddleware } from '@middlewares/authMiddleware';
+import { InvalidParameterError } from '@errors/index';
+import { assertReadMethod, jsonResponse, readRequestParam } from '@utils/request.util';
 import { btchDownloaderService } from '@services/btchDownloader.service';
+import type { BtchMediaKind } from '@interface/IBtchDownloader';
+import type { BtchDownloadPlatform } from '@apptypes/download.type';
 
-export const downloadThreadsRoute = createSdkRoute(
-  ['url', 'link', 'URL'],
-  value => btchDownloaderService.download('threads', value)
-);
+function mediaKind(url: URL, label: string): BtchMediaKind {
+  const type = url.searchParams.get('type') || 'auto';
+  if (!['auto', 'video', 'image'].includes(type)) {
+    throw new InvalidParameterError(
+      `O parâmetro 'type' do ${label} deve ser: 'auto', 'video' ou 'image'. Exemplo: ?type=image`
+    );
+  }
+  return type as BtchMediaKind;
+}
 
-export const downloadGoogleDriveRoute = createSdkRoute(
-  ['url', 'link', 'URL'],
-  value => btchDownloaderService.download('google-drive', value)
-);
+function downloadRoute(platform: BtchDownloadPlatform, label: string, withType: boolean) {
+  return async (req: Request, url: URL): Promise<Response> => {
+    assertReadMethod(req);
+    authMiddleware(req);
+    const value = await readRequestParam(req, url, ['url', 'link', 'URL']);
+    const type = withType ? mediaKind(url, label) : 'auto';
+    return jsonResponse(await btchDownloaderService.download(platform, value, type));
+  };
+}
 
-export const downloadTwitterRoute = createSdkRoute(
-  ['url', 'link', 'URL'],
-  value => btchDownloaderService.download('twitter', value)
-);
+export const downloadThreadsRoute = downloadRoute('threads', 'Threads', true);
+
+export const downloadGoogleDriveRoute = downloadRoute('google-drive', 'Google Drive', false);
+
+export const downloadTwitterRoute = downloadRoute('twitter', 'Twitter/X', true);

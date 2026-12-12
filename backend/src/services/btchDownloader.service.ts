@@ -1,5 +1,5 @@
-import { DangerError, InvalidParameterError } from '@errors/index';
-import type { IBtchDownloaderService } from '@interface/IBtchDownloader';
+import { DangerError, InvalidParameterError, WarningError } from '@errors/index';
+import type { BtchMediaKind, IBtchDownloaderService } from '@interface/IBtchDownloader';
 import type { BtchDownloadPlatform } from '@apptypes/download.type';
 import { Logger } from '@utils/logger';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
@@ -196,13 +196,304 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
   }
 }
 
+export interface NormalizedMediaItem {
+  type: 'video' | 'image' | 'gif';
+  url: string;
+  thumbnail?: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function asHttpUrl(value: unknown): string | undefined {
+  return typeof value === 'string' && /^https:\/\//i.test(value) ? value : undefined;
+}
+
+function mediaKindOf(value: unknown, url?: string): 'video' | 'image' | 'gif' {
+  const text = typeof value === 'string' ? value.toLowerCase() : '';
+  if (text.includes('video')) return 'video';
+  if (text.includes('gif')) return 'gif';
+  if (text.includes('image') || text.includes('photo')) return 'image';
+  if (url && /\.(?:mp4|webm|mov)(?:[?#]|$)/i.test(url)) return 'video';
+  if (url && /\.gif(?:[?#]|$)/i.test(url)) return 'gif';
+  return 'image';
+}
+
+/** Filtra pela mídia pedida; sem o tipo pedido, é erro real (não vazio). */
+export function filterMediaKind(
+  items: NormalizedMediaItem[],
+  type: BtchMediaKind,
+  label: string
+): NormalizedMediaItem[] {
+  if (type === 'auto') return items;
+  const filtered = items.filter(item => item.type === type || (type === 'image' && item.type === 'gif'));
+  if (filtered.length === 0) {
+    throw new WarningError(
+      type === 'image'
+        ? `Esta publicação do ${label} não contém imagem.`
+        : `Esta publicação do ${label} não contém vídeo.`,
+      502
+    );
+  }
+  return filtered;
+}
+
+function mediaResponse(
+  items: NormalizedMediaItem[],
+  extra: Record<string, unknown>
+): Record<string, unknown> {
+  const first = items[0];
+  const images = items.filter(item => item.type !== 'video').map(item => item.url);
+  return {
+    status: true,
+    success: true,
+    type: first?.type ?? 'image',
+    mediaType: first?.type ?? 'image',
+    downloadUrl: first?.url,
+    download: first?.url,
+    ...(first?.type === 'video' ? { video: first.url } : {}),
+    ...(first && first.type !== 'video' ? { image: first.url } : {}),
+    images,
+    total: items.length,
+    media: items,
+    url: items.map(item => ({ type: item.type, url: item.url, thumbnail: item.thumbnail })),
+    ...extra
+  };
+}
+
+/**
+ * Normaliza a resposta do Threads para o mesmo contrato das outras
+ * mídias (downloadUrl/media/images), mantendo os campos antigos.
+ * Resposta sem link de mídia real vira erro, nunca sucesso vazio.
+ */
+export function normalizeThreadsResponse(
+  response: Record<string, unknown>,
+  type: BtchMediaKind = 'auto'
+): Record<string, unknown> {
+  const items: NormalizedMediaItem[] = [];
+  const push = (kind: unknown, value: unknown, thumbnail?: unknown) => {
+    const url = asHttpUrl(value);
+    if (url && !items.some(item => item.url === url)) {
+      items.push({ type: mediaKindOf(kind, url), url, thumbnail: asHttpUrl(thumbnail) });
+    }
+  };
+
+  push(response.type, response.video);
+  push(response.type, response.image);
+  if (Array.isArray(response.images)) {
+    for (const image of response.images) push('image', asRecord(image).url ?? image);
+  }
+  if (Array.isArray(response.media)) {
+    for (const entry of response.media) {
+      const item = asRecord(entry);
+      push(item.type, item.url ?? item.download, item.thumbnail ?? item.thumb);
+    }
+  }
+  if (items.length === 0) push(response.type, response.download);
+
+  if (items.length === 0) {
+    throw new DangerError('Não foi possível obter a mídia do Threads.', 502);
+  }
+  return mediaResponse(filterMediaKind(items, type, 'Threads'), {
+    title: typeof response.title === 'string' ? response.title : undefined,
+    creator: typeof response.creator === 'string' ? response.creator : undefined
+  });
+}
+
+/**
+ * Normaliza o Google Drive (provedor ou resolução direta) para um
+ * contrato único com nome, tamanho, link de download e prévia
+ * incorporável do arquivo.
+ */
+export function normalizeDriveResponse(
+  response: Record<string, unknown>,
+  rawUrl: string
+): Record<string, unknown> {
+  const data = asRecord(response.data);
+  const filename = (typeof data.filename === 'string' && data.filename)
+    || (typeof response.filename === 'string' && response.filename)
+    || (typeof response.name === 'string' && response.name)
+    || 'arquivo';
+  const filesize = data.filesize ?? response.filesize ?? response.size;
+  const downloadUrl = asHttpUrl(data.downloadUrl)
+    ?? asHttpUrl(response.downloadUrl)
+    ?? asHttpUrl(response.download)
+    ?? asHttpUrl(response.url);
+  if (!downloadUrl) {
+    throw new DangerError('Não foi possível obter o arquivo do Google Drive.', 502);
+  }
+  const fileId = extractDriveFileId(rawUrl) ?? extractDriveFileId(downloadUrl);
+  const previewUrl = fileId ? `https://drive.google.com/file/d/${fileId}/preview` : undefined;
+  const normalized = {
+    filename,
+    filesize,
+    downloadUrl,
+    previewUrl,
+    fileId
+  };
+  return {
+    status: true,
+    success: true,
+    ...normalized,
+    name: filename,
+    size: filesize,
+    download: downloadUrl,
+    url: downloadUrl,
+    data: normalized
+  };
+}
+
+/** Extrai usuário e id de uma publicação do X/Twitter. */
+export function extractTwitterStatus(rawUrl: string): { user: string; id: string } | undefined {
+  const match = rawUrl.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,30})/i);
+  return match ? { user: match[1], id: match[2] } : undefined;
+}
+
+function isTrustedMediaHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'twimg.com' || host.endsWith('.twimg.com');
+  } catch {
+    return false;
+  }
+}
+
+async function fetchPublicJson(url: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'OrbitAPI/2.4' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!response.ok) return undefined;
+    const text = await readTextWithLimit(response, 1_000_000);
+    const data = JSON.parse(text) as unknown;
+    return data && typeof data === 'object' && !Array.isArray(data)
+      ? data as Record<string, unknown>
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolução pública da publicação do X/Twitter, sem chave: devolve
+ * texto, autor e todas as mídias (fotos e vídeos) com links reais.
+ * Host fixo a partir de usuário/id validados — sem SSRF.
+ */
+async function resolveTwitterPublic(
+  rawUrl: string,
+  type: BtchMediaKind
+): Promise<Record<string, unknown> | undefined> {
+  const status = extractTwitterStatus(rawUrl);
+  if (!status) return undefined;
+
+  const primary = await fetchPublicJson(
+    `https://api.fxtwitter.com/${status.user}/status/${status.id}`
+  );
+  const tweet = asRecord(primary?.tweet);
+  if (Object.keys(tweet).length > 0) {
+    const media = asRecord(tweet.media);
+    const all = Array.isArray(media.all) ? media.all : [];
+    const items: NormalizedMediaItem[] = [];
+    for (const entry of all) {
+      const item = asRecord(entry);
+      const url = asHttpUrl(item.url);
+      if (!url || !isTrustedMediaHost(url)) continue;
+      items.push({
+        type: mediaKindOf(item.type, url),
+        url,
+        thumbnail: asHttpUrl(item.thumbnail_url)
+      });
+    }
+    const author = asRecord(tweet.author);
+    const screenName = typeof author.screen_name === 'string' ? author.screen_name : status.user;
+    const text = typeof tweet.text === 'string' ? tweet.text : '';
+    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+      title: text.slice(0, 200),
+      text,
+      creator: `@${screenName}`,
+      author: typeof author.name === 'string' ? author.name : screenName
+    });
+  }
+
+  const secondary = await fetchPublicJson(
+    `https://api.vxtwitter.com/${status.user}/status/${status.id}`
+  );
+  if (secondary && Array.isArray(secondary.media_extended)) {
+    const items: NormalizedMediaItem[] = [];
+    for (const entry of secondary.media_extended) {
+      const item = asRecord(entry);
+      const url = asHttpUrl(item.url);
+      if (!url || !isTrustedMediaHost(url)) continue;
+      items.push({
+        type: mediaKindOf(item.type, url),
+        url,
+        thumbnail: asHttpUrl(item.thumbnail_url)
+      });
+    }
+    const text = typeof secondary.text === 'string' ? secondary.text : '';
+    const screenName = typeof secondary.user_screen_name === 'string'
+      ? secondary.user_screen_name
+      : status.user;
+    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+      title: text.slice(0, 200),
+      text,
+      creator: `@${screenName}`,
+      author: typeof secondary.user_name === 'string' ? secondary.user_name : screenName
+    });
+  }
+
+  return undefined;
+}
+
+/** Normaliza a resposta antiga do provedor para o X/Twitter. */
+export function normalizeTwitterResponse(
+  response: Record<string, unknown>,
+  type: BtchMediaKind = 'auto'
+): Record<string, unknown> {
+  const items: NormalizedMediaItem[] = [];
+  const candidates = Array.isArray(response.url) ? response.url : [];
+  for (const entry of candidates) {
+    const item = asRecord(entry);
+    const url = asHttpUrl(item.url) ?? asHttpUrl(item.download) ?? asHttpUrl(entry);
+    if (url && !items.some(existing => existing.url === url)) {
+      items.push({ type: mediaKindOf(item.type, url), url, thumbnail: asHttpUrl(item.thumbnail) });
+    }
+  }
+  const direct = asHttpUrl(response.video) ?? asHttpUrl(response.image) ?? asHttpUrl(response.download);
+  if (items.length === 0 && direct) {
+    items.push({ type: mediaKindOf(response.type, direct), url: direct });
+  }
+  if (items.length === 0) {
+    // Sucesso vazio do provedor (title "", url [{},{}]) não é sucesso.
+    throw new DangerError('Não foi possível obter a mídia do Twitter/X.', 502);
+  }
+  return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+    title: typeof response.title === 'string' ? response.title : '',
+    creator: typeof response.creator === 'string' ? response.creator : undefined
+  });
+}
+
 class BtchDownloaderService implements IBtchDownloaderService {
   async download(
     platform: BtchDownloadPlatform,
-    rawUrl: string | undefined | null
+    rawUrl: string | undefined | null,
+    type: BtchMediaKind = 'auto'
   ): Promise<Record<string, unknown>> {
     const downloader = DOWNLOADERS[platform];
     const url = validateSafeUrl(rawUrl, { platform: downloader.platform, fieldName: 'url' });
+
+    // X/Twitter: a resolução pública devolve texto, autor e todas as
+    // mídias; o provedor secundário só entra se ela falhar (ele já
+    // devolveu sucesso vazio para publicação com fotos).
+    if (platform === 'twitter') {
+      const resolved = await resolveTwitterPublic(url, type);
+      if (resolved) return resolved;
+      Logger.warning('Resolução pública do Twitter/X falhou; usando provedor secundário.', 'Provedor');
+    }
     if (activeCalls >= MAX_CONCURRENT_CALLS) {
       throw new DangerError('O serviço de downloads está ocupado. Tente novamente em instantes.', 503);
     }
@@ -245,7 +536,10 @@ class BtchDownloaderService implements IBtchDownloaderService {
         throw new DangerError(`Não foi possível obter a mídia de ${downloader.label}.`, 502);
       }
 
-      return sanitizeResponse(response);
+      const clean = sanitizeResponse(response);
+      if (platform === 'threads') return normalizeThreadsResponse(clean, type);
+      if (platform === 'google-drive') return normalizeDriveResponse(clean, url);
+      return normalizeTwitterResponse(clean, type);
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
 
@@ -255,7 +549,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
       if (platform === 'google-drive') {
         try {
           Logger.info('Provedor do Google Drive falhou; tentando resolução direta do arquivo público.', 'Provedor');
-          return await resolveDriveFileDirect(url);
+          return normalizeDriveResponse(await resolveDriveFileDirect(url), url);
         } catch (fallbackError) {
           Logger.error(
             `Falha na resolução direta do Google Drive: ${fallbackError instanceof Error ? fallbackError.message : 'erro desconhecido'}`,
@@ -264,7 +558,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
         }
       }
 
-      if (error instanceof DangerError) throw error;
+      if (error instanceof DangerError || error instanceof WarningError) throw error;
 
       Logger.error(`Falha em ${downloader.label}: ${error instanceof Error ? error.message : 'erro desconhecido'}`, 'Provedor');
       throw new DangerError(`Falha ao consultar o serviço de ${downloader.label}.`, 502);
