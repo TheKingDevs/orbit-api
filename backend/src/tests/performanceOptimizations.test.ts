@@ -145,7 +145,11 @@ describe('rotas rápidas sem provedores externos', () => {
 
   test('provedor lento devolve timeout e não registra o prompt', async () => {
     const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
+    const previousProviderKey = process.env.PROVIDER_API_KEY;
     process.env.PROVIDER_TIMEOUT_MS = '250';
+    // Com a chave do provedor configurada, a chamada usa o provedor
+    // principal (sem ela, a IA de texto alternativa assume).
+    process.env.PROVIDER_API_KEY = 'chave-de-teste';
     // O cliente do provedor usa fetch global: simula resposta lenta (1s).
     globalThis.fetch = asFetch(async () => {
       await new Promise(resolve => setTimeout(resolve, 1_000));
@@ -160,6 +164,8 @@ describe('rotas rápidas sem provedores externos', () => {
     } finally {
       if (previousTimeout === undefined) delete process.env.PROVIDER_TIMEOUT_MS;
       else process.env.PROVIDER_TIMEOUT_MS = previousTimeout;
+      if (previousProviderKey === undefined) delete process.env.PROVIDER_API_KEY;
+      else process.env.PROVIDER_API_KEY = previousProviderKey;
     }
 
     await new Promise(resolve => setTimeout(resolve, 250));
