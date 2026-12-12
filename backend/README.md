@@ -62,11 +62,11 @@ A tabela completa de parâmetros e exemplos de consumo fica no dashboard, em `/a
 
 - **Autenticação e conta:** Google OAuth, sessão, logout, API Key, saldo e métricas de uso.
 - **Downloads:** Instagram, TikTok (áudio, vídeo e carrossel), Pinterest, YouTube por URL ou busca, Facebook, SoundCloud, Spotify, Threads, Google Drive, CapCut e Twitter/X.
-- **IA:** GPT, Groq, Gemini, OCR local (`POST /api/ai/ocr`), resumo de texto (`POST /api/ai/summarize`), resumo de áudio (`POST /api/audio/summarize`), Shazam por URL ou arquivo (`POST /api/ai/shazam`, multipart `file`, até 50 MB) e geração síncrona de imagens (`POST /api/ai/image`, devolve a imagem pronta na mesma resposta).
+- **IA:** IA de texto (`GET/POST /api/ai/texto`, perfis `rapido` e `equilibrado`), OCR local (`POST /api/ai/ocr`), resumo de texto (`POST /api/ai/summarize`), resumo de áudio (`POST /api/audio/summarize`), Shazam por URL ou arquivo (`POST /api/ai/shazam`, multipart `file`, até 50 MB) e geração síncrona de imagens (`POST /api/ai/image`, devolve a imagem pronta na mesma resposta).
 - **Canvas e stickers:** cartões welcome/goodbye, TTP/ATTP, efeitos, stickers e conversão para GIF.
 - **Pesquisa e utilitários:** pesquisa do YouTube v1/v2, transcrição Whisper de áudio/vídeo e armazenamento de mídia.
 
-OCR roda localmente pelo Tesseract e aceita PNG, JPEG, GIF, WebP, BMP e TIFF de até 15 MB. Resumo usa a integração GPT já configurada e envia o texto ao provedor de IA; aceita até 10.000 caracteres, dividindo textos longos em partes compatíveis com o SDK atual. Resumo de áudio combina a transcrição local Whisper (até 50 MB e 10 minutos) com essa integração GPT, desde que a transcrição tenha até 10.000 caracteres. Os três endpoints usam a autenticação da API e contabilizam uma requisição por chamada.
+OCR roda localmente pelo Tesseract e aceita PNG, JPEG, GIF, WebP, BMP e TIFF de até 15 MB. Resumo usa a IA de texto quando configurada e cai para o resumo gerado no próprio servidor se ela falhar ou estiver no limite; aceita até 10.000 caracteres, dividindo textos longos em partes. Resumo de áudio combina a transcrição local (até 50 MB e 10 minutos) com o mesmo resumo, desde que a transcrição tenha até 10.000 caracteres. Os três endpoints usam a autenticação da API e contabilizam uma requisição por chamada.
 - **Administração:** gerenciamento de usuários e API keys; ações de owner para excluir contas e atualizar planos.
 
 Endpoints de uso da API aceitam a API Key somente nos headers `x-apikey` ou `x-api-key`; não envie chaves em URLs. As rotas de conta, administração e owner usam sessão; API keys não substituem a autenticação da sessão. Operações de escrita com sessão exigem CSRF.
