@@ -48,6 +48,8 @@ export type BtchDownloadPlatform = 'threads' | 'google-drive' | 'twitter';
 
 export interface DownloadContext {
   baseUrl?: string;
+  /** Cancelamento do trabalho: interrompe downloads em andamento. */
+  signal?: AbortSignal;
 }
 
 export interface DownloadResponseDTO {

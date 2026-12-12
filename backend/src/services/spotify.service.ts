@@ -16,6 +16,14 @@ export interface SpotifyDownload {
 }
 
 const MAX_EMBED_BYTES = 512 * 1024;
+/**
+ * Prazo total de um download de faixa (metadados + busca + áudio).
+ * Sem ele, cada candidato empilhava tentativas de minutos e a
+ * requisição ficava sem resposta por mais de 200s (e o trabalho,
+ * "running" por mais de 7 min). Estourado o prazo, falha rápida
+ * com erro de tempo limite — nunca espera sem fim.
+ */
+export const SPOTIFY_DEADLINE_MS = 105_000;
 const DURATION_TOLERANCE_SECONDS = 10;
 
 /**
@@ -119,7 +127,8 @@ function parseEmbedMetadata(html: string): { title?: string; artist?: string; du
  * e a correspondência é validada pela duração.
  */
 class SpotifyService {
-  async downloadTrack(rawUrl: string): Promise<SpotifyDownload> {
+  async downloadTrack(rawUrl: string, options: { signal?: AbortSignal } = {}): Promise<SpotifyDownload> {
+    const startedAt = Date.now();
     const url = validateSafeUrl(rawUrl, { platform: 'spotify', fieldName: 'url' });
     const trackId = extractSpotifyTrackId(url);
     if (!trackId) {
@@ -133,7 +142,11 @@ class SpotifyService {
     if (!metadata.title || !metadata.artist) {
       throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
     }
-    const result = await this.downloadByMetadata({ ...metadata, title: metadata.title, artist: metadata.artist });
+    const result = await this.downloadByMetadata(
+      { ...metadata, title: metadata.title, artist: metadata.artist },
+      startedAt,
+      options.signal
+    );
     spotifyDownloadCache.set(trackId, result);
     return result;
   }
@@ -143,7 +156,8 @@ class SpotifyService {
    * de faixas (sem chave) para obter título, artista, duração e capa, e
    * baixa o áudio correspondente pelo mesmo caminho do link.
    */
-  async downloadByName(rawName: string): Promise<SpotifyDownload> {
+  async downloadByName(rawName: string, options: { signal?: AbortSignal } = {}): Promise<SpotifyDownload> {
+    const startedAt = Date.now();
     const name = rawName.trim().slice(0, 200);
     if (!name) {
       throw new WarningError('Informe o link da faixa ou o nome da música para pesquisar.', 400);
@@ -153,7 +167,11 @@ class SpotifyService {
     if (cached) return cached;
 
     const metadata = await this.searchTrackByName(name);
-    const result = await this.downloadByMetadata({ ...metadata, title: metadata.title, artist: metadata.artist });
+    const result = await this.downloadByMetadata(
+      { ...metadata, title: metadata.title, artist: metadata.artist },
+      startedAt,
+      options.signal
+    );
     spotifyDownloadCache.set(cacheKey, result);
     return result;
   }
@@ -196,12 +214,16 @@ class SpotifyService {
    * tentativa nos melhores até um entregar o áudio. Sem a cadeia antiga
    * de download completo, que levava minutos e ainda falhava no fim.
    */
-  private async downloadByMetadata(metadata: {
-    title: string;
-    artist: string;
-    duration?: number;
-    thumbnail?: string;
-  }): Promise<SpotifyDownload> {
+  private async downloadByMetadata(
+    metadata: {
+      title: string;
+      artist: string;
+      duration?: number;
+      thumbnail?: string;
+    },
+    startedAt: number = Date.now(),
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload> {
     const queries = [
       `${metadata.artist} - ${metadata.title} official audio`,
       `${metadata.artist} - ${metadata.title}`
@@ -232,9 +254,17 @@ class SpotifyService {
     };
     let lastError: unknown = null;
     for (const candidate of ranked.slice(0, 3)) {
+      const remainingMs = SPOTIFY_DEADLINE_MS - (Date.now() - startedAt);
+      if (remainingMs < 8_000) {
+        throw new WarningError(
+          'Não foi possível obter o áudio desta faixa dentro do tempo limite. Tente novamente em instantes.',
+          504
+        );
+      }
       try {
-        return await this.downloadCandidate(candidate, meta);
+        return await this.downloadCandidate(candidate, meta, remainingMs, signal);
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         lastError = error;
         Logger.warning('Candidato de áudio do Spotify falhou; tentando o próximo.', 'Spotify');
       }
@@ -244,13 +274,18 @@ class SpotifyService {
       : new WarningError('Não foi possível obter o áudio desta faixa.', 502);
   }
 
-  private async downloadCandidate(candidate: SpotifyCandidate, meta: MediaMetadata): Promise<SpotifyDownload> {
+  private async downloadCandidate(
+    candidate: SpotifyCandidate,
+    meta: MediaMetadata,
+    deadlineMs: number,
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload> {
     const videoUrl = `https://www.youtube.com/watch?v=${candidate.videoId}`;
     // Entrega o arquivo baixado, não por referência: a origem estrangula
     // a entrega direta e o arquivo chegava truncado (272 KB de uma faixa
     // de 233s medidos). Baixar aqui garante o áudio íntegro.
     const tmpBase = join(getTempDir(), `spotify-${candidate.videoId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    const produced = await ytDlpService.downloadAudioBest(videoUrl, tmpBase);
+    const produced = await ytDlpService.downloadAudioBest(videoUrl, tmpBase, { deadlineMs, signal });
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return { stored, metadata: meta };
   }

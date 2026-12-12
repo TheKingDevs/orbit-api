@@ -117,11 +117,11 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
   return { platform: jobPlatform, dto, url: body.url.trim() };
 }
 
-async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string): Promise<unknown> {
+async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal: AbortSignal): Promise<unknown> {
   if (parsed.platform === 'spotify') {
     const result = parsed.url
-      ? await spotifyService.downloadTrack(parsed.url)
-      : await spotifyService.downloadByName(parsed.name ?? '');
+      ? await spotifyService.downloadTrack(parsed.url, { signal })
+      : await spotifyService.downloadByName(parsed.name ?? '', { signal });
     return {
       success: true,
       message: 'link do áudio pronto para baixar!',
@@ -129,15 +129,15 @@ async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string): Promi
       downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
       thumbnail: result.metadata.thumbnail,
       metadata: {
-        title: result.metadata.title || 'Spotify Audio',
-        duration: result.metadata.duration || 0,
-        author: result.metadata.author || 'Spotify',
+        title: result.metadata.title,
+        duration: result.metadata.duration,
+        author: result.metadata.author,
         thumbnail: result.metadata.thumbnail
       }
     };
   }
   if (!parsed.dto) throw new InvalidParameterError('Parâmetros de download inválidos.');
-  return downloaderService.processDownload(parsed.dto, { baseUrl });
+  return downloaderService.processDownload(parsed.dto, { baseUrl, signal });
 }
 
 interface ParsedJob {
@@ -158,7 +158,7 @@ function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob
     const parsed = parseDownloadJobBody(body);
     return {
       jobType: 'download',
-      run: () => runDownloadJob(parsed, baseUrl)
+      run: (signal) => runDownloadJob(parsed, baseUrl, signal)
     };
   }
   throw new InvalidParameterError(

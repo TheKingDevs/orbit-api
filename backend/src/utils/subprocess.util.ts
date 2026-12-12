@@ -6,6 +6,8 @@ export interface RunCommandOptions {
   maxOutputBytes?: number;
   cwd?: string;
   env?: Record<string, string | undefined>;
+  /** Aborto externo (cancelamento/prazo do trabalho): mata o processo. */
+  signal?: AbortSignal;
 }
 
 export interface RunCommandResult {
@@ -56,6 +58,21 @@ export async function runCommand(
     }, timeoutMs);
     timer.unref?.();
 
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill('SIGKILL'); } catch { /* já encerrado */ }
+      const error = new Error('Operação cancelada.');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
     const collect = (chunks: Buffer[], counter: { value: number }) => (data: Buffer) => {
       if (settled) return;
       const remaining = maxOutputBytes - counter.value;
@@ -74,6 +91,7 @@ export async function runCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       reject(new Error(`Não foi possível executar ${argv[0]}: ${error?.message || 'erro desconhecido'}`));
     });
 
@@ -81,6 +99,7 @@ export async function runCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout: drain(stdoutChunks), stderr: drain(stderrChunks), timedOut: false });
     });
   });
