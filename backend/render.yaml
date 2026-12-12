@@ -5,6 +5,7 @@ services:
     plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
+    # Deploy automático a cada push na main que toque o backend.
     autoDeploy: true
     buildFilter:
       paths:
