@@ -100,13 +100,15 @@ function canvasCardDoc(
         name: "avatarUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de avatar (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de avatar (máx. 2048 caracteres). Opcional: sem avatarUrl, o cartão usa a inicial do username como avatar padrão."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de fundo (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de fundo (máx. 2048 caracteres). Opcional: sem bgUrl, o cartão usa o fundo padrão."
       }
     ]
   };
@@ -445,13 +447,13 @@ export const DOCS: ApiDoc[] = [
     "instagram",
     "instagram",
     "Instagram",
-    "Baixa vídeos e imagens públicos do Instagram. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa vídeos (com som), imagens e álbuns/carrosséis públicos do Instagram. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...). Em álbum, o campo images traz todas as imagens na ordem da publicação e total a quantidade.",
     [
       {
         name: "type",
         type: "text",
         required: true,
-        description: "Tipo de mídia: video ou image."
+        description: "Tipo de mídia: video, image ou album. image em carrossel também retorna todas as imagens em images."
       }
     ],
     {
@@ -493,13 +495,13 @@ export const DOCS: ApiDoc[] = [
     "play-audio",
     "play_audio",
     "Play Audio",
-    "Pesquisa uma música pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3 ou M4A, conforme a origem).",
+    "Pesquisa uma música pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) só do áudio em MP3.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome da música para buscar no YouTube e baixar o áudio (máx. 500 caracteres)."
+        description: "Nome da música para pesquisar e baixar só o áudio em MP3 (máx. 500 caracteres)."
       }
     ],
     {
@@ -512,13 +514,13 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo (MP4).",
+    "Pesquisa um vídeo pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo em MP4 com som.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome do vídeo para buscar no YouTube e baixar como MP4 (máx. 500 caracteres)."
+        description: "Nome do vídeo para pesquisar e baixar como MP4 com som (máx. 500 caracteres)."
       }
     ],
     {
@@ -607,8 +609,15 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa o vídeo de uma publicação pública do Facebook. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
-    [],
+    "Baixa o vídeo (com som) ou a imagem de uma publicação pública do Facebook. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: video (padrão) ou image."
+      }
+    ],
     {
       preview: "media",
       method: "GET/POST",
@@ -631,8 +640,15 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa pública do Spotify como áudio (MP3 ou M4A, conforme a origem) hospedado pela Orbit (campo downloadUrl, /storage/...).",
-    [],
+    "Baixa o áudio de uma faixa do Spotify hospedado pela Orbit (campo downloadUrl, /storage/...). Informe o link da faixa em url ou pesquise pelo nome da música em name — um dos dois é obrigatório.",
+    [
+      {
+        name: "name",
+        type: "text",
+        required: false,
+        description: "Nome da música para pesquisar (ex.: Shape of You Ed Sheeran). Use name ou url; um dos dois é obrigatório."
+      }
+    ],
     {
       preview: "media",
       method: "GET/POST",
@@ -643,8 +659,15 @@ export const DOCS: ApiDoc[] = [
     "threads",
     "threads",
     "Threads",
-    "Retorna informações e links de mídia de uma publicação pública do Threads.",
-    [],
+    "Baixa a mídia de uma publicação pública do Threads: vídeo tocável ou imagens. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens).",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: auto (padrão), video ou image."
+      }
+    ],
     {
       preview: "download",
       method: "GET/POST",
@@ -655,7 +678,7 @@ export const DOCS: ApiDoc[] = [
     "google-drive",
     "google-drive",
     "Google Drive",
-    "Resolve um arquivo público do Google Drive e retorna seus metadados e link de download. O arquivo precisa estar acessível por link. Também disponível em /api/download/gdrive.",
+    "Resolve um arquivo público do Google Drive e retorna nome, tamanho, link de download e prévia do arquivo (previewUrl). O arquivo precisa estar acessível por link. Também disponível em /api/download/gdrive.",
     [],
     {
       preview: "download",
@@ -679,8 +702,15 @@ export const DOCS: ApiDoc[] = [
     "twitter",
     "twitter",
     "Twitter / X",
-    "Retorna informações e links de vídeo de uma publicação pública do Twitter/X. Também disponível em /api/download/x.",
-    [],
+    "Baixa as mídias de uma publicação pública do Twitter/X: todas as imagens e/ou o vídeo, com texto e autor. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens). Também disponível em /api/download/x.",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: auto (padrão), video ou image."
+      }
+    ],
     {
       preview: "download",
       method: "GET/POST",
@@ -802,8 +832,8 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "platform", type: "text", required: true, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
-      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para spotify, soundcloud, ytdl_audio e ytdl_video." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video." }
+      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para soundcloud, ytdl_audio e ytdl_video; no spotify, use url (link da faixa) ou name (nome da música)." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video; no spotify, alternativa ao link da faixa." }
     ]
   },
   {

@@ -7,8 +7,13 @@ export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Resp
   assertReadMethod(req);
   authMiddleware(req);
 
+  // Dois modos: link da faixa (url/link) ou pesquisa pelo nome da música
+  // (name/query/search/q). O link tem prioridade quando os dois vêm.
   const rawUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
-  const result = await spotifyService.downloadTrack(rawUrl ?? '');
+  const name = rawUrl ? undefined : await readRequestParam(req, url, ['name', 'query', 'search', 'q']);
+  const result = rawUrl
+    ? await spotifyService.downloadTrack(rawUrl)
+    : await spotifyService.downloadByName(name ?? '');
 
   const baseUrl = resolvePublicBaseUrl(req, url);
 

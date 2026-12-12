@@ -190,7 +190,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         capcut: "https://www.capcut.com/template-detail/...",
         twitter: "https://x.com/usuario/status/..."
       };
-      return [
+      const fields: PreviewField[] = [
         {
           name: "url",
           label: "URL pública",
@@ -198,6 +198,15 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           hint: "Use um link público da plataforma selecionada."
         }
       ];
+      if (platform === "threads" || platform === "twitter") {
+        fields.push({
+          name: "type",
+          label: "Tipo de mídia",
+          placeholder: "auto, video ou image",
+          hint: "auto traz a mídia da publicação; image traz só as imagens."
+        });
+      }
+      return fields;
     }
     case "media":
       if (doc.slug.includes("play-audio")) {
@@ -228,8 +237,8 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "type",
             label: "Tipo de mídia",
-            placeholder: "video ou image",
-            hint: "Digite video ou image"
+            placeholder: "video, image ou album",
+            hint: "album (ou image em carrossel) retorna todas as imagens"
           }
         ];
       }
@@ -246,8 +255,14 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         return [
           {
             name: "url",
-            label: "URL do vídeo do Facebook",
+            label: "URL da publicação do Facebook",
             placeholder: "https://www.facebook.com/.../videos/..."
+          },
+          {
+            name: "type",
+            label: "Tipo de mídia",
+            placeholder: "video ou image",
+            hint: "Padrão: video. Use image para foto."
           }
         ];
       }
@@ -265,7 +280,14 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "url",
             label: "URL da faixa",
-            placeholder: "https://open.spotify.com/track/..."
+            placeholder: "https://open.spotify.com/track/...",
+            hint: "Use o link da faixa ou pesquise pelo nome abaixo."
+          },
+          {
+            name: "name",
+            label: "Ou pesquise pelo nome da música",
+            placeholder: "Shape of You Ed Sheeran",
+            hint: "Se o link estiver vazio, a música é pesquisada pelo nome."
           }
         ];
       }
@@ -368,7 +390,7 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
         return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };
       }
       if (doc.slug.includes("facebook")) {
-        return { url: "https://www.facebook.com/cnn/videos/10155529876156509/" };
+        return { url: "https://www.facebook.com/cnn/videos/10155529876156509/", type: "video" };
       }
       if (doc.slug.includes("soundcloud")) {
         return { url: SOUNDCLOUD_SAMPLE };
@@ -904,6 +926,31 @@ function MediaResult({ data }: { data: unknown }) {
       ? "mp4"
       : "jpg";
   const media = useAuthedMediaUrl(downloadUrl);
+  const albumImages = getArray(data, "images").filter(
+    (value): value is string => typeof value === "string" && isHttpUrl(value)
+  );
+
+  // Álbum/carrossel: grade com todas as imagens.
+  if (albumImages.length > 1) {
+    return (
+      <div className="space-y-3">
+        <div>
+          <p className="text-sm font-medium text-zinc-200">{title}</p>
+          <p className="text-xs text-zinc-500">{albumImages.length} imagens — toque para baixar</p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {albumImages.map((image, index) => (
+            <div
+              key={`${image}-${index}`}
+              className="relative aspect-[3/4] overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]"
+            >
+              <AuthedAlbumImage url={image} alt={`${title} ${index + 1}`} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   if (!downloadUrl) {
     return <EmptyResult message="Não foi possível resolver o link de download." />;
@@ -1093,6 +1140,155 @@ function ToGifResult({ data }: { data: unknown }) {
   );
 }
 
+interface DownloadMediaItem {
+  type: "video" | "image" | "gif";
+  url: string;
+  thumbnail: string | null;
+}
+
+function parseDownloadMedia(data: unknown): DownloadMediaItem[] {
+  const items: DownloadMediaItem[] = [];
+  const push = (type: unknown, url: unknown, thumbnail?: unknown) => {
+    const text = asText(url);
+    if (!text || !isHttpUrl(text) || items.some((item) => item.url === text)) return;
+    const kind = asText(type)?.toLowerCase() ?? "";
+    items.push({
+      type: kind.includes("video") || /\.(mp4|webm|mov)($|\?)/i.test(text)
+        ? "video"
+        : kind.includes("gif") || /\.gif($|\?)/i.test(text)
+          ? "gif"
+          : "image",
+      url: text,
+      thumbnail: asText(thumbnail)
+    });
+  };
+
+  for (const entry of getArray(data, "media")) {
+    push(get(entry, "type"), get(entry, "url") ?? get(entry, "download"), get(entry, "thumbnail"));
+  }
+  for (const image of getArray(data, "images")) {
+    push("image", typeof image === "string" ? image : get(image, "url"));
+  }
+  if (items.length === 0) {
+    push(get(data, "type") ?? get(data, "mediaType"), get(data, "video"));
+    push(get(data, "type") ?? get(data, "mediaType"), get(data, "image"));
+  }
+  if (items.length === 0) {
+    push(get(data, "mediaType") ?? get(data, "type"), get(data, "downloadUrl") ?? get(data, "download"));
+  }
+  return items;
+}
+
+/**
+ * Resultado de download (Threads, X/Twitter, Google Drive): mostra a
+ * mídia de verdade — vídeo tocável, grade de imagens ou prévia do
+ * arquivo — em vez dos metadados em JSON.
+ */
+function DownloadResult({ data }: { data: unknown }) {
+  const filename = getText(data, "filename") ?? getText(data, "data", "filename");
+  const previewUrl = getText(data, "previewUrl") ?? getText(data, "data", "previewUrl");
+  const downloadUrl = getText(data, "downloadUrl") ?? getText(data, "data", "downloadUrl");
+  const filesize = getText(data, "filesize") ?? getText(data, "data", "filesize");
+
+  // Arquivo do Drive: prévia incorporada + download.
+  if (filename && previewUrl) {
+    return (
+      <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]">
+        <iframe
+          src={previewUrl}
+          title={`Prévia de ${filename}`}
+          className="h-[420px] w-full bg-white"
+          loading="lazy"
+          allow="autoplay"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium text-zinc-200">{filename}</p>
+            {filesize && <p className="truncate text-xs text-zinc-500">{filesize}</p>}
+          </div>
+          {downloadUrl && (
+            <a
+              href={downloadUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
+            >
+              <Icon name="download" className="h-3.5 w-3.5" />
+              Baixar arquivo
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const items = parseDownloadMedia(data);
+  if (items.length === 0) {
+    return <EmptyResult message="A publicação não retornou mídia exibível." />;
+  }
+
+  const title = getText(data, "text") ?? getText(data, "title");
+  const creator = getText(data, "creator") ?? getText(data, "author");
+  const videos = items.filter((item) => item.type === "video");
+  const images = items.filter((item) => item.type !== "video");
+
+  return (
+    <div className="space-y-3">
+      {(creator || title) && (
+        <div>
+          {creator && <p className="text-xs font-semibold text-violet-300">{creator}</p>}
+          {title && <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-zinc-300">{title}</p>}
+        </div>
+      )}
+      {videos.map((item, index) => (
+        <div key={`${item.url}-${index}`} className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]">
+          <video
+            controls
+            preload="metadata"
+            src={item.url}
+            poster={item.thumbnail ?? undefined}
+            className="max-h-[420px] w-full bg-black"
+          />
+          <div className="flex justify-end p-3">
+            <a
+              href={item.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-violet-300 transition hover:text-violet-200"
+            >
+              <Icon name="download" className="h-3.5 w-3.5" />
+              Baixar vídeo
+            </a>
+          </div>
+        </div>
+      ))}
+      {images.length > 0 && (
+        <>
+          <p className="text-xs text-zinc-500">{images.length} imagem(ns) — toque para abrir/baixar</p>
+          <ImageGrid images={images.map((item) => item.url)} alt="Imagem da publicação" aspect="aspect-[3/4]" />
+        </>
+      )}
+    </div>
+  );
+}
+
+function AuthedAlbumImage({ url, alt }: { url: string; alt: string }) {
+  const media = useAuthedMediaUrl(url);
+  if (!media.src) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-white/[0.03] text-xs text-zinc-500">
+        {media.loading ? "Carregando..." : media.error || "Erro"}
+      </div>
+    );
+  }
+  return (
+    <a href={media.src} download target="_blank" rel="noreferrer" className="block h-full w-full">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={media.src} alt={alt} className="h-full w-full object-cover" />
+    </a>
+  );
+}
+
 function JsonFallback({ data }: { data: unknown }) {
   return (
     <pre className="max-h-[360px] overflow-auto rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-4 font-mono text-[12px] leading-relaxed text-zinc-300">
@@ -1132,7 +1328,7 @@ function PreviewResult({
     case "pinterest":
       return <PinterestResult data={data} />;
     case "download":
-      return <JsonFallback data={data} />;
+      return <DownloadResult data={data} />;
     case "media":
       return <MediaResult data={data} />;
     case "effects":

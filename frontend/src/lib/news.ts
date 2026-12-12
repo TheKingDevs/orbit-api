@@ -1,5 +1,3 @@
-import { APP_VERSION } from "@lib/appVersion";
-
 export interface NewsEntry {
   date: string;
   version: string;
@@ -14,78 +12,100 @@ export interface NewsEntry {
 
 export const NEWS: NewsEntry[] = [
   {
-    date: "11 de dezembro de 2026",
-    version: APP_VERSION,
-    title: "Trabalhos em fila com status real e geração de imagem sem espera",
-    summary: `A versão ${APP_VERSION} cria trabalhos em fila para a geração de imagem e para os downloads lentos: o pedido responde na hora e o andamento real é consultado por id, sem travar a conexão e sem nenhuma informação inventada. A geração de imagem também aceita uma chave registrada gratuita para sair do limite do nível gratuito, e a mesma imagem nunca é gerada duas vezes.`,
+    date: "12 de dezembro de 2026",
+    version: "2.5.0",
+    title: "Vídeo com som, álbum e preview com mídia real",
+    summary:
+      "A versão 2.5.0 corrige o que a versão hospedada mostrou na prática: vídeo de Instagram e Facebook saía sem áudio, o preview de Threads, Drive e X mostrava metadados em vez da mídia, e os recursos de envio recusavam o navegador com \"Origem não permitida\".",
     items: [
-      "Geração de imagem por trabalhos: o pedido responde em menos de 1 segundo e a imagem é acompanhada com status real — na fila, em execução ou pronta — com a posição real na fila e o tempo decorrido.",
-      "Downloads lentos (Spotify, SoundCloud, play áudio/vídeo e YouTube direto) também entram na fila, com até 3 rodando em paralelo e consulta de status real.",
-      "O playground de geração de imagem passa a enviar, acompanhar e cancelar o trabalho, mostrando só o que é real: posição na fila e segundos decorridos, sem barra de progresso inventada.",
-      "A consulta do andamento não consome cota do plano: só a criação do trabalho conta 1 requisição.",
-      "Geração de imagem com chave registrada: com a chave gratuita configurada, a geração sai do limite de 1 imagem a cada 45 segundos do nível gratuito; sem ela, vale o nível gratuito com fila.",
-      "Mesma imagem, mesma seed: repetir o mesmo pedido reutiliza a imagem já gerada, sem gerar de novo.",
-      "Detalhes em docs/TIMELINE.md."
+      "Vídeo do Instagram com som: 200 em ~5,1s, H.264 720×1280 + AAC, arquivo completo verificado. Antes, o arquivo vinha só com vídeo, sem faixa de áudio.",
+      "Álbum do Instagram: type=album (e type=image em carrossel) retorna images[] com todas as imagens na ordem e total; carrossel de 9 slides validado com 9 imagens 1080×1350. O preview mostra a grade completa.",
+      "Facebook com som e com imagem: vídeo 200 em ~2,8s com faixa AAC verificada; novo type=image devolve a imagem do post (JPEG 1280×1280 validado).",
+      "Threads, Google Drive e X com preview de mídia real: vídeo tocável, grade de imagens e prévia do arquivo, em vez do JSON de metadados. Threads ganha type=auto|video|image; X ganha type=auto|video|image e o álbum de 9 fotos que antes voltava vazio agora retorna as 9 imagens com autor e texto reais.",
+      "Play pela busca: play_audio devolve só o MP3 do vídeo encontrado (200 em ~16,9s, faixa de 213s) e play_video devolve o MP4 com som em 480p (200 em ~13,5s, 854×480). Antes, o play falhava ou entregava vídeo mudo.",
+      "Spotify por link ou pelo nome da música: por link 200 em ~8,7s; por nome (name, query, search ou q) 200 em ~16,1s, com a faixa certa escolhida por duração, título e artista. Antes, demorava e terminava em \"Falha na requisição.\"",
+      "Reconhecimento de música por link e por arquivo: 200 em ~2,7s pelo link e ~1,1s pelo arquivo enviado, com título, artista, álbum e capa. Antes, devolvia erro temporário.",
+      "\"Origem não permitida\" corrigido em geração de imagem, OCR, conversão para GIF, transcrição e resumo: eram os recursos de envio recusados pelo navegador; geração de imagem 200 em ~4,1s, GIF 200 em ~0,34s, transcrição 200 em ~2,3s e chat de texto 200 em menos de 1s, validados ao vivo.",
+      "Cartão de boas-vindas sem foto: avatar padrão com a inicial do nome, sem precisar informar avatarUrl. A rota raiz passa a anunciar também os trabalhos de imagem e de download (POST/GET/DELETE .../jobs)."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.4.0",
+    title: "Trabalhos em fila com status real",
+    summary:
+      "A versão 2.4.0 cria trabalhos em fila para a geração de imagem e para os downloads lentos: o pedido responde na hora com um id e o andamento real é consultado por esse id, sem travar a conexão e sem nenhuma informação inventada.",
+    items: [
+      "POST /api/ai/image/jobs responde 202 em menos de 200ms, mesmo com o gerador ocupado; GET /api/ai/image/jobs/:id mostra o estado real (na fila, em execução, pronto, falhou, cancelado ou expirado), a posição real na fila e os tempos reais de criação, início e término. DELETE cancela o trabalho.",
+      "POST /api/download/jobs cria trabalhos para Spotify, SoundCloud, play áudio, play vídeo e download direto do YouTube, com até 3 downloads em paralelo e o mesmo andamento real por id em GET /api/download/jobs/:id.",
+      "Sem progresso inventado: nenhuma resposta traz porcentagem ou tempo estimado, só o que realmente aconteceu. Com 10 envios simultâneos de imagem, as posições na fila são de 1 a 10, distintas.",
+      "Consultar o andamento e cancelar não consomem cota do plano nem aparecem no histórico de uso: só a criação do trabalho conta 1 requisição, então acompanhar a cada 2 segundos não cobra a cada consulta.",
+      "Limites reais da fila: no máximo 2 trabalhos ativos por chave em cada tipo; fila de imagem cheia (10) ou de downloads cheia (20) devolve 429 com o tempo de espera real. O resultado fica disponível por 30 minutos e depois expira; consultar o trabalho de outra chave devolve 404.",
+      "Geração de imagem com chave registrada gratuita: com a chave configurada, a geração sai do limite de 1 imagem a cada 45 segundos do nível gratuito; sem ela, vale o nível gratuito com fila.",
+      "Mesma imagem, mesma seed: repetir o mesmo pedido (mesmo prompt, modelo, dimensões e seed) reutiliza a imagem já gerada, sem gerar de novo.",
+      "O playground de geração de imagem passa a enviar, acompanhar e cancelar o trabalho, mostrando só posição real na fila e segundos decorridos. As rotas síncronas POST /api/ai/image e os downloads diretos continuam funcionando como antes."
     ]
   },
   {
     date: "11 de dezembro de 2026",
     version: "2.3.0",
-    title: "Áudios muito mais rápidos e geração de imagem instantânea",
-    summary: `A versão ${APP_VERSION} deixa os downloads de áudio muito mais rápidos: o Spotify cai de mais de 1 minuto para segundos, o SoundCloud cai pela metade e repetições do mesmo link respondem na hora. A geração de imagem também muda: em vez de travar sem resposta, ela devolve a imagem pronta em segundos, sem marca.`,
+    title: "Áudios muito mais rápidos e geração de imagem em segundos",
+    summary:
+      "A versão 2.3.0 deixa os downloads de áudio muito mais rápidos na primeira vez e instantâneos nas repetições do mesmo link. A geração de imagem volta a responder na mesma requisição, em segundos e sem marca.",
     items: [
-      "Download de áudio do Spotify muito mais rápido: de ~94s para ~16s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
-      "Download de áudio do SoundCloud mais rápido: de ~22s para ~9s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
-      "Play áudio mais rápido: de ~16s para ~13s na primeira vez, e repetições do mesmo nome respondem em milissegundos.",
-      "Download direto de áudio do YouTube em ~11s, com o arquivo completo verificado.",
+      "Download de áudio do Spotify: de ~94s para ~16s na primeira vez (faixa de 3m34s, arquivo completo verificado); repetir o mesmo link responde em milissegundos.",
+      "Download de áudio do SoundCloud: de ~22s para ~9s na primeira vez (faixa de 3m34s, arquivo completo verificado); repetições respondem em milissegundos.",
+      "Play áudio: de ~16s para ~13s na primeira vez; download direto de áudio do YouTube (YTDL) em ~11s. Repetições do mesmo nome ou link respondem em milissegundos.",
       "O áudio pode vir em MP3 ou M4A, conforme a origem, com a mesma qualidade; o player e o botão de baixar já usam o formato real do arquivo.",
-      "Geração de imagem agora devolve a imagem pronta na mesma resposta, em segundos e sem marca — antes, travava sem resposta (504 após 60s).",
-      "Detalhes em docs/TIMELINE.md."
+      "POST /api/ai/image volta a devolver a imagem pronta na mesma resposta: ~5s na primeira geração (768×704), sem marca no canto da imagem. Antes, a geração travava sem resposta e devolvia 504 após 60s.",
+      "Contrato da geração de imagem: prompt, width, height, seed e model (flux ou turbo); os campos antigos negative_prompt, steps, r2 e webhook não existem mais e devolvem erro claro.",
+      "Limite do nível gratuito de imagem: 1 geração a cada 45 segundos; ao atingir o limite, a plataforma aguarda a vez ou devolve 429 com o tempo de espera real — uma segunda geração seguida levou ~57s e entregou a imagem ao final."
     ]
   },
   {
     date: "11 de dezembro de 2026",
     version: "2.2.1",
     title: "TikTok, play áudio/vídeo e Google Drive corrigidos",
-    summary: `A versão 2.2.1 corrige de vez os downloads do TikTok, o play áudio/vídeo e o download do Google Drive: os arquivos voltam a abrir corretamente, sem depender de chave externa.`,
+    summary:
+      "A versão 2.2.1 corrige a entrega dos arquivos de TikTok, play áudio/vídeo e YouTube, que respondiam sucesso mas falhavam ao abrir, e valida Threads, Twitter/X e Google Drive ao vivo.",
     items: [
-      "Download de vídeo e áudio do TikTok funcionando, com o arquivo completo verificado.",
-      "Play vídeo e play áudio funcionando, com vídeo em segundos e áudio em MP3 verificado.",
-      "Download de vídeo do YouTube (YTDL) funcionando nas mesmas condições.",
-      "Download de áudio do Spotify mais confiável, com segunda forma de localizar a faixa.",
-      "Download do Google Drive funcionando para arquivos públicos, mesmo quando o serviço externo falha.",
-      "Download do Threads e do Twitter/X validados ao vivo.",
-      "Detalhes em docs/TIMELINE.md."
+      "Download de vídeo do TikTok em ~3,1s e de áudio em ~2,8s, com os arquivos completos verificados — antes, a resposta era de sucesso, mas o arquivo falhava ao abrir (502).",
+      "Play vídeo em ~3,9s e play áudio em ~18s, com arquivos completos verificados, sem depender de chave externa; quando a fonte principal não devolve formatos reproduzíveis, outra fonte gratuita é tentada e, se ela também não responder no prazo, o erro volta rápido (502) em vez de ficar pendurado por minutos.",
+      "Download direto do YouTube (YTDL) na mesma correção: vídeo em ~2,3s e áudio em ~17,7s, com os arquivos completos verificados.",
+      "Download de áudio do Spotify mais confiável, com uma segunda forma de localizar a faixa quando a primeira não responde: ~62s para uma faixa de 3m34s, arquivo completo verificado. Continua sendo o download mais lento da plataforma.",
+      "Download do Google Drive para arquivos públicos em ~2,2s, mesmo quando o serviço externo falha; arquivo inexistente agora devolve erro (502) em vez de sucesso com a falha só na mensagem.",
+      "Download do Threads em ~5,1s (vídeo de 37s) e do Twitter/X em ~1,6s (vídeo de 33s), validados ao vivo com os arquivos completos verificados."
     ]
   },
   {
     date: "11 de dezembro de 2026",
     version: "2.2.0",
-    title: "Downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut sem chave externa",
-    summary: `A versão 2.2.0 remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
+    title: "Downloads sem chave externa em seis plataformas",
+    summary:
+      "A versão 2.2.0 remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma, com o arquivo hospedado pela Orbit.",
     items: [
-      "Download de vídeo e foto do Instagram funcionando, com resposta em segundos.",
-      "Download de vídeo do Facebook funcionando.",
-      "Download de áudio do SoundCloud funcionando, com o arquivo hospedado pela Orbit.",
-      "Download de imagem, GIF e vídeo do Pinterest por URL do pin funcionando.",
-      "Download de áudio do Spotify funcionando, com o arquivo hospedado pela Orbit.",
-      "Download de vídeo de template do CapCut funcionando.",
-      "Documentação atualizada: exemplos reais em todos os downloads, novos controles nos playgrounds de figurinhas e docs novas para a busca do YouTube v2 e para o status da geração de imagem.",
-      "Detalhes em docs/TIMELINE.md."
+      "Download de vídeo do Instagram em ~3,2s e de foto em ~1,2s, com o arquivo hospedado pela Orbit.",
+      "Download de vídeo do Facebook em ~2,8s e de vídeo de template do CapCut em ~0,9s.",
+      "Download de imagem, GIF e vídeo do Pinterest por URL do pin, com imagem em ~1,5s. A busca de pins por termo foi descontinuada: a rota devolve 410 orientando a usar a URL do pin.",
+      "Download de áudio do SoundCloud em ~18,6s (faixa de 3m34s, arquivo completo verificado) e do Spotify em ~73,6s (faixa de 3m34s, tempo limite de 5 minutos), ambos com o arquivo hospedado pela Orbit.",
+      "Playgrounds de figurinhas completos: TTP, ATTP, Brat e Abrat ganham controles de efeito (6 opções), tamanho da fonte, duração e quadros por segundo, e a prévia e o exemplo de código incluem esses parâmetros.",
+      "Documentação corrigida: Instagram lista só vídeo e imagem; Brat e Abrat mostram os padrões reais (texto preto sobre fundo branco, alinhado à esquerda); exemplos reais em todos os downloads e páginas novas para a busca do YouTube v2 e para a consulta de status da geração de imagem."
     ]
   },
   {
     date: "11 de dezembro de 2026",
     version: "2.1.0",
-    title: "Downloads mais rápidos e plataforma mais segura",
-    summary: `A versão ${APP_VERSION} deixa downloads e gerações de mídia muito mais rápidos e reforça a segurança da plataforma.`,
+    title: "Downloads destravados, cache e plataforma mais segura",
+    summary:
+      "A versão 2.1.0 destrava os downloads que falhavam por tempo limite, coloca cache em busca, cartões e figurinhas e reforça a segurança da plataforma.",
     items: [
-      "Downloads de TikTok (vídeo, áudio e imagens), Threads, Google Drive e Twitter/X destravados e mais rápidos.",
-      "Busca de vídeo com cache: pesquisas repetidas respondem em milissegundos.",
-      "Cartões e figurinhas com cache: gerações repetidas respondem em milissegundos.",
-      "Geração de imagem de volta ao ar, com resposta em menos de 1s.",
-      "Mais segurança: sem chaves padrão, limite de requisições em rotas de sessão, proteção contra repetição de notificações de pagamento e cache privado em imagens autenticadas.",
-      "Detalhes em docs/TIMELINE.md."
+      "Downloads que antes falhavam após 10s agora respondem em segundos: TikTok vídeo ~4,3s, TikTok áudio ~3,4s, TikTok imagens ~1,8s, Threads ~2,2s, Google Drive ~1,0s e Twitter/X ~0,9s.",
+      "Busca de vídeo com cache: repetir a mesma pesquisa responde em ~0,002s (antes ~0,7–1,3s); a primeira busca de um termo novo continua em ~0,8–1,5s.",
+      "Cartões e figurinhas com cache: repetir os mesmos parâmetros responde em ~0,001–0,003s. Na primeira geração, texto em imagem (TTP) caiu de 0,21s para 0,023s e o cartão de boas-vindas de 0,12s para 0,025s; fundo e avatar do cartão passam a ser buscados em paralelo.",
+      "Resumo de texto longo em paralelo, com até 3 partes resumidas ao mesmo tempo, e limites de execuções simultâneas em efeitos, cartões, texto animado e OCR para uma rajada não derrubar as demais rotas.",
+      "Validação da geração de imagem com limites claros: prompt até 2000 caracteres, dimensões entre 64 e 2048 e passos entre 1 e 50; valores fora do limite devolvem 422.",
+      "Mais segurança: sem chaves padrão embutidas no código, limite de requisições nas rotas de sessão, chave do usuário-alvo fora da URL na alteração de plano, proteção contra autoexclusão da conta responsável e notificações de pagamento fora de ±5 minutos rejeitadas.",
+      "Imagens autenticadas (cartões e figurinhas) com cache privado, cabeçalhos de segurança em todas as respostas, limites de texto nos cartões (nome até 100 e títulos até 200 caracteres) e tempo limite de 180s nos downloads de vídeo."
     ]
   },
   {

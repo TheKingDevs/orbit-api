@@ -4,6 +4,7 @@ import { DownloaderService, clearResolvedDownloadCache } from '@services/downloa
 import { devWorldBRService } from '@services/devworldbr.service';
 import { pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
+import { youtubeService } from '@services/youtube.service';
 import { storageService } from '@services/storage.service';
 import { db } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
@@ -19,6 +20,8 @@ const originalYtDlpResolve = ytDlpService.resolve;
 const originalYtDlpSearchYouTube = ytDlpService.searchYouTube;
 const originalYtDlpDownloadAudioBest = ytDlpService.downloadAudioBest;
 const originalSpotifyFetchMetadata = spotifyService.fetchTrackMetadata;
+const originalYoutubeSearch = youtubeService.search;
+const originalDownloadVideoWithAudio = ytDlpService.downloadVideoWithAudio;
 
 function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
@@ -51,6 +54,8 @@ afterEach(() => {
   ytDlpService.searchYouTube = originalYtDlpSearchYouTube;
   ytDlpService.downloadAudioBest = originalYtDlpDownloadAudioBest;
   spotifyService.fetchTrackMetadata = originalSpotifyFetchMetadata;
+  youtubeService.search = originalYoutubeSearch;
+  ytDlpService.downloadVideoWithAudio = originalDownloadVideoWithAudio;
   clearResolvedDownloadCache();
   clearSpotifyDownloadCache();
 });
@@ -85,36 +90,30 @@ describe('rotas rápidas sem provedores externos', () => {
     expect(registeredProvider).toBe('tikwm');
   });
 
-  test('YouTube devolve referência de storage sem baixar o arquivo na requisição', async () => {
+  test('YouTube baixa e monta o vídeo com som (referência entregava mudo/truncado)', async () => {
     globalThis.fetch = asFetch(async () => Response.json({ title: 'Vídeo de teste', author_name: 'Canal', thumbnail_url: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }));
-    // O vídeo do YouTube agora resolve pela extração local (a URL do
-    // provedor antigo devolvia 401 sem chave): o teste fixa a extração
-    // para manter o contrato rápido e preguiçoso (sem baixar o arquivo).
-    ytDlpService.resolve = async () => ({
-      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&test=1',
-      suggestedExt: 'mp4',
-      metadata: { title: 'Vídeo de teste', duration: 0, author: 'Canal', thumbnail: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }
-    });
-    storageService.saveFromUrl = async () => {
-      throw new Error('A rota não deve baixar o arquivo durante a resolução.');
+    let muxed = 0;
+    ytDlpService.downloadVideoWithAudio = async () => {
+      muxed += 1;
+      return '/tmp/youtube-test.mp4';
     };
-    storageService.registerRemote = async (_url, mediaType, extension) => ({
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'b'.repeat(32)}.${extension}`,
       path: '/tmp/youtube-test.mp4',
-      extension: extension || 'mp4',
+      extension,
       mediaType
     });
 
-    const start = performance.now();
     const result = await new DownloaderService().processDownload({
       url: 'https://www.youtube.com/watch?v=test',
       platform: 'youtube',
       type: 'video'
     }, { baseUrl: 'http://localhost:3000' });
 
-    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(muxed).toBe(1);
     expect(result.success).toBe(true);
     expect(result.downloadUrl).toContain('/storage/');
+    expect(result.metadata?.title).toBe('Vídeo de teste');
   });
 
   test('Canvas padrão usa avatar local sem buscar serviço externo', async () => {
@@ -146,7 +145,11 @@ describe('rotas rápidas sem provedores externos', () => {
 
   test('provedor lento devolve timeout e não registra o prompt', async () => {
     const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
+    const previousProviderKey = process.env.PROVIDER_API_KEY;
     process.env.PROVIDER_TIMEOUT_MS = '250';
+    // Com a chave do provedor configurada, a chamada usa o provedor
+    // principal (sem ela, a IA de texto alternativa assume).
+    process.env.PROVIDER_API_KEY = 'chave-de-teste';
     // O cliente do provedor usa fetch global: simula resposta lenta (1s).
     globalThis.fetch = asFetch(async () => {
       await new Promise(resolve => setTimeout(resolve, 1_000));
@@ -161,6 +164,8 @@ describe('rotas rápidas sem provedores externos', () => {
     } finally {
       if (previousTimeout === undefined) delete process.env.PROVIDER_TIMEOUT_MS;
       else process.env.PROVIDER_TIMEOUT_MS = previousTimeout;
+      if (previousProviderKey === undefined) delete process.env.PROVIDER_API_KEY;
+      else process.env.PROVIDER_API_KEY = previousProviderKey;
     }
 
     await new Promise(resolve => setTimeout(resolve, 250));
@@ -271,34 +276,22 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
     expect(picked?.protocol).toBe('m3u8_native');
   });
 
-  test('áudio do YouTube com formato só de áudio devolve a referência (download paralelo descartado)', async () => {
-    ytDlpService.resolve = async () => ({
-      mediaType: 'audio',
-      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
-      suggestedExt: 'm4a',
-      metadata: { title: 'Áudio de teste', duration: 213, author: 'Canal' },
-      audioOnly: true,
-      protocol: 'https'
-    });
-    // Resolução e download rodam em paralelo: a referência vence e o
-    // arquivo baixado é descartado; o teste fixa o arquivo devolvido
-    // pela referência, não pelo download.
-    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-paralelo.m4a', extension: 'm4a' as const });
-    storageService.registerRemote = async (_url, mediaType, extension) => ({
+  test('áudio do YouTube entrega o arquivo baixado (referência chegava truncada)', async () => {
+    globalThis.fetch = asFetch(async () => Response.json({ title: 'Áudio de teste', author_name: 'Canal' }));
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-audio.m4a', extension: 'm4a' as const });
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'c'.repeat(32)}.${extension}`,
-      path: '/tmp/youtube-audio-test.m4a',
-      extension: extension || 'm4a',
+      path: '/tmp/youtube-audio.m4a',
+      extension,
       mediaType
     });
 
-    const start = performance.now();
     const result = await new DownloaderService().processDownload({
       url: 'https://www.youtube.com/watch?v=audioref1',
       platform: 'youtube',
       type: 'audio'
     }, { baseUrl: 'http://localhost:3000' });
 
-    expect(performance.now() - start).toBeLessThan(1_000);
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
     expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.m4a`);
@@ -365,23 +358,17 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
     expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'e'.repeat(32)}.m4a`);
   });
 
-  test('repetir o mesmo download devolve o arquivo em cache sem resolver de novo', async () => {
-    let resolves = 0;
-    ytDlpService.resolve = async () => {
-      resolves += 1;
-      return {
-        mediaType: 'audio',
-        directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
-        suggestedExt: 'm4a',
-        metadata: { title: 'Áudio em cache', duration: 100, author: 'Canal' },
-        audioOnly: true,
-        protocol: 'https'
-      };
+  test('repetir o mesmo download devolve o arquivo em cache sem baixar de novo', async () => {
+    globalThis.fetch = asFetch(async () => Response.json({ title: 'Áudio em cache', author_name: 'Canal' }));
+    let downloads = 0;
+    ytDlpService.downloadAudioBest = async () => {
+      downloads += 1;
+      return { path: '/tmp/youtube-cache.m4a', extension: 'm4a' as const };
     };
-    storageService.registerRemote = async (_url, mediaType, extension) => ({
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'f'.repeat(32)}.${extension}`,
-      path: '/tmp/youtube-cache-test.m4a',
-      extension: extension || 'm4a',
+      path: '/tmp/youtube-cache.m4a',
+      extension,
       mediaType
     });
 
@@ -394,57 +381,55 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
     const second = await new DownloaderService().processDownload(dto, { baseUrl: 'http://localhost:3000' });
 
     expect(first.downloadUrl).toBe(second.downloadUrl);
-    expect(resolves).toBe(1);
+    expect(downloads).toBe(1);
   });
 
-  test('Spotify usa o caminho rápido por referência sem o download completo', async () => {
+  test('Spotify escolhe o áudio oficial e entrega o arquivo íntegro', async () => {
     spotifyService.fetchTrackMetadata = async () => ({
       title: 'Never Gonna Give You Up',
       artist: 'Rick Astley',
       duration: 214,
       thumbnail: 'https://example.test/thumb.jpg'
     });
-    ytDlpService.searchYouTube = async () => ({
-      videoId: 'dQw4w9WgXcQ',
-      title: 'Rick Astley - Never Gonna Give You Up',
-      duration: 213
-    });
-    ytDlpService.resolve = async () => ({
-      mediaType: 'audio',
-      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
-      suggestedExt: 'm4a',
-      metadata: { title: 'Rick Astley - Never Gonna Give You Up', duration: 213, author: 'Rick Astley' },
-      audioOnly: true,
-      protocol: 'https'
-    });
-    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/spotify-paralelo.m4a', extension: 'm4a' as const });
-    storageService.registerRemote = async (_url, mediaType, extension) => ({
+    // O clipe (mais longo) vem primeiro na busca; o áudio oficial, com a
+    // duração da faixa, é o candidato escolhido.
+    youtubeService.search = async () => ({
+      status: 200,
+      query: 'teste',
+      total: 2,
+      resultados: [],
+      data: [
+        { id: 'clipe', titulo: 'Rick Astley - Never Gonna Give You Up (Official Video)', segundos: 214, canal: 'Rick Astley' },
+        { id: 'audio', titulo: 'Rick Astley - Never Gonna Give You Up (Official Audio)', segundos: 213, canal: 'Rick Astley' }
+      ],
+      results: []
+    }) as any;
+    let downloadedFrom = '';
+    ytDlpService.downloadAudioBest = async (url: string) => {
+      downloadedFrom = url;
+      return { path: '/tmp/spotify-test.m4a', extension: 'm4a' as const };
+    };
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'a'.repeat(31)}1.${extension}`,
-      path: '/tmp/spotify-fast-test.m4a',
-      extension: extension || 'm4a',
+      path: '/tmp/spotify-test.m4a',
+      extension,
       mediaType
     });
 
-    const start = performance.now();
     const result = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
-    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(downloadedFrom).toContain('watch?v=audio');
     expect(result.stored.filename).toContain('.m4a');
     expect(result.metadata.title).toBe('Never Gonna Give You Up');
     expect(result.metadata.author).toBe('Rick Astley');
 
-    // Repetição usa o cache: a resolução não roda de novo.
-    let resolves = 0;
-    ytDlpService.resolve = async () => {
-      resolves += 1;
-      throw new Error('O cache deve evitar nova resolução.');
+    // Repetição usa o cache: a busca não roda de novo.
+    youtubeService.search = async () => {
+      throw new Error('O cache deve evitar nova busca.');
     };
     const cached = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
     expect(cached.stored.filename).toBe(result.stored.filename);
-    expect(resolves).toBe(0);
   });
-});
 
-describe('corrida de fontes redundantes', () => {
   test('firstSuccessful devolve a primeira resposta sem esperar a tarefa lenta', async () => {
     const start = performance.now();
     const result = await firstSuccessful([

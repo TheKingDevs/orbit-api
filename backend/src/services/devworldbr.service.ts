@@ -6,6 +6,7 @@ import { validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { firstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { youtubeService } from '@services/youtube.service';
+import { askTextAi } from '@services/textAi.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -13,7 +14,10 @@ const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworl
 // Sem uma chave válida, os recursos que exigem autenticação no provedor
 // são rejeitados por ele — a falha é registrada com o código real do
 // provedor, sem expor detalhes internos na resposta ao usuário.
-const PROVIDER_API_KEY = process.env.PROVIDER_API_KEY?.trim() || '';
+function providerApiKey(): string | undefined {
+  const key = process.env.PROVIDER_API_KEY?.trim();
+  return key ? key : undefined;
+}
 const MAX_CONCURRENT_PROVIDER_CALLS = 6;
 let activeProviderCalls = 0;
 
@@ -94,7 +98,7 @@ async function providerRequest(endpoint: string, params: Record<string, string>)
       headers: {
         Accept: 'application/json, text/plain, */*',
         'User-Agent': 'Orbit-API/2.1.0',
-        ...(PROVIDER_API_KEY ? { 'dwbr-token-id': PROVIDER_API_KEY } : {})
+        ...(providerApiKey() ? { 'dwbr-token-id': providerApiKey() as string } : {})
       },
       signal: AbortSignal.timeout(providerTimeoutMs())
     });
@@ -169,7 +173,9 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
         `Provedor rejeitou a autenticação em ${label} (HTTP ${status ?? '?'}${code ? `, ${code}` : ''}). Verifique a chave do provedor.`,
         'Provedor'
       );
-      throw new DangerError('O provedor externo não aceitou a autenticação configurada.', 502);
+      const authError = new DangerError('O provedor externo não aceitou a autenticação configurada.', 502);
+      (authError as DangerError & { providerAuthFailed?: boolean }).providerAuthFailed = true;
+      throw authError;
     }
 
     Logger.error(`Falha em ${label} (HTTP ${status ?? '?'}${code ? `, ${code}` : ''}).`, 'Provedor');
@@ -185,19 +191,41 @@ class DevWorldBRService implements IDevWorldBRService {
     return execute('shazam', () => providerRequest('ferramentas/shazam/v1', { url }));
   }
 
-  gpt(query: string | undefined | null): Promise<SdkResponse> {
+  /**
+   * IA de texto: com a chave do provedor configurada, usa o provedor;
+   * sem chave — ou com a chave recusada por ele — usa a IA de texto
+   * alternativa (gratuita), para o recurso responder em vez de falhar
+   * por configuração. A causa real fica registrada em log.
+   */
+  private async textAi(label: string, endpoint: string, query: string | undefined | null): Promise<SdkResponse> {
     const text = requireText(query, 'query');
-    return execute('gpt', () => providerRequest('inteligencias-artificiais/chatgpt/v1', { query: text }));
+
+    if (!providerApiKey()) {
+      Logger.warning(`Chave do provedor de IA não configurada; ${label} usando a IA de texto alternativa.`, 'Provedor');
+      return { success: true, resposta: await askTextAi(text) };
+    }
+
+    try {
+      return await execute(label, () => providerRequest(endpoint, { query: text }));
+    } catch (error) {
+      if ((error as { providerAuthFailed?: boolean })?.providerAuthFailed) {
+        Logger.warning(`Provedor recusou a chave em ${label}; usando a IA de texto alternativa.`, 'Provedor');
+        return { success: true, resposta: await askTextAi(text) };
+      }
+      throw error;
+    }
+  }
+
+  gpt(query: string | undefined | null): Promise<SdkResponse> {
+    return this.textAi('gpt', 'inteligencias-artificiais/chatgpt/v1', query);
   }
 
   groq(query: string | undefined | null): Promise<SdkResponse> {
-    const text = requireText(query, 'query');
-    return execute('groq', () => providerRequest('inteligencias-artificiais/groq/v1', { query: text }));
+    return this.textAi('groq', 'inteligencias-artificiais/groq/v1', query);
   }
 
   gemini(query: string | undefined | null): Promise<SdkResponse> {
-    const text = requireText(query, 'query');
-    return execute('gemini', () => providerRequest('inteligencias-artificiais/gemini/v1', { query: text }));
+    return this.textAi('gemini', 'inteligencias-artificiais/gemini/v1', query);
   }
 
   async ytSearch(query: string | undefined | null): Promise<SdkResponse> {

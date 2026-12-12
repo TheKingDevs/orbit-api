@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { shazamRoute } from '@routes/api/ai/shazam';
-import { devWorldBRService } from '@services/devworldbr.service';
 import { ShazamUploadService } from '@services/shazam-upload.service';
 import { db } from '@utils/db.util';
 
 const apiKey = db.getAllUsers().find(user => user.role === 'public')?.apiKey || 'public-token';
-const originalUrlRecognize = devWorldBRService.shazam;
+const originalUrlRecognize = ShazamUploadService.recognizeUrl;
 const originalFileRecognize = ShazamUploadService.recognize;
 
 afterEach(() => {
-  devWorldBRService.shazam = originalUrlRecognize;
+  ShazamUploadService.recognizeUrl = originalUrlRecognize;
   ShazamUploadService.recognize = originalFileRecognize;
 });
 
@@ -17,7 +16,7 @@ describe('Endpoint /api/ai/shazam', () => {
   test('reconhece áudio pela URL com serviço externo isolado', async () => {
     const audioUrl = 'https://media.example.com/audio.mp3';
     let receivedUrl = '';
-    devWorldBRService.shazam = async (url: string) => {
+    ShazamUploadService.recognizeUrl = async (url: string) => {
       receivedUrl = url;
       return { title: 'Faixa de teste' };
     };

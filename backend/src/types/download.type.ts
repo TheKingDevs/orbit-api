@@ -17,8 +17,8 @@ export const DownloadSchema = z.object({
   platform: z.enum(['youtube', 'tiktok', 'instagram', 'pinterest', 'facebook', 'soundcloud'], {
     error: "Plataforma inválida."
   }).optional().default('youtube'),
-  type: z.enum(['video', 'audio', 'image', 'gif', 'auto'], {
-    error: "Tipo deve ser 'video', 'audio', 'image', 'gif' ou 'auto'."
+  type: z.enum(['video', 'audio', 'image', 'gif', 'auto', 'album'], {
+    error: "Tipo deve ser 'video', 'audio', 'image', 'gif', 'album' ou 'auto'."
   })
 }).refine(data => data.url || data.name, {
   message: 'Informe a URL ou o nome da música.',
@@ -55,6 +55,10 @@ export interface DownloadResponseDTO {
   message: string;
   mediaType?: 'video' | 'audio' | 'image' | 'gif';
   downloadUrl?: string;
+  /** Todas as imagens do álbum/carrossel (downloadUrl é a primeira). */
+  images?: string[];
+  /** Quantidade de imagens em `images`. */
+  total?: number;
   thumbnail?: string;
   metadata?: {
     title?: string;

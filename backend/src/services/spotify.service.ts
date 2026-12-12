@@ -1,16 +1,12 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
-import { runCommand, resolveBin } from '@utils/subprocess.util';
-import { Semaphore } from '@utils/semaphore.util';
 import { getTempDir } from '@utils/temp.util';
-import { spotdlTimeoutMs } from '@utils/timeout.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { TtlCache } from '@utils/ttlCache.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
-import { ytDlpService, type YouTubeSearchResult } from '@services/ytdlp.service';
+import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
 
@@ -19,10 +15,8 @@ export interface SpotifyDownload {
   metadata: MediaMetadata;
 }
 
-const SPOTDL_BIN = resolveBin('SPOTDL_BIN', '/opt/orbit-python/bin/spotdl', 'spotdl');
-const NO_CHECK_CERTIFICATES = process.env.YTDLP_NO_CHECK_CERTIFICATES === 'true';
 const MAX_EMBED_BYTES = 512 * 1024;
-const DURATION_TOLERANCE_SECONDS = 3;
+const DURATION_TOLERANCE_SECONDS = 10;
 
 /**
  * Cache de faixas resolvidas (10 min, 200 entradas): repetir o mesmo
@@ -42,6 +36,57 @@ export function extractSpotifyTrackId(rawUrl: string): string | undefined {
   const match = rawUrl.match(/open\.spotify\.com\/track\/([A-Za-z0-9]{22})(?:[?#/]|$)/i)
     || rawUrl.match(/^spotify:track:([A-Za-z0-9]{22})$/i);
   return match?.[1];
+}
+
+export interface SpotifyCandidate {
+  videoId: string;
+  title: string;
+  duration: number;
+  channel: string;
+}
+
+function normalizeText(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+const VERSION_PENALTIES = ['live', 'ao vivo', 'cover', 'karaoke', 'remix', 'sped up', 'slowed', 'nightcore', '8d audio', 'instrumental', 'tribute'];
+
+/**
+ * Ordena os resultados da busca de vídeo pela correspondência com a
+ * faixa: duração próxima da original, título e artista presentes e
+ * versão oficial de áudio primeiro; versões ao vivo/cover/remix por
+ * último. Antes só o primeiro resultado era aceito e, quando ele era o
+ * clipe (mais longo que a faixa), o download inteiro falhava.
+ */
+export function rankSpotifyCandidates(
+  candidates: SpotifyCandidate[],
+  track: { title: string; artist: string; duration?: number }
+): SpotifyCandidate[] {
+  const titleNorm = normalizeText(track.title);
+  const artistNorm = normalizeText(track.artist);
+  const scored = candidates
+    .filter(candidate => candidate.videoId && candidate.duration > 0)
+    .filter(candidate => !track.duration
+      || Math.abs(candidate.duration - track.duration) <= DURATION_TOLERANCE_SECONDS)
+    .map(candidate => {
+      const title = normalizeText(candidate.title);
+      const channel = normalizeText(candidate.channel);
+      let score = 0;
+      if (track.duration) score -= Math.abs(candidate.duration - track.duration) * 10;
+      if (title.includes(titleNorm)) score += 40;
+      if (title.includes(artistNorm) || channel.includes(artistNorm)) score += 25;
+      if (/official audio|audio oficial/.test(title) || channel.endsWith(' - topic')) score += 30;
+      if (/official (music )?video|clipe oficial/.test(title)) score -= 15;
+      for (const penalty of VERSION_PENALTIES) {
+        if (title.includes(penalty) && !titleNorm.includes(penalty)) score -= 50;
+      }
+      return { candidate, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  const seen = new Set<string>();
+  return scored
+    .map(entry => entry.candidate)
+    .filter(candidate => (seen.has(candidate.videoId) ? false : (seen.add(candidate.videoId), true)));
 }
 
 function parseEmbedMetadata(html: string): { title?: string; artist?: string; duration?: number } {
@@ -74,194 +119,140 @@ function parseEmbedMetadata(html: string): { title?: string; artist?: string; du
  * e a correspondência é validada pela duração.
  */
 class SpotifyService {
-  private readonly semaphore = new Semaphore(1);
-
   async downloadTrack(rawUrl: string): Promise<SpotifyDownload> {
     const url = validateSafeUrl(rawUrl, { platform: 'spotify', fieldName: 'url' });
     const trackId = extractSpotifyTrackId(url);
     if (!trackId) {
-      throw new WarningError('Informe o link de uma faixa do Spotify (open.spotify.com/track/...).', 400);
+      throw new WarningError('Informe o link de uma faixa do Spotify (open.spotify.com/track/...) ou pesquise pelo nome da música.', 400);
     }
 
     const cached = spotifyDownloadCache.get(trackId);
     if (cached) return cached;
 
-    // Caminho rápido: metadados da faixa, busca da correspondente no
-    // YouTube e entrega por referência quando o formato é só áudio por
-    // URL progressiva; senão baixa e extrai o áudio sem reconversão.
-    // ~3-6s medidos, contra ~62-94s do download completo anterior.
-    try {
-      const fast = await this.downloadWithReference(trackId);
-      spotifyDownloadCache.set(trackId, fast);
-      return fast;
-    } catch (error) {
-      Logger.warning('Caminho rápido do Spotify falhou; usando o download completo.', 'Spotify');
+    const metadata = await this.fetchTrackMetadata(trackId);
+    if (!metadata.title || !metadata.artist) {
+      throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
     }
-
-    const result = await this.semaphore.run(async () => {
-      const tmpDir = getTempDir();
-      const outputTemplate = join(tmpDir, `spotify-${trackId}.{output-ext}`);
-
-      try {
-        const produced = await this.downloadWithSpotdl(url, outputTemplate);
-        const metadata = await this.fetchTrackMetadata(trackId);
-        const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
-        return {
-          stored,
-          metadata: {
-            title: metadata.title || 'Spotify Audio',
-            duration: metadata.duration || 0,
-            author: metadata.artist || 'Spotify',
-            thumbnail: metadata.thumbnail
-          }
-        };
-      } catch (spotdlError) {
-        Logger.warning('Download principal do Spotify falhou; tentando o caminho alternativo.', 'Spotify');
-      }
-
-      return this.downloadWithFallback(trackId);
-    });
+    const result = await this.downloadByMetadata({ ...metadata, title: metadata.title, artist: metadata.artist });
     spotifyDownloadCache.set(trackId, result);
     return result;
   }
 
   /**
-   * Caminho rápido do Spotify: metadados (página de incorporação +
-   * oEmbed em paralelo) → busca da faixa correspondente no YouTube →
-   * entrega por referência quando possível, senão extração do áudio
-   * sem reconversão. A correspondência continua validada pela duração.
+   * Alternativa ao link: pesquisa a música pelo nome em catálogo público
+   * de faixas (sem chave) para obter título, artista, duração e capa, e
+   * baixa o áudio correspondente pelo mesmo caminho do link.
    */
-  private async downloadWithReference(trackId: string): Promise<SpotifyDownload> {
-    const metadata = await this.fetchTrackMetadata(trackId);
-    if (!metadata.title || !metadata.artist) {
-      throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
+  async downloadByName(rawName: string): Promise<SpotifyDownload> {
+    const name = rawName.trim().slice(0, 200);
+    if (!name) {
+      throw new WarningError('Informe o link da faixa ou o nome da música para pesquisar.', 400);
     }
+    const cacheKey = `name:${name.toLowerCase().replace(/\s+/g, ' ')}`;
+    const cached = spotifyDownloadCache.get(cacheKey);
+    if (cached) return cached;
 
-    const query = `${metadata.artist} - ${metadata.title}`;
-    const match = await this.searchYouTubeMatch(query);
+    const metadata = await this.searchTrackByName(name);
+    const result = await this.downloadByMetadata({ ...metadata, title: metadata.title, artist: metadata.artist });
+    spotifyDownloadCache.set(cacheKey, result);
+    return result;
+  }
 
-    if (metadata.duration && Math.abs(match.duration - metadata.duration) > DURATION_TOLERANCE_SECONDS) {
-      Logger.warning('Correspondência de áudio do Spotify divergiu na duração.', 'Spotify');
-      throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
-    }
-
-    const videoUrl = `https://www.youtube.com/watch?v=${match.videoId}`;
-    const meta: MediaMetadata = {
-      title: metadata.title,
-      duration: metadata.duration || match.duration,
-      author: metadata.artist,
-      thumbnail: metadata.thumbnail
-    };
-    // Resolução e download rodam em paralelo (mesmo modelo do áudio do
-    // YouTube): a referência vence quando há formato só de áudio; senão
-    // o arquivo já está a caminho. Se a referência vencer, o temporário
-    // do download é descartado sem bloquear a resposta.
-    const tmpBase = join(getTempDir(), `spotify-${trackId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    const downloadPromise = ytDlpService.downloadAudioBest(videoUrl, tmpBase)
-      .then(produced => ({ ok: true as const, produced }))
-      .catch(() => ({ ok: false as const }));
-    let resolved;
+  private async searchTrackByName(name: string): Promise<{
+    title: string;
+    artist: string;
+    duration?: number;
+    thumbnail?: string;
+  }> {
+    let data: any;
     try {
-      resolved = await ytDlpService.resolve(videoUrl, 'audio');
+      const response = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(name)}&media=music&entity=song&limit=5`,
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      data = await response.json();
     } catch {
-      Logger.warning('Resolução local do áudio do Spotify falhou; aguardando o download do arquivo.', 'Spotify');
+      throw new WarningError('Não foi possível pesquisar esta música agora. Tente novamente ou use o link da faixa.', 502);
     }
-    if (resolved?.audioOnly && (resolved.protocol === 'https' || resolved.protocol === 'http')) {
-      void downloadPromise.then(result => {
-        if (result.ok) storageService.remove(result.produced.path);
-      });
-      const stored = await storageService.registerRemote(resolved.directUrl, 'audio', resolved.suggestedExt || 'm4a');
-      return { stored, metadata: meta };
+    const track = (Array.isArray(data?.results) ? data.results : [])
+      .find((item: any) => item?.trackName && item?.artistName);
+    if (!track) {
+      throw new WarningError('Nenhuma música encontrada para o nome informado.', 404);
     }
-    const downloaded = await downloadPromise;
-    if (!downloaded.ok) {
-      throw new WarningError('Não foi possível obter o áudio desta faixa.', 502);
-    }
-    const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
-    return { stored, metadata: meta };
-  }
-
-  private async downloadWithSpotdl(url: string, outputTemplate: string): Promise<string> {
-    const ytDlpArgs = [
-      '--extractor-args', 'youtube:player_client=android',
-      ...(NO_CHECK_CERTIFICATES ? ['--no-check-certificates'] : [])
-    ].join(' ');
-
-    const result = await runCommand(
-      [
-        SPOTDL_BIN, 'download', url,
-        '--output', outputTemplate,
-        '--format', 'mp3',
-        '--bitrate', '192k',
-        '--yt-dlp-args', ytDlpArgs
-      ],
-      { timeoutMs: spotdlTimeoutMs(), maxOutputBytes: 512 * 1024 }
-    );
-
-    if (result.timedOut) {
-      throw new DangerError('O download do Spotify excedeu o tempo limite.', 504);
-    }
-
-    const produced = outputTemplate.replace('{output-ext}', 'mp3');
-    if (result.code !== 0 || !existsSync(produced)) {
-      throw new WarningError('Não foi possível baixar esta faixa do Spotify.', 502);
-    }
-    return produced;
-  }
-
-  private async downloadWithFallback(trackId: string): Promise<SpotifyDownload> {
-    const metadata = await this.fetchTrackMetadata(trackId);
-    if (!metadata.title || !metadata.artist) {
-      throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
-    }
-
-    const query = `${metadata.artist} - ${metadata.title}`;
-    const match = await this.searchYouTubeMatch(query);
-
-    if (metadata.duration && Math.abs(match.duration - metadata.duration) > DURATION_TOLERANCE_SECONDS) {
-      Logger.warning('Correspondência de áudio do Spotify divergiu na duração.', 'Spotify');
-      throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
-    }
-
-    const tmpBase = join(getTempDir(), `spotify-${trackId}`);
-    const produced = await ytDlpService.downloadAudioBest(
-      `https://www.youtube.com/watch?v=${match.videoId}`,
-      tmpBase
-    );
-    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
-      stored,
-      metadata: {
-        title: metadata.title,
-        duration: metadata.duration || match.duration,
-        author: metadata.artist,
-        thumbnail: metadata.thumbnail
-      }
+      title: String(track.trackName).slice(0, 200),
+      artist: String(track.artistName).slice(0, 200),
+      duration: Number(track.trackTimeMillis) > 0 ? Math.round(Number(track.trackTimeMillis) / 1000) : undefined,
+      thumbnail: typeof track.artworkUrl100 === 'string'
+        ? track.artworkUrl100.replace('100x100', '600x600')
+        : undefined
     };
   }
 
   /**
-   * Busca a faixa correspondente no YouTube: primeiro pela busca do
-   * extrator (bloqueada por confirmação de robô a partir de IPs de
-   * nuvem) e, se falhar, pela busca direta na página de resultados,
-   * que não depende do extrator.
+   * Caminho único de download: busca de vídeo interna (duas consultas em
+   * paralelo), candidatos ordenados por correspondência com a faixa e
+   * tentativa nos melhores até um entregar o áudio. Sem a cadeia antiga
+   * de download completo, que levava minutos e ainda falhava no fim.
    */
-  private async searchYouTubeMatch(query: string): Promise<YouTubeSearchResult> {
-    try {
-      return await ytDlpService.searchYouTube(query);
-    } catch {
-      Logger.warning('Busca do extrator falhou; usando busca direta do YouTube.', 'Spotify');
+  private async downloadByMetadata(metadata: {
+    title: string;
+    artist: string;
+    duration?: number;
+    thumbnail?: string;
+  }): Promise<SpotifyDownload> {
+    const queries = [
+      `${metadata.artist} - ${metadata.title} official audio`,
+      `${metadata.artist} - ${metadata.title}`
+    ];
+    const searches = await Promise.allSettled(queries.map(query => youtubeService.search(query)));
+    const candidates: SpotifyCandidate[] = [];
+    for (const search of searches) {
+      if (search.status !== 'fulfilled') continue;
+      for (const item of search.value.data ?? []) {
+        candidates.push({
+          videoId: item.id,
+          title: item.titulo || item.title || '',
+          duration: Number(item.segundos) || 0,
+          channel: item.canal || item.channel || ''
+        });
+      }
     }
-    const direct = await youtubeService.search(query);
-    const first = (direct.data ?? [])[0];
-    if (!first?.id) {
-      throw new WarningError('Não foi encontrado áudio correspondente.', 502);
+    const ranked = rankSpotifyCandidates(candidates, metadata);
+    if (ranked.length === 0) {
+      throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
     }
-    return {
-      videoId: first.id,
-      title: first.titulo || first.title || '',
-      duration: Number(first.segundos) || 0
+
+    const meta: MediaMetadata = {
+      title: metadata.title,
+      duration: metadata.duration || ranked[0].duration,
+      author: metadata.artist,
+      thumbnail: metadata.thumbnail
     };
+    let lastError: unknown = null;
+    for (const candidate of ranked.slice(0, 3)) {
+      try {
+        return await this.downloadCandidate(candidate, meta);
+      } catch (error) {
+        lastError = error;
+        Logger.warning('Candidato de áudio do Spotify falhou; tentando o próximo.', 'Spotify');
+      }
+    }
+    throw lastError instanceof WarningError
+      ? lastError
+      : new WarningError('Não foi possível obter o áudio desta faixa.', 502);
+  }
+
+  private async downloadCandidate(candidate: SpotifyCandidate, meta: MediaMetadata): Promise<SpotifyDownload> {
+    const videoUrl = `https://www.youtube.com/watch?v=${candidate.videoId}`;
+    // Entrega o arquivo baixado, não por referência: a origem estrangula
+    // a entrega direta e o arquivo chegava truncado (272 KB de uma faixa
+    // de 233s medidos). Baixar aqui garante o áudio íntegro.
+    const tmpBase = join(getTempDir(), `spotify-${candidate.videoId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const produced = await ytDlpService.downloadAudioBest(videoUrl, tmpBase);
+    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
+    return { stored, metadata: meta };
   }
 
   /** Metadados da faixa pela página de incorporação pública + oEmbed (em paralelo). */

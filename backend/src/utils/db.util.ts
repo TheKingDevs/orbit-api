@@ -298,6 +298,46 @@ interface UsageCacheEntry {
   value: UsageStats;
 }
 
+export interface SeedKeys {
+  ownerEmail?: string;
+  ownerKey: string;
+  adminKey: string;
+  publicKey: string;
+  generatedDevKeys: boolean;
+}
+
+/**
+ * Resolve as chaves das contas semeadas a partir do ambiente.
+ *
+ * Sem chave configurada, nenhuma conta recebe chave conhecida: em
+ * produção a conta nem é semeada (chave vazia); fora de produção é
+ * gerada uma chave aleatória e efêmera para esta execução (nunca
+ * registrada em log). O artefato de produção é compilado com
+ * NODE_ENV=production embutido (ver scripts/build.ts), então em
+ * produção este caminho nunca gera chave de desenvolvimento.
+ */
+export function resolveSeedKeys(env: Record<string, string | undefined>): SeedKeys {
+  const isProduction = env.NODE_ENV === 'production';
+  const ownerEmail = env.OWNER_EMAIL?.trim().toLowerCase() || undefined;
+
+  let generatedDevKeys = false;
+  const resolveKey = (envValue: string | undefined): string => {
+    const value = envValue?.trim();
+    if (value) return value;
+    if (isProduction) return '';
+    generatedDevKeys = true;
+    return `orb_${randomBytes(24).toString('hex')}`;
+  };
+
+  return {
+    ownerEmail,
+    ownerKey: ownerEmail ? resolveKey(env.OWNER_API_KEY) : '',
+    adminKey: resolveKey(env.ADMIN_API_KEY),
+    publicKey: resolveKey(env.PUBLIC_API_KEY),
+    generatedDevKeys
+  };
+}
+
 class UserDatabase implements IUserService {
   private users: Map<string, User> = new Map();
   private usersById: Map<string, User> = new Map();
@@ -317,24 +357,13 @@ class UserDatabase implements IUserService {
   }
 
   private getDefaultSeeds(): User[] {
-    const isProduction = process.env.NODE_ENV === 'production';
-    const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
-
-    // Sem chave configurada em ambiente, nenhuma conta recebe chave conhecida:
-    // em produção a conta nem é semeada; fora de produção é gerada uma chave
-    // aleatória e efêmera para esta execução (nunca registrada em log).
-    let generatedDevKeys = false;
-    const resolveKey = (envValue: string | undefined): string => {
-      const value = envValue?.trim();
-      if (value) return value;
-      if (isProduction) return '';
-      generatedDevKeys = true;
-      return `orb_${randomBytes(24).toString('hex')}`;
-    };
-
-    const ownerKey = ownerEmail ? resolveKey(process.env.OWNER_API_KEY) : '';
-    const adminKey = resolveKey(process.env.ADMIN_API_KEY);
-    const publicKey = resolveKey(process.env.PUBLIC_API_KEY);
+    // NODE_ENV é lido por acesso direto para o bundler embutir o valor
+    // de produção no binário compilado (ver scripts/build.ts); passar
+    // só o objeto process.env não seria substituído.
+    const { ownerEmail, ownerKey, adminKey, publicKey, generatedDevKeys } = resolveSeedKeys({
+      ...process.env,
+      NODE_ENV: process.env.NODE_ENV
+    });
     if (generatedDevKeys) {
       Logger.warning('Chaves de desenvolvimento foram geradas para esta execução; configure as variáveis de ambiente para chaves estáveis.', 'Seed');
     }

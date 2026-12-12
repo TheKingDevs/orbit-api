@@ -19,12 +19,24 @@ export interface ResolvedMedia {
    * combinados (ex.: mp4 progressivo) precisam de extração do áudio.
    */
   audioOnly?: boolean;
+  /** Verdadeiro quando o formato direto já traz faixa de áudio (vídeo com som). */
+  hasAudio?: boolean;
   /**
    * Protocolo do formato direto (ex.: https, m3u8_native). Só URLs
    * progressivas (http/https) podem ser entregues por referência; listas
    * de reprodução (HLS/DASH) não são o arquivo de mídia.
    */
   protocol?: string;
+  /** Verdadeiro quando o arquivo direto já traz faixa de áudio. */
+  hasAudio?: boolean;
+  /**
+   * Verdadeiro quando a URL direta é só o fluxo de vídeo (mudo) e o
+   * áudio vem em fluxo separado: é preciso baixar e montar os dois
+   * antes de entregar, nunca entregar a URL sozinha.
+   */
+  needsMux?: boolean;
+  /** URL do fluxo de áudio separado, quando a origem o entrega à parte. */
+  separateAudioUrl?: string;
 }
 
 export interface IDownloaderService {
