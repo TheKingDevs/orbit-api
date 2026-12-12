@@ -35,7 +35,7 @@ const FEATURES: Feature[] = [
     icon: "download",
     title: "Downloads",
     description:
-      "Instagram, Pinterest, TikTok, Facebook, SoundCloud, Play e YouTube com áudio e vídeo prontos para o seu bot.",
+      "Downloads de Instagram, TikTok, Facebook, Spotify, YouTube e mais.",
     href: "/app/doc/downloads/instagram",
     tone: "border-violet-400/20 bg-violet-400/10 text-violet-300",
   },
@@ -43,7 +43,7 @@ const FEATURES: Feature[] = [
     icon: "mic",
     title: "Inteligência artificial",
     description:
-      "IA de texto, Shazam e transcrição para chat, identificação musical e legendas.",
+      "IA de texto, transcrição, resumo e reconhecimento de música.",
     href: "/app/doc/text-ai/texto",
     tone: "border-violet-400/20 bg-violet-400/10 text-violet-300",
   },
@@ -51,7 +51,7 @@ const FEATURES: Feature[] = [
     icon: "image",
     title: "Canvas",
     description:
-      "Cartões de boas-vindas e despedida, além de efeitos de imagem aplicados por URL.",
+      "Cartões de boas-vindas e despedida e efeitos de imagem.",
     href: "/app/doc/canvas/welcome",
     tone: "border-purple-300/20 bg-purple-300/10 text-purple-200",
   },
@@ -59,7 +59,7 @@ const FEATURES: Feature[] = [
     icon: "sticker",
     title: "Stickers",
     description:
-      "TTP, ATTP, Brat e Abrat com texto, cores e alinhamento personalizáveis.",
+      "TTP, ATTP, Brat e Abrat personalizáveis.",
     href: "/app/doc/stickers/brat",
     tone: "border-violet-300/20 bg-violet-300/10 text-violet-200",
   },
@@ -67,7 +67,7 @@ const FEATURES: Feature[] = [
     icon: "tools",
     title: "Utilitários",
     description:
-      "Conversão de imagens para GIF e ferramentas prontas para acelerar seu fluxo.",
+      "Conversão de imagens para GIF.",
     href: "/app/doc/utilitarios/to-gif",
     tone: "border-purple-400/20 bg-purple-400/10 text-purple-300",
   },
@@ -75,7 +75,7 @@ const FEATURES: Feature[] = [
     icon: "key",
     title: "Uma chave para tudo",
     description:
-      "Autenticação com Google, API Key única e controle de requisições por plano.",
+      "Login com Google e uma API Key para tudo.",
     href: "/app",
     tone: "border-violet-200/20 bg-violet-200/10 text-violet-200",
   },
@@ -90,25 +90,25 @@ const BENEFITS: {
     icon: "key",
     title: "Uma chave, todos os recursos",
     description:
-      "Downloads, IA, Canvas, stickers e utilitários no mesmo lugar. Integre uma vez e use tudo com a mesma API Key.",
+      "Todos os recursos com a mesma API Key.",
   },
   {
     icon: "tools",
     title: "Integração sem complicação",
     description:
-      "Requisições HTTP diretas, exemplos em JavaScript e parâmetros claros. Sem SDK obrigatório e sem desenvolvimento complexo.",
+      "Chamadas HTTP diretas, com exemplos em JavaScript.",
   },
   {
     icon: "sparkles",
     title: "Documentação interativa",
     description:
-      "Personalize os parâmetros, veja o resultado ao vivo e copie a requisição pronta para colar no seu projeto.",
+      "Teste os parâmetros e copie a requisição pronta.",
   },
   {
     icon: "bot",
     title: "Feita para bots",
     description:
-      "Compatível com WhatsApp, Telegram, Discord ou qualquer automação que consiga fazer uma chamada HTTP.",
+      "Funciona com WhatsApp, Telegram, Discord e qualquer automação HTTP.",
   },
 ];
 
@@ -126,17 +126,17 @@ const STEPS = [
   {
     title: "Entre com sua conta Google",
     description:
-      "Acesse o dashboard em poucos segundos, sem formulários e sem complicação.",
+      "Entre pelo dashboard, sem formulário.",
   },
   {
     title: "Copie sua API Key",
     description:
-      "Sua chave fica disponível no dashboard e deve ser enviada no header x-apikey.",
+      "Copie a chave do dashboard e envie no header x-apikey.",
   },
   {
     title: "Faça a primeira chamada",
     description:
-      "Escolha um endpoint, teste no playground da documentação e copie o exemplo pronto.",
+      "Teste um endpoint no playground e copie o exemplo.",
   },
 ];
 
@@ -144,27 +144,27 @@ const FAQ = [
   {
     question: "Preciso pagar para usar a Orbit API?",
     answer:
-      "Não. O Free permite 100 requisições por dia, o Basic soma 1.500 requisições ao saldo a cada ciclo — o que sobra acumula na renovação — e o Gold não tem limite. Basic tem prioridade média e Gold prioridade máxima no suporte.",
+      "Não. O Free tem 100 requisições por dia, o Basic soma 1.500 por ciclo (o saldo acumula) e o Gold não tem limite.",
   },
   {
     question: "Como envio minha API Key?",
     answer:
-      "Envie o header x-apikey com a sua chave de API. Não coloque a chave na URL.",
+      "Envie sua chave no header x-apikey, nunca na URL.",
   },
   {
     question: "Quais serviços estão disponíveis hoje?",
     answer:
-      "Downloads de Instagram, Pinterest, TikTok, Facebook, SoundCloud e Play, IA de texto e Shazam, pesquisa de YouTube, transcrição de áudio, Canvas, stickers TTP, ATTP, Brat e Abrat, além da conversão para GIF.",
+      "Downloads, IA de texto, transcrição, resumo, Shazam, pesquisa no YouTube, canvas, stickers e conversão para GIF.",
   },
   {
     question: "A documentação tem exemplos prontos?",
     answer:
-      "Sim. Cada endpoint possui tabela de parâmetros, exemplo em JavaScript e um playground para testar o resultado antes de integrar.",
+      "Sim. Cada endpoint tem parâmetros, exemplo em JavaScript e playground.",
   },
   {
     question: "Consigo usar em qualquer bot ou automação?",
     answer:
-      "Sim. Basta que a aplicação consiga fazer requisições HTTP. A Orbit API funciona com WhatsApp, Telegram, Discord e projetos próprios.",
+      "Sim. Basta fazer requisições HTTP: WhatsApp, Telegram, Discord ou projeto próprio.",
   },
 ];
 
@@ -311,9 +311,8 @@ export default function Home() {
               </h1>
 
               <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
-                Uma plataforma, múltiplas possibilidades. Integre downloads de
-                mídias, geração de Canvas, inteligência artificial e muito
-                mais diretamente às suas aplicações.
+                Downloads, IA, canvas e stickers em uma API só, para o seu
+                bot ou automação.
               </p>
 
               {/* Botões compactos */}

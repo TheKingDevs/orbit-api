@@ -14,18 +14,21 @@ export const NEWS: NewsEntry[] = [
   {
     date: "12 de dezembro de 2026",
     version: "2.6.0",
-    title: "Jobs em um endpoint só, rotação de chave e saldo que acumula",
+    title: "Trabalhos, rotação de chave e saldo que acumula",
     summary:
-      "Trabalhos de imagem e download em um lugar só, troca de chave na hora em caso de vazamento e saldo que acumula ao renovar.",
+      "Trabalhos de imagem e download em um lugar só, troca de chave na hora e saldo que acumula.",
     items: [
-      "Trabalhos em um endereço único: crie um trabalho de imagem ou de download, acompanhe o andamento real e cancele quando quiser, sem travar a conexão.",
-      "Só criar o trabalho consome requisição. Acompanhar e cancelar são gratuitos.",
-      "Chave vazada? Gere uma nova no painel: a anterior para de funcionar na hora e a nova aparece uma única vez.",
-      "Saldo que acumula: ao renovar ou trocar de plano, o saldo que restava soma ao novo ciclo em vez de ser perdido.",
-      "Cartão de boas-vindas sem foto mostra a inicial do nome como avatar, em qualquer ambiente.",
-      "IA de texto em um endereço só: GET ou POST /api/ai/texto?query=..., com model=rapido (padrão) ou model=equilibrado. Os endereços antigos por modelo foram removidos e respondem 410 orientando a migração. Se uma fonte gratuita atingir o limite, a próxima assume automaticamente; no limite de todas, a resposta é 429 com o tempo de espera real.",
-      "Resumo de texto e de áudio mais profissional: a IA gera o resumo e, se ela estiver no limite ou indisponível, o resumo do próprio servidor assume na hora — resumir não vira erro por cota.",
-      "Vídeo com qualidade melhor sem ficar mais lento: play_video e o download direto de vídeo agora entregam 720p com som (antes 480p) no mesmo tempo, e o vídeo do TikTok vem na variante HD sem marca d'água (1080×1920 no vídeo validado, contra 576×1024 de antes)."
+      "Trabalhos em um endereço único: crie, acompanhe e cancele trabalhos de imagem e download.",
+      "Só criar o trabalho consome requisição.",
+      "Nova chave no painel: a anterior para na hora e a nova aparece uma vez.",
+      "Ao renovar ou trocar de plano, o saldo restante soma ao novo ciclo.",
+      "Cartão de boas-vindas sem foto usa a inicial do nome como avatar.",
+      "IA de texto em um endereço só: /api/ai/texto, com model=rapido ou equilibrado.",
+      "Resumo de texto e de áudio mais confiável, mesmo no limite de uso.",
+      "Vídeo em 720p no play e no download direto; TikTok em HD, sem marca d'água.",
+      "Pinterest em todos os formatos: vídeo, gif animado, imagem e álbum.",
+      "Imagens do TikTok devolvem todas as fotos do post, na ordem.",
+      "Play mais firme, com novas tentativas quando a origem recusa."
     ]
   },
   {

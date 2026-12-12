@@ -43,7 +43,7 @@ const APIKEY_PARAM: DocParam = {
   type: "header",
   required: true,
   description:
-    "Sua chave de API, enviada no header x-apikey. Nunca coloque a chave na URL."
+    "Sua chave de API, no header x-apikey."
 };
 
 const TOKEN_PARAM: DocParam = APIKEY_PARAM;
@@ -101,7 +101,7 @@ function canvasCardDoc(
         type: "link",
         required: false,
         description:
-          "URL pública do avatar. Sem ela, usa a inicial do nome."
+          "URL pública do avatar; sem ela, usa a inicial do nome."
       },
       {
         name: "bgUrl",
@@ -285,7 +285,7 @@ function downloadDoc(
               name: "url",
               type: "link" as const,
               required: true,
-              description: "URL do conteúdo que será processado."
+              description: "URL do conteúdo."
             }
           ]
         : []),
@@ -328,7 +328,7 @@ export const DOCS: ApiDoc[] = [
     section: "Canvas",
     title: "Efeitos",
     description:
-      "Aplica efeitos em uma imagem enviada por URL ou upload.",
+      "Aplica efeitos em uma imagem por URL ou upload.",
     method: "GET/POST",
     path: "/api/canvas/effects",
     cost: "1 request",
@@ -344,21 +344,21 @@ export const DOCS: ApiDoc[] = [
         type: "link",
         required: false,
         description:
-          "URL da imagem. Dispense se enviar por upload."
+          "URL da imagem (ou envie por upload)."
       },
       {
         name: "file",
         type: "file",
         required: false,
         description:
-          "Imagem enviada por upload. Dispensa a URL."
+          "Imagem por upload (ou informe a URL)."
       },
       {
         name: "effect",
         type: "text",
         required: false,
         description:
-          "Efeito: invert, blur, mirror, circle, gray, pixel ou upscale. Aceita vários, separados por vírgula."
+          "invert, blur, mirror, circle, gray, pixel ou upscale; aceita vários por vírgula."
       },
       {
         name: "format",
@@ -403,7 +403,7 @@ export const DOCS: ApiDoc[] = [
     section: "Audio AI",
     title: "Transcrever",
     description:
-      "Transcreve um áudio ou vídeo e retorna o texto.",
+      "Transcreve um áudio ou vídeo.",
     method: "POST",
     path: "/api/transcribe",
     cost: "1 request",
@@ -447,7 +447,7 @@ export const DOCS: ApiDoc[] = [
     "instagram",
     "instagram",
     "Instagram",
-    "Baixa vídeos com som, imagens e álbuns públicos do Instagram. Se o tipo não combina, a resposta diz o tipo certo.",
+    "Baixa vídeos, imagens e álbuns públicos do Instagram.",
     [
       {
         name: "type",
@@ -469,7 +469,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "Pinterest",
     description:
-      "Baixa a imagem, o GIF animado ou o vídeo de um pin público do Pinterest. Se o tipo não combina, a resposta diz o tipo certo.",
+      "Baixa imagem, GIF ou vídeo de um pin público do Pinterest.",
     method: "GET",
     path: "/api/download/pinterest",
     cost: "1 request",
@@ -501,7 +501,7 @@ export const DOCS: ApiDoc[] = [
         name: "name",
         type: "text",
         required: true,
-        description: "Nome da música para pesquisar e baixar só o áudio em MP3 (máx. 500 caracteres)."
+        description: "Nome da música (máx. 500 caracteres)."
       }
     ],
     {
@@ -514,13 +514,13 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome e baixa o MP4 com som em 720p.",
+    "Pesquisa um vídeo pelo nome e baixa em MP4 720p.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome do vídeo para pesquisar e baixar como MP4 com som em 720p (máx. 500 caracteres)."
+        description: "Nome do vídeo (máx. 500 caracteres)."
       }
     ],
     {
@@ -555,7 +555,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Vídeo",
     description:
-      "Baixa um vídeo do YouTube em MP4 com som em 720p.",
+      "Baixa um vídeo do YouTube em MP4 720p.",
     method: "GET",
     path: "/api/download/ytdl_video",
     cost: "1 request",
@@ -586,7 +586,7 @@ export const DOCS: ApiDoc[] = [
     "tiktok-video",
     "tiktok_video",
     "TikTok Video",
-    "Baixa um vídeo público do TikTok na variante HD, sem marca d'água.",
+    "Baixa um vídeo público do TikTok em HD, sem marca d'água.",
     [],
     {
       preview: "media",
@@ -609,7 +609,7 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa o vídeo com som ou a imagem de uma publicação pública do Facebook. Se o tipo não combina, a resposta diz o tipo certo.",
+    "Baixa vídeo ou imagem de uma publicação pública do Facebook.",
     [
       {
         name: "type",
@@ -640,13 +640,13 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa do Spotify, pelo link ou pelo nome da música.",
+    "Baixa o áudio de uma faixa do Spotify pelo link ou nome.",
     [
       {
         name: "name",
         type: "text",
         required: false,
-        description: "Nome da música. Use name ou url — um dos dois é obrigatório."
+        description: "Nome da música (alternativa à URL)."
       }
     ],
     {
@@ -678,7 +678,7 @@ export const DOCS: ApiDoc[] = [
     "google-drive",
     "google-drive",
     "Google Drive",
-    "Baixa um arquivo público do Google Drive, com prévia.",
+    "Baixa um arquivo público do Google Drive.",
     [],
     {
       preview: "download",
@@ -702,7 +702,7 @@ export const DOCS: ApiDoc[] = [
     "twitter",
     "twitter",
     "Twitter / X",
-    "Baixa as imagens e/ou o vídeo de uma publicação pública do Twitter/X.",
+    "Baixa imagens e vídeos de uma publicação pública do Twitter/X.",
     [
       {
         name: "type",
@@ -773,7 +773,7 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "Geração de imagem",
     description:
-      "Gera uma imagem a partir de uma descrição. Para não travar a conexão, prefira os Trabalhos.",
+      "Gera uma imagem a partir de uma descrição.",
     method: "POST",
     path: "/api/ai/image",
     cost: "1 request",
@@ -798,7 +798,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Crie um trabalho de imagem ou download e acompanhe o andamento sem travar a conexão. Só a criação consome cota.",
+      "Cria um trabalho de imagem ou download e acompanha o andamento.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request",
@@ -809,14 +809,14 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "type", type: "text", required: true, description: "Tipo do trabalho: image ou download." },
-      { name: "prompt", type: "text", required: false, description: "Descrição da imagem. Obrigatório para type image." },
+      { name: "prompt", type: "text", required: false, description: "Descrição da imagem (type image)." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048), para type image." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048), para type image." },
       { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem, para type image." },
       { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo, para type image." },
-      { name: "platform", type: "text", required: false, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
-      { name: "url", type: "text", required: false, description: "Link da mídia (obrigatório em soundcloud e ytdl; no spotify, alternativa ao nome)." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo (obrigatório em play_audio e play_video)." },
+      { name: "platform", type: "text", required: false, description: "spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
+      { name: "url", type: "text", required: false, description: "Link da mídia (soundcloud, ytdl e spotify)." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play_audio e play_video)." },
       { name: "limit", type: "number", required: false, description: "Quantidade na lista de trabalhos (1 a 50). Padrão: 20." }
     ]
   },
@@ -825,7 +825,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Saldo e plano",
     description:
-      "Mostra seu plano, uso e saldo de requisições, sem consumir cota. O saldo pago acumula ao renovar.",
+      "Mostra seu plano, uso e saldo de requisições.",
     method: "GET",
     path: "/api/user/balance",
     cost: "0 requests",
@@ -836,7 +836,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Rotacionar chave de API",
     description:
-      "Gera uma chave nova e revoga a anterior na hora. A nova chave aparece uma única vez — guarde bem.",
+      "Gera uma chave nova, revoga a anterior e mostra a nova uma única vez.",
     method: "POST",
     path: "/api/user/key/rotate",
     cost: "0 requests",
@@ -863,7 +863,7 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "file", type: "file", required: true, description: "Imagem enviada por upload (máx. 15 MB)." },
-      { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto (português e inglês)." }
+      { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto." }
     ]
   },
   {
@@ -871,7 +871,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "IA de texto",
     description:
-      "Conversa com a IA e recebe a resposta em texto. Escolha o perfil rápido ou o equilibrado.",
+      "Responde perguntas e instruções em texto.",
     method: "GET/POST",
     path: "/api/ai/texto",
     cost: "1 request",
@@ -911,7 +911,7 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "text", type: "text", required: true, description: "Texto para resumir (máx. 10.000 caracteres)." },
-      { name: "language", type: "text", required: false, description: "Idioma: auto, pt ou en. Padrão: auto (mesmo idioma do texto)." },
+      { name: "language", type: "text", required: false, description: "Idioma: auto, pt ou en. Padrão: auto." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
     ]
@@ -973,13 +973,13 @@ export const DOCS: ApiDoc[] = [
         name: "audioUrl",
         type: "link",
         required: false,
-        description: "URL pública do áudio. Use audioUrl ou file."
+        description: "URL pública do áudio."
       },
       {
         name: "file",
         type: "file",
         required: false,
-        description: "Arquivo de áudio por upload (até 50 MB). Use file ou audioUrl."
+        description: "Arquivo de áudio por upload (até 50 MB)."
       }
     ]
   },
