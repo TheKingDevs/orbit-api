@@ -58,7 +58,7 @@ async function toGifRouteInternal(req: Request, url: URL): Promise<Response> {
       ffmpegArgs = [
         ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
         '-f', 'concat', '-safe', '0', '-i', `${dir}/frames.txt`,
-        '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
+        '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
         '-frames:v', '300', '-t', '15', '-loop', '0', `${dir}/out.gif`
       ];
     } else {
