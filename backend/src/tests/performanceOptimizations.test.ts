@@ -475,7 +475,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     const start = performance.now();
     const result = await devWorldBRService.tiktokImages(
-      'https://www.tiktok.com/@orbit/video/123456789'
+      'https://www.tiktok.com/@orbit/photo/123456789'
     );
 
     expect(performance.now() - start).toBeLessThan(500);
