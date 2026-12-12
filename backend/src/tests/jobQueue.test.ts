@@ -51,14 +51,16 @@ afterEach(() => {
 });
 
 describe('fila de trabalhos (núcleo)', () => {
-  test('10 submits simultâneos têm queuePosition 1..10 distintos', async () => {
+  test('10 submits simultâneos: posição só de quem está na fila', async () => {
     const queue = makeQueue();
     const gate = deferred();
     const views = Array.from({ length: 10 }, (_, i) =>
       queue.submit('image-generation', owner(`pos-${i}`), () => gate.promise)
     );
-    const positions = views.map((view) => view.queuePosition).sort((a, b) => (a ?? 0) - (b ?? 0));
-    expect(positions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // Quem já executa não tem posição de fila; os demais são 1..9.
+    expect(views[0].queuePosition).toBeNull();
+    const positions = views.slice(1).map((view) => view.queuePosition).sort((a, b) => (a ?? 0) - (b ?? 0));
+    expect(positions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(new Set(views.map((view) => view.id)).size).toBe(10);
     expect(views[0].status).toBe('running');
     expect(views.slice(1).every((view) => view.status === 'queued')).toBe(true);
@@ -171,7 +173,8 @@ describe('fila de trabalhos (núcleo)', () => {
     expect(queue.cancel(queued.id, owner('cancel-queue'))?.status).toBe('cancelled');
     expect(queue.get(queued.id, owner('cancel-queue'))?.status).toBe('cancelled');
     expect(queue.get(queued.id, owner('cancel-queue'))?.result).toBeUndefined();
-    expect(queue.cancel(running.id, owner('cancel-run'))?.status).toBe('running');
+    // Cancelar em execução já responde o estado real: cancelled.
+    expect(queue.cancel(running.id, owner('cancel-run'))?.status).toBe('cancelled');
     await sleep(50);
     expect(queue.get(running.id, owner('cancel-run'))?.status).toBe('cancelled');
     gate.resolve('ok');

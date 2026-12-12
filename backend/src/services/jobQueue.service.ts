@@ -44,7 +44,7 @@ export interface JobPublicView {
   id: string;
   type: JobType;
   status: JobStatus;
-  /** Posição real (1 = próximo a executar) entre os trabalhos do tipo em andamento; null quando terminado. */
+  /** Posição real na fila (1 = próximo a executar); null quando executando ou terminado. */
   queuePosition: number | null;
   queuedAt: string;
   startedAt: string | null;
@@ -86,7 +86,9 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
     concurrency: 3,
     maxQueue: 20,
     maxActivePerOwner: 2,
-    timeoutMs: 300_000,
+    // Prazo máximo de um download: acima disso o trabalho falha com
+    // erro de tempo limite em vez de ficar "running" sem fim.
+    timeoutMs: 180_000,
     resultTtlMs: 30 * 60_000
   }
 };
@@ -209,20 +211,26 @@ export class JobQueue {
       return this.toPublicView(record);
     }
     if (record.status === 'running') {
+      // A resposta do cancelamento reflete o estado real já: o
+      // trabalho sai de execução agora (o executor recebe o aborto e
+      // o resultado tardio dele é descartado em runRecord), em vez de
+      // responder "running" e só mostrar "cancelled" na consulta
+      // seguinte.
       record.cancelRequested = true;
       record.abortController.abort();
+      record.status = 'cancelled';
+      record.finishedAt = Date.now();
+      this.running[record.type] = this.running[record.type].filter(job => job !== record);
+      this.pump(record.type);
       return this.toPublicView(record);
     }
     return this.toPublicView(record);
   }
 
-  /** Posição real do trabalho entre os do mesmo tipo em andamento (1 = próximo). Null quando terminado. */
+  /** Posição real na fila (1 = próximo a executar). Null executando ou terminado. */
   queuePosition(record: JobRecord): number | null {
-    if (record.status === 'running') {
-      return this.running[record.type].indexOf(record) + 1;
-    }
     if (record.status === 'queued') {
-      return this.running[record.type].length + this.pending[record.type].indexOf(record) + 1;
+      return this.pending[record.type].indexOf(record) + 1;
     }
     return null;
   }
@@ -245,6 +253,7 @@ export class JobQueue {
   /** Remove registros terminados há mais que o TTL do resultado. */
   sweepNow(): void {
     const now = Date.now();
+    for (const record of this.jobs.values()) this.expireIfDue(record);
     for (const [id, record] of this.jobs) {
       const finished = record.status === 'succeeded' || record.status === 'failed' || record.status === 'cancelled' || record.status === 'expired';
       if (finished && record.finishedAt !== null && now - record.finishedAt > this.configs[record.type].resultTtlMs) {
@@ -284,6 +293,22 @@ export class JobQueue {
   }
 
   private expireIfDue(record: JobRecord): void {
+    // Garantia de prazo: trabalho em execução além do teto vira
+    // failed na consulta, mesmo se o temporizador interno falhar —
+    // nenhum trabalho fica "running" para sempre.
+    if (
+      record.status === 'running'
+      && record.startedAt !== null
+      && Date.now() - record.startedAt > this.configs[record.type].timeoutMs
+    ) {
+      record.cancelRequested = true;
+      record.abortController.abort();
+      record.status = 'failed';
+      record.error = { message: 'O trabalho excedeu o tempo limite.', status: 504 };
+      record.finishedAt = Date.now();
+      this.running[record.type] = this.running[record.type].filter(job => job !== record);
+      this.pump(record.type);
+    }
     const finished = record.status === 'succeeded' || record.status === 'failed' || record.status === 'cancelled';
     if (finished && record.finishedAt !== null && Date.now() - record.finishedAt > this.configs[record.type].resultTtlMs) {
       record.status = 'expired';
@@ -307,44 +332,58 @@ export class JobQueue {
   private async runRecord(record: JobRecord): Promise<void> {
     const config = this.configs[record.type];
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(() => {
+          timedOut = true;
           record.abortController.abort();
           reject(new Error('JOB_TIMEOUT'));
         }, config.timeoutMs);
         timeout.unref?.();
       });
       const result = await Promise.race([record.executor({ signal: record.abortController.signal }), timeoutPromise]);
-      if (record.cancelRequested) {
+      if (record.status !== 'running') {
+        // Cancelado ou expirado enquanto executava: o estado já
+        // publicado é o real e o resultado tardio é descartado.
+      } else if (record.cancelRequested) {
         record.status = 'cancelled';
       } else {
         record.status = 'succeeded';
         record.result = result;
       }
     } catch (error) {
-      if (record.cancelRequested || (error instanceof Error && error.name === 'AbortError')) {
-        record.status = 'cancelled';
-      } else if (error instanceof Error && error.message === 'JOB_TIMEOUT') {
+      if (record.status !== 'running') {
+        // Idem: não sobrescreve cancelamento/prazo já publicados.
+      } else if (timedOut || (error instanceof Error && error.message === 'JOB_TIMEOUT')) {
         record.status = 'failed';
         record.error = { message: 'O trabalho excedeu o tempo limite.', status: 504 };
+      } else if (record.cancelRequested || (error instanceof Error && error.name === 'AbortError')) {
+        record.status = 'cancelled';
       } else if (error && typeof error === 'object' && 'statusCode' in error && 'message' in error) {
         const appError = error as { statusCode: number; message: string };
         record.status = 'failed';
-        // Mesma regra das respostas HTTP: erro 5xx não expõe detalhe
-        // interno (URL de origem, mensagem do provedor, caminho).
-        record.error = appError.statusCode >= 500
-          ? { message: 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.', status: appError.statusCode }
-          : { message: String(appError.message).slice(0, 500), status: appError.statusCode };
+        // Mesma regra das respostas HTTP: a causa real e segura é
+        // entregue (tempo limite, mídia indisponível); só detalhe
+        // interno vira texto genérico, nunca mascarando a causa.
+        const rawMessage = String(appError.message).slice(0, 500);
+        const internal = /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|api[ _-]?key|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed/i.test(rawMessage);
+        record.error = {
+          message: internal || !rawMessage.trim()
+            ? 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.'
+            : rawMessage,
+          status: appError.statusCode
+        };
       } else {
         record.status = 'failed';
         record.error = { message: 'Falha ao executar o trabalho.' };
       }
     } finally {
       if (timeout) clearTimeout(timeout);
-      record.finishedAt = Date.now();
+      if (record.finishedAt === null) record.finishedAt = Date.now();
+      const wasRunning = this.running[record.type].includes(record);
       this.running[record.type] = this.running[record.type].filter(job => job !== record);
-      this.pump(record.type);
+      if (wasRunning) this.pump(record.type);
     }
   }
 }

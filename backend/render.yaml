@@ -16,6 +16,11 @@ services:
         value: production
       - key: LOG_LEVEL
         value: info
+      # Endereço público do próprio backend: é ele que monta os links
+      # de download (/storage/), pelo caminho direto e sem o teto de
+      # tempo do encaminhamento do site.
+      - key: BACKEND_URL
+        value: https://orbit-api-7z21.onrender.com
       - key: PUBLIC_BASE_URL
         value: https://0rbit-api.vercel.app
       - key: FRONTEND_URL
