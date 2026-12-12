@@ -32,12 +32,14 @@ function isYouTubeUrl(url: string): boolean {
 function baseArgs(url: string): string[] {
   const args: string[] = ['--no-playlist', '--no-warnings', '--socket-timeout', '25'];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
-  // O cliente antes forçado deixou de devolver formatos reproduzíveis
-  // (a extração falhava sempre e cada tentativa custava segundos). A
-  // combinação atual devolve os formatos completos e também o formato
-  // progressivo com som, que permite entregar vídeo com áudio por
-  // referência, sem baixar e montar o arquivo no servidor.
-  if (isYouTubeUrl(url)) args.push('--extractor-args', 'youtube:player_client=default,android_vr');
+  // Só o cliente padrão: combiná-lo com o cliente de realidade virtual
+  // misturava os formatos dos dois e o seletor escolhia o fluxo do
+  // segundo, cuja URL é recusada (403) na hora de baixar — o áudio
+  // falhava em todas as retentativas e o vídeo caía para o espelho
+  // lento. O cliente padrão devolve os mesmos formatos adaptativos
+  // (incluindo as listas HLS, que baixam em fragmentos paralelos) e
+  // as URLs dele baixam de verdade.
+  if (isYouTubeUrl(url)) args.push('--extractor-args', 'youtube:player_client=default');
   return args;
 }
 
@@ -350,6 +352,9 @@ class YtDlpService {
         [
           YTDLP_BIN, ...baseArgs(url),
           '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+          // Codificador no modo rápido: mesmo bitrate, metade do tempo
+          // de conversão medido numa faixa de ~4min30.
+          '--postprocessor-args', 'ExtractAudio:-compression_level 9',
           '--retries', '3',
           '-o', outputPath, url
         ],
@@ -385,6 +390,7 @@ class YtDlpService {
               '-N', '8',
               '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
               '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+              '--postprocessor-args', 'ExtractAudio:-compression_level 9',
               '--retries', '3',
               '-o', `${tmpBase}.mp3`, url
             ],
@@ -487,7 +493,7 @@ class YtDlpService {
       [
         YTDLP_BIN, '--no-playlist', '--no-warnings', '--socket-timeout', '25',
         ...(NO_CHECK_CERTIFICATES ? ['--no-check-certificates'] : []),
-        '--extractor-args', 'youtube:player_client=default,android_vr',
+        '--extractor-args', 'youtube:player_client=default',
         '--get-id', '--get-title', '--get-duration', `ytsearch1:${cleaned}`
       ],
       { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 256 * 1024 }
@@ -579,10 +585,13 @@ class YtDlpService {
 
      if (result.timedOut || result.code !== 0) return [];
 
+    // As linhas podem vir prefixadas ("ytdl:<url>" para mídia que o
+    // extrator de vídeo resolveria, "| <url>" para formatos
+    // alternativos): extrai a URL de cada linha.
     return result.stdout
       .split('\n')
-      .map(line => line.trim())
-      .filter(line => /^https:\/\//i.test(line));
+      .map(line => line.match(/https:\/\/[^\s]+/i)?.[0])
+      .filter((line): line is string => Boolean(line));
   }
 }
 
