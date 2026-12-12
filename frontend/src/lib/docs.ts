@@ -798,7 +798,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de imagem ou download e acompanha o andamento.",
+      "Cria um trabalho de imagem ou download e acompanha o andamento. A posição aparece só enquanto está na fila; cancelar já responde cancelado. Download tem prazo máximo de 3 minutos: passou disso, falha com erro de tempo limite.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request",
@@ -921,7 +921,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search",
     description:
-      "Pesquisa vídeos no YouTube.",
+      "Pesquisa vídeos no YouTube. Resposta enxuta em português: data com id, url, titulo, duracao, segundos, views, canal e thumbnail.",
     method: "GET/POST",
     path: "/api/search/youtube",
     cost: "1 request",
@@ -941,7 +941,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search v2",
     description:
-      "Pesquisa vídeos no YouTube (versão 2 da busca).",
+      "Pesquisa vídeos no YouTube, com a mesma resposta enxuta e os campos em inglês: data com id, url, title, duration, seconds, views, channel e thumbnail.",
     method: "GET/POST",
     path: "/api/search/youtube/v2",
     cost: "1 request",

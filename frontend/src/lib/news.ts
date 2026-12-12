@@ -28,7 +28,16 @@ export const NEWS: NewsEntry[] = [
       "Vídeo em 720p no play e no download direto; TikTok em HD, sem marca d'água.",
       "Pinterest em todos os formatos: vídeo, gif animado, imagem e álbum.",
       "Imagens do TikTok devolvem todas as fotos do post, na ordem.",
-      "Play mais firme, com novas tentativas quando a origem recusa."
+      "Play mais firme, com novas tentativas quando a origem recusa.",
+      "Spotify com prazo certo: a faixa entrega ou falha rápido com o motivo, sem ficar esperando sem resposta; trabalho de download também tem prazo máximo e nunca fica em execução para sempre.",
+      "Download direto de áudio e vídeo mais firme, pelo mesmo caminho rápido do play; SoundCloud com uma extração só.",
+      "Link de download pelo caminho direto, sem o teto de tempo do site: baixar o arquivo pronto não falha mais por espera.",
+      "Threads no mesmo padrão dos outros downloads, com a melhor variante com som; documento do Drive exporta de verdade (PDF ou planilha) e documento privado explica o que fazer.",
+      "ATTP muito mais leve e rápido; transcrição aquecida na subida do serviço e repetição do mesmo arquivo responde na hora.",
+      "Busca do YouTube enxuta, sem campos duplicados: v1 em português e v2 em inglês.",
+      "Imagem gerada na dimensão pedida: 512×512 pedido sai 512×512.",
+      "Trabalhos: cancelar já responde cancelado e a posição aparece só na fila. Uso da conta também aceita a chave, igual ao saldo.",
+      "Metadados só com dado real: título, autor e duração inventados não aparecem mais."
     ]
   },
   {
