@@ -37,7 +37,7 @@ function assertNoProgressFields(value: unknown): void {
 
 const queues: JobQueue[] = [];
 
-function makeQueue(overrides?: Parameters<typeof JobQueue>[0]): JobQueue {
+function makeQueue(overrides?: ConstructorParameters<typeof JobQueue>[0]): JobQueue {
   const queue = new JobQueue(overrides);
   queues.push(queue);
   return queue;
@@ -99,14 +99,14 @@ describe('fila de trabalhos (núcleo)', () => {
     await sleep(50);
   });
 
-  test('máximo de 2 trabalhos ativos por chave por tipo', () => {
+  test('máximo de 2 trabalhos ativos por dono por tipo', () => {
     const queue = makeQueue();
     const block = () => new Promise(() => undefined);
     const sameOwner = owner('limit-1');
     queue.submit('image-generation', sameOwner, block);
     queue.submit('image-generation', sameOwner, block);
     expect(() => queue.submit('image-generation', sameOwner, block)).toThrow();
-    // Outra chave não é afetada.
+    // Outro dono não é afetado.
     expect(() => queue.submit('image-generation', owner('limit-2'), block)).not.toThrow();
     // Outro tipo também não é afetado.
     expect(() => queue.submit('download', sameOwner, block)).not.toThrow();
@@ -216,9 +216,41 @@ describe('fila de trabalhos (núcleo)', () => {
     expect(queue.get(view.id, owner('ttl'))).toBeUndefined();
   });
 
-  test('hash do dono nunca expõe a chave', () => {
+  test('hash do dono nunca expõe o identificador', () => {
     const hash = hashOwnerKey('orb_segredo');
     expect(hash).not.toContain('orb_segredo');
     expect(hash).toBe(createHash('sha256').update('orb_segredo').digest('hex'));
+  });
+});
+
+describe('fila de trabalhos (lista por dono)', () => {
+  test('list devolve só os trabalhos do dono, mais recentes primeiro, respeitando o limite', async () => {
+    const queue = makeQueue();
+    const first = queue.submit('image-generation', owner('list-a'), () => Promise.resolve('a1'));
+    const second = queue.submit('download', owner('list-a'), () => Promise.resolve('a2'));
+    queue.submit('image-generation', owner('list-b'), () => Promise.resolve('b1'));
+    await sleep(50);
+    const listed = queue.list(owner('list-a'), 50);
+    expect(listed.map((job) => job.id)).toEqual([second.id, first.id]);
+    expect(listed.every((job) => job.status === 'succeeded')).toBe(true);
+    assertNoProgressFields(listed);
+    expect(queue.list(owner('list-a'), 1).map((job) => job.id)).toEqual([second.id]);
+    expect(queue.list(owner('list-c'), 50)).toEqual([]);
+  });
+
+  test('assertCanSubmit barra dono no máximo e fila cheia sem enfileirar', async () => {
+    const queue = makeQueue({
+      'image-generation': { concurrency: 1, maxQueue: 1, maxActivePerOwner: 1, timeoutMs: 60_000, resultTtlMs: 60_000 }
+    });
+    const gate = deferred();
+    queue.submit('image-generation', owner('cap-a'), () => gate.promise);
+    expect(() => queue.assertCanSubmit('image-generation', owner('cap-a'))).toThrow();
+    expect(() => queue.assertCanSubmit('image-generation', owner('cap-b'))).not.toThrow();
+    queue.submit('image-generation', owner('cap-b'), () => gate.promise);
+    // Fila cheia (1 em execução + 1 na fila): terceiro dono também é barrado.
+    expect(() => queue.assertCanSubmit('image-generation', owner('cap-c'))).toThrow();
+    expect(queue.list(owner('cap-c'), 50)).toEqual([]);
+    gate.resolve('ok');
+    await sleep(50);
   });
 });

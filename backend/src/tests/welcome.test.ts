@@ -2,25 +2,30 @@ import { describe, expect, test } from 'bun:test';
 import { publicWelcomeRoute } from '@routes/public/welcome';
 
 describe('publicWelcomeRoute', () => {
-  test('anuncia os trabalhos de imagem e de download completos', async () => {
+  test('anuncia o endpoint único de trabalhos completo', async () => {
     const res = await publicWelcomeRoute();
     expect(res.status).toBe(200);
     const data = (await res.json()) as { endpoints: Record<string, string> };
     const endpoints = data.endpoints;
 
     expect(endpoints.image_generate).toContain('POST /api/ai/image ');
-    expect(endpoints.image_job_create).toContain('POST /api/ai/image/jobs');
-    expect(endpoints.image_job_create).toContain('202');
-    expect(endpoints.image_job_status).toContain('GET /api/ai/image/jobs/:id');
-    expect(endpoints.image_job_cancel).toContain('DELETE /api/ai/image/jobs/:id');
-
-    expect(endpoints.download_job_create).toContain('POST /api/download/jobs');
-    expect(endpoints.download_job_create).toContain('202');
+    expect(endpoints.jobs_create).toContain('POST /api/jobs');
+    expect(endpoints.jobs_create).toContain('202');
+    expect(endpoints.jobs_create).toContain('type: "image"');
+    expect(endpoints.jobs_create).toContain('type: "download"');
     for (const platform of ['spotify', 'soundcloud', 'play_audio', 'play_video', 'ytdl_audio', 'ytdl_video']) {
-      expect(endpoints.download_job_create).toContain(platform);
+      expect(endpoints.jobs_create).toContain(platform);
     }
-    expect(endpoints.download_job_status).toContain('GET /api/download/jobs/:id');
-    expect(endpoints.download_job_cancel).toContain('DELETE /api/download/jobs/:id');
+    expect(endpoints.jobs_list).toContain('GET /api/jobs');
+    expect(endpoints.jobs_status).toContain('GET /api/jobs/:id');
+    expect(endpoints.jobs_cancel).toContain('DELETE /api/jobs/:id');
+
+    // Nenhum anúncio das rotas antigas por recurso.
+    const announced = Object.values(endpoints).join('\n');
+    expect(announced).not.toContain('/api/ai/image/jobs');
+    expect(announced).not.toContain('/api/download/jobs');
+    expect(endpoints.image_job_create).toBeUndefined();
+    expect(endpoints.download_job_create).toBeUndefined();
   });
 
   test('informa que o avatar do cartão é opcional e tem padrão', async () => {

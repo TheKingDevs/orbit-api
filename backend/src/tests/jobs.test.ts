@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { existsSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
-import { submitImageJobRoute, getImageJobRoute, cancelImageJobRoute } from '@routes/api/ai/imageJobs';
-import { submitDownloadJobRoute, getDownloadJobRoute, cancelDownloadJobRoute } from '@routes/api/download/jobs';
+import { submitJobRoute, listJobsRoute, getJobRoute, cancelJobRoute } from '@routes/api/jobs';
+import { router } from '@routes/index';
 import { jobQueue } from '@services/jobQueue.service';
 import { clearImageGenerationCache, resetImageGenerationPacing } from '@services/imageGeneration.service';
 import { db } from '@utils/db.util';
@@ -17,7 +17,7 @@ const FIXTURE_PATH = join(import.meta.dir, '..', '..', 'image-jobs-fixture.jpg')
 
 let fixtureBytes: Buffer;
 
-function makeUser(): { apiKey: string; userAgent: string } {
+function makeUser(): { id: string; apiKey: string; userAgent: string } {
   const id = `image-jobs-test-${randomUUID()}`;
   const user: User = {
     id,
@@ -33,7 +33,7 @@ function makeUser(): { apiKey: string; userAgent: string } {
     violationCount: 0
   };
   void db.addUser(user);
-  return { apiKey: user.apiKey as string, userAgent: `image-jobs-test/${randomUUID()}` };
+  return { id, apiKey: user.apiKey as string, userAgent: `image-jobs-test/${randomUUID()}` };
 }
 
 function jobRequest(path: string, method: string, apiKey: string, userAgent: string, body?: Record<string, unknown>): Request {
@@ -69,9 +69,9 @@ async function pollJob(
   const started = Date.now();
   let last: Record<string, unknown> = {};
   while (Date.now() - started < timeoutMs) {
-    const response = await getImageJobRoute(
-      jobRequest(`/api/ai/image/jobs/${jobId}`, 'GET', apiKey, userAgent),
-      new URL(`http://localhost:3101/api/ai/image/jobs/${jobId}`)
+    const response = await getJobRoute(
+      jobRequest(`/api/jobs/${jobId}`, 'GET', apiKey, userAgent),
+      new URL(`http://localhost:3101/api/jobs/${jobId}`)
     );
     const data = (await response.json()) as { job: Record<string, unknown> };
     last = data.job;
@@ -118,13 +118,13 @@ afterEach(() => {
   else process.env.IMAGE_GEN_API_KEY = originalApiKey;
 });
 
-describe('trabalhos de geração de imagem', () => {
+describe('trabalhos de geração de imagem (POST /api/jobs type image)', () => {
   test('submit devolve 202 na hora e o polling chega a succeeded com a imagem real', async () => {
     const { apiKey, userAgent } = makeUser();
     mockFetch(async () => fixtureResponse());
     const started = Date.now();
-    const response = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa', seed: 101 })
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa', seed: 101 })
     );
     expect(Date.now() - started).toBeLessThan(500);
     expect(response.status).toBe(202);
@@ -150,16 +150,16 @@ describe('trabalhos de geração de imagem', () => {
   test('polling de status não consome cota do plano', async () => {
     const { apiKey, userAgent } = makeUser();
     mockFetch(async () => fixtureResponse());
-    const response = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 2', seed: 102 })
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 2', seed: 102 })
     );
     const data = (await response.json()) as { job: Record<string, unknown> };
     const user = db.findByApiKey(apiKey);
     expect(user?.dailyRequests).toBe(1);
     for (let i = 0; i < 3; i += 1) {
-      await getImageJobRoute(
-        jobRequest(`/api/ai/image/jobs/${String(data.job.id)}`, 'GET', apiKey, userAgent),
-        new URL(`http://localhost:3101/api/ai/image/jobs/${String(data.job.id)}`)
+      await getJobRoute(
+        jobRequest(`/api/jobs/${String(data.job.id)}`, 'GET', apiKey, userAgent),
+        new URL(`http://localhost:3101/api/jobs/${String(data.job.id)}`)
       );
     }
     expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(1);
@@ -176,8 +176,8 @@ describe('trabalhos de geração de imagem', () => {
       return fixtureResponse();
     });
     const submit = async (): Promise<string> => {
-      const response = await submitImageJobRoute(
-        jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 3', seed: 103 })
+      const response = await submitJobRoute(
+        jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 3', seed: 103 })
       );
       const data = (await response.json()) as { job: Record<string, unknown> };
       const job = await pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
@@ -198,8 +198,8 @@ describe('trabalhos de geração de imagem', () => {
       seen.push({ url, auth: (init?.headers as Record<string, string> | undefined)?.Authorization });
       return fixtureResponse();
     });
-    const response = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 4', seed: 104 })
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 4', seed: 104 })
     );
     const data = (await response.json()) as { job: Record<string, unknown> };
     const job = await pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
@@ -221,8 +221,8 @@ describe('trabalhos de geração de imagem', () => {
     });
     const started = Date.now();
     const submit = async (prompt: string, seed: number): Promise<Record<string, unknown>> => {
-      const response = await submitImageJobRoute(
-        jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt, seed })
+      const response = await submitJobRoute(
+        jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt, seed })
       );
       const data = (await response.json()) as { job: Record<string, unknown> };
       return pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
@@ -247,12 +247,12 @@ describe('trabalhos de geração de imagem', () => {
     const ownerA = makeUser();
     const ownerB = makeUser();
     mockFetch(async () => fixtureResponse());
-    const response = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', ownerA.apiKey, ownerA.userAgent, { prompt: 'um farol na costa 7', seed: 107 })
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', ownerA.apiKey, ownerA.userAgent, { type: 'image', prompt: 'um farol na costa 7', seed: 107 })
     );
     const data = (await response.json()) as { job: Record<string, unknown> };
-    const req = jobRequest(`/api/ai/image/jobs/${String(data.job.id)}`, 'GET', ownerB.apiKey, ownerB.userAgent);
-    await expect(getImageJobRoute(req, new URL(req.url))).rejects.toMatchObject({ statusCode: 404 });
+    const req = jobRequest(`/api/jobs/${String(data.job.id)}`, 'GET', ownerB.apiKey, ownerB.userAgent);
+    await expect(getJobRoute(req, new URL(req.url))).rejects.toMatchObject({ statusCode: 404 });
     const job = await pollJob(String(data.job.id), ownerA.apiKey, ownerA.userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
     cleanupStoredFile(String((job.result as Record<string, unknown>).imageUrl));
   });
@@ -265,17 +265,17 @@ describe('trabalhos de geração de imagem', () => {
     });
     mockFetch(async () => gate);
     // Ocupa o worker com a primeira geração; a segunda fica na fila.
-    const first = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 8', seed: 108 })
+    const first = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 8', seed: 108 })
     );
     const firstData = (await first.json()) as { job: Record<string, unknown> };
-    const second = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 9', seed: 109 })
+    const second = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 9', seed: 109 })
     );
     const secondData = (await second.json()) as { job: Record<string, unknown> };
     expect(secondData.job.status).toBe('queued');
-    const cancelReq = jobRequest(`/api/ai/image/jobs/${String(secondData.job.id)}`, 'DELETE', apiKey, userAgent);
-    const cancelResponse = await cancelImageJobRoute(cancelReq, new URL(cancelReq.url));
+    const cancelReq = jobRequest(`/api/jobs/${String(secondData.job.id)}`, 'DELETE', apiKey, userAgent);
+    const cancelResponse = await cancelJobRoute(cancelReq, new URL(cancelReq.url));
     const cancelled = (await cancelResponse.json()) as { job: Record<string, unknown> };
     expect(cancelled.job.status).toBe('cancelled');
     expect(cancelled.job.result).toBeUndefined();
@@ -290,8 +290,8 @@ describe('trabalhos de geração de imagem', () => {
     const ids: string[] = [];
     for (const owner of owners) {
       for (let i = 0; i < 2; i += 1) {
-        const response = await submitImageJobRoute(
-          jobRequest('/api/ai/image/jobs', 'POST', owner.apiKey, owner.userAgent, { prompt: `fila cheia ${owner.apiKey.slice(-4)}-${i}`, seed: 200 + i })
+        const response = await submitJobRoute(
+          jobRequest('/api/jobs', 'POST', owner.apiKey, owner.userAgent, { type: 'image', prompt: `fila cheia ${owner.apiKey.slice(-4)}-${i}`, seed: 200 + i })
         );
         expect(response.status).toBe(202);
         const data = (await response.json()) as { job: Record<string, unknown> };
@@ -300,21 +300,23 @@ describe('trabalhos de geração de imagem', () => {
     }
     // 11º trabalho preenche a última vaga da fila (1 em execução + 10 na fila).
     const eleventh = makeUser();
-    const eleventhResponse = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', eleventh.apiKey, eleventh.userAgent, { prompt: 'fila cheia décimo primeiro', seed: 298 })
+    const eleventhResponse = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', eleventh.apiKey, eleventh.userAgent, { type: 'image', prompt: 'fila cheia décimo primeiro', seed: 298 })
     );
     expect(eleventhResponse.status).toBe(202);
     // Fila cheia: o 12º envio é 429 real.
     const extra = makeUser();
     await expect(
-      submitImageJobRoute(
-        jobRequest('/api/ai/image/jobs', 'POST', extra.apiKey, extra.userAgent, { prompt: 'fila cheia extra', seed: 299 })
+      submitJobRoute(
+        jobRequest('/api/jobs', 'POST', extra.apiKey, extra.userAgent, { type: 'image', prompt: 'fila cheia extra', seed: 299 })
       )
     ).rejects.toMatchObject({ statusCode: 429 });
+    // Fila cheia não consome cota: a capacidade é checada antes do consumo.
+    expect(db.findByApiKey(extra.apiKey)?.dailyRequests).toBe(0);
     // E a consulta de status continua rápida com a fila cheia.
     const started = Date.now();
-    const statusReq = jobRequest(`/api/ai/image/jobs/${ids[5]}`, 'GET', owners[2].apiKey, owners[2].userAgent);
-    const statusResponse = await getImageJobRoute(statusReq, new URL(statusReq.url));
+    const statusReq = jobRequest(`/api/jobs/${ids[5]}`, 'GET', owners[2].apiKey, owners[2].userAgent);
+    const statusResponse = await getJobRoute(statusReq, new URL(statusReq.url));
     expect(Date.now() - started).toBeLessThan(1000);
     const statusData = (await statusResponse.json()) as { job: Record<string, unknown> };
     expect(statusData.job.status).toBe('queued');
@@ -324,8 +326,8 @@ describe('trabalhos de geração de imagem', () => {
   test('respostas de trabalho não contêm campos de progresso inventado', async () => {
     const { apiKey, userAgent } = makeUser();
     mockFetch(async () => fixtureResponse());
-    const response = await submitImageJobRoute(
-      jobRequest('/api/ai/image/jobs', 'POST', apiKey, userAgent, { prompt: 'um farol na costa 10', seed: 110 })
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'um farol na costa 10', seed: 110 })
     );
     const body = await response.text();
     expect(body).not.toContain('"progress"');
@@ -341,32 +343,200 @@ describe('trabalhos de geração de imagem', () => {
   });
 });
 
-describe('trabalhos de download', () => {
+describe('trabalhos de download (POST /api/jobs type download)', () => {
   test('plataforma inválida e parâmetros ausentes devolvem 422 sem enfileirar', async () => {
     const { apiKey, userAgent } = makeUser();
     await expect(
-      submitDownloadJobRoute(jobRequest('/api/download/jobs', 'POST', apiKey, userAgent, { platform: 'napster', url: 'https://example.com/x' }))
+      submitJobRoute(jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'download', platform: 'napster', url: 'https://example.com/x' }))
     ).rejects.toMatchObject({ statusCode: 422 });
     await expect(
-      submitDownloadJobRoute(jobRequest('/api/download/jobs', 'POST', apiKey, userAgent, { platform: 'spotify' }))
+      submitJobRoute(jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'download', platform: 'spotify' }))
     ).rejects.toMatchObject({ statusCode: 422 });
     await expect(
-      submitDownloadJobRoute(jobRequest('/api/download/jobs', 'POST', apiKey, userAgent, { platform: 'play_audio' }))
+      submitJobRoute(jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'download', platform: 'play_audio' }))
     ).rejects.toMatchObject({ statusCode: 422 });
+    // Validação acontece antes do consumo: 422 não cobra cota nem enfileira.
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
+    const listReq = jobRequest('/api/jobs', 'GET', apiKey, userAgent);
+    const listData = (await (await listJobsRoute(listReq, new URL(listReq.url))).json()) as { jobs: unknown[] };
+    expect(listData.jobs).toHaveLength(0);
   });
 
   test('trabalho de download desconhecido devolve 404 para GET e DELETE', async () => {
     const { apiKey, userAgent } = makeUser();
-    const getReq = jobRequest('/api/download/jobs/inexistente', 'GET', apiKey, userAgent);
-    await expect(getDownloadJobRoute(getReq, new URL(getReq.url))).rejects.toMatchObject({ statusCode: 404 });
-    const delReq = jobRequest('/api/download/jobs/inexistente', 'DELETE', apiKey, userAgent);
-    await expect(cancelDownloadJobRoute(delReq, new URL(delReq.url))).rejects.toMatchObject({ statusCode: 404 });
+    const getReq = jobRequest('/api/jobs/inexistente', 'GET', apiKey, userAgent);
+    await expect(getJobRoute(getReq, new URL(getReq.url))).rejects.toMatchObject({ statusCode: 404 });
+    const delReq = jobRequest('/api/jobs/inexistente', 'DELETE', apiKey, userAgent);
+    await expect(cancelJobRoute(delReq, new URL(delReq.url))).rejects.toMatchObject({ statusCode: 404 });
   });
 
   test('consulta de status de download não consome cota do plano', async () => {
     const { apiKey, userAgent } = makeUser();
-    const getReq = jobRequest('/api/download/jobs/inexistente', 'GET', apiKey, userAgent);
-    await expect(getDownloadJobRoute(getReq, new URL(getReq.url))).rejects.toMatchObject({ statusCode: 404 });
+    const getReq = jobRequest('/api/jobs/inexistente', 'GET', apiKey, userAgent);
+    await expect(getJobRoute(getReq, new URL(getReq.url))).rejects.toMatchObject({ statusCode: 404 });
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
+  });
+});
+
+describe('endpoint único de trabalhos (/api/jobs)', () => {
+  test('GET /api/jobs lista só os trabalhos do próprio usuário, mais recentes primeiro, sem consumir cota', async () => {
+    const ownerA = makeUser();
+    const ownerB = makeUser();
+    mockFetch(async () => fixtureResponse());
+    const submit = async (owner: { apiKey: string; userAgent: string }, seed: number): Promise<string> => {
+      const response = await submitJobRoute(
+        jobRequest('/api/jobs', 'POST', owner.apiKey, owner.userAgent, { type: 'image', prompt: `lista ${seed}`, seed })
+      );
+      const data = (await response.json()) as { job: Record<string, unknown> };
+      return String(data.job.id);
+    };
+    const firstId = await submit(ownerA, 401);
+    const secondId = await submit(ownerA, 402);
+    const otherId = await submit(ownerB, 403);
+
+    const listReq = jobRequest('/api/jobs', 'GET', ownerA.apiKey, ownerA.userAgent);
+    const listResponse = await listJobsRoute(listReq, new URL(listReq.url));
+    expect(listResponse.status).toBe(200);
+    const listBody = await listResponse.text();
+    expect(listBody).not.toContain('"progress"');
+    expect(listBody).not.toContain('"percent"');
+    expect(listBody).not.toContain('"eta"');
+    const listData = JSON.parse(listBody) as { jobs: Array<Record<string, unknown>> };
+    expect(listData.jobs.map((job) => job.id)).toEqual([secondId, firstId]);
+    expect(listData.jobs.some((job) => job.id === otherId)).toBe(false);
+    // Listar não consome: só os 2 POSTs de A foram cobrados.
+    expect(db.findByApiKey(ownerA.apiKey)?.dailyRequests).toBe(2);
+
+    const limitedReq = jobRequest('/api/jobs?limit=1', 'GET', ownerA.apiKey, ownerA.userAgent);
+    const limitedData = (await (await listJobsRoute(limitedReq, new URL(limitedReq.url))).json()) as {
+      jobs: Array<Record<string, unknown>>;
+    };
+    expect(limitedData.jobs.map((job) => job.id)).toEqual([secondId]);
+
+    for (const [owner, jobId] of [[ownerA, firstId], [ownerA, secondId], [ownerB, otherId]] as const) {
+      const job = await pollJob(jobId, owner.apiKey, owner.userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
+      expect(job.status).toBe('succeeded');
+      cleanupStoredFile(String((job.result as Record<string, unknown>).imageUrl));
+    }
+  });
+
+  test('limit inválido devolve 422 sem consumir cota', async () => {
+    const { apiKey, userAgent } = makeUser();
+    for (const query of ['limit=0', 'limit=51', 'limit=abc', 'limit=1.5', 'limit=-1']) {
+      const req = jobRequest(`/api/jobs?${query}`, 'GET', apiKey, userAgent);
+      await expect(listJobsRoute(req, new URL(req.url))).rejects.toMatchObject({ statusCode: 422 });
+    }
+    const okReq = jobRequest('/api/jobs?limit=50', 'GET', apiKey, userAgent);
+    expect((await listJobsRoute(okReq, new URL(okReq.url))).status).toBe(200);
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
+  });
+
+  test('type inválido ou ausente e prompt ausente devolvem 422 sem consumir nem enfileirar', async () => {
+    const { apiKey, userAgent } = makeUser();
+    for (const body of [
+      { prompt: 'sem type' },
+      { type: 'video', prompt: 'type errado' },
+      { type: 'image' },
+      { type: 'download', url: 'https://example.com/x' }
+    ]) {
+      await expect(submitJobRoute(jobRequest('/api/jobs', 'POST', apiKey, userAgent, body))).rejects.toMatchObject({
+        statusCode: 422
+      });
+    }
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
+    const listReq = jobRequest('/api/jobs', 'GET', apiKey, userAgent);
+    const listData = (await (await listJobsRoute(listReq, new URL(listReq.url))).json()) as { jobs: unknown[] };
+    expect(listData.jobs).toHaveLength(0);
+  });
+
+  test('type "image-generation" é aceito como alias de "image"', async () => {
+    const { apiKey, userAgent } = makeUser();
+    mockFetch(async () => fixtureResponse());
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image-generation', prompt: 'alias', seed: 404 })
+    );
+    expect(response.status).toBe(202);
+    const data = (await response.json()) as { job: Record<string, unknown> };
+    expect(data.job.type).toBe('image-generation');
+    const job = await pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
+    expect(job.status).toBe('succeeded');
+    cleanupStoredFile(String((job.result as Record<string, unknown>).imageUrl));
+  });
+
+  test('rotação de chave não perde os trabalhos (dono é o usuário, não a chave)', async () => {
+    const owner = makeUser();
+    mockFetch(async () => fixtureResponse());
+    const response = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', owner.apiKey, owner.userAgent, { type: 'image', prompt: 'rotação', seed: 405 })
+    );
+    const data = (await response.json()) as { job: Record<string, unknown> };
+    const rotatedKey = `test-image-jobs-rotated-${randomUUID()}`;
+    const current = db.findById(owner.id);
+    expect(current).toBeDefined();
+    await db.addUser({ ...(current as User), apiKey: rotatedKey, token: rotatedKey });
+
+    const getReq = jobRequest(`/api/jobs/${String(data.job.id)}`, 'GET', rotatedKey, owner.userAgent);
+    const getData = (await (await getJobRoute(getReq, new URL(getReq.url))).json()) as { job: Record<string, unknown> };
+    expect(getData.job.id).toBe(data.job.id);
+    const listReq = jobRequest('/api/jobs', 'GET', rotatedKey, owner.userAgent);
+    const listData = (await (await listJobsRoute(listReq, new URL(listReq.url))).json()) as {
+      jobs: Array<Record<string, unknown>>;
+    };
+    expect(listData.jobs.map((job) => job.id)).toContain(data.job.id);
+
+    const job = await pollJob(String(data.job.id), rotatedKey, owner.userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
+    expect(job.status).toBe('succeeded');
+    cleanupStoredFile(String((job.result as Record<string, unknown>).imageUrl));
+  });
+
+  test('cancelar pela rota única devolve cancelled e não consome cota', async () => {
+    const { apiKey, userAgent } = makeUser();
+    let release!: () => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = () => resolve(fixtureResponse());
+    });
+    mockFetch(async () => gate);
+    const first = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'cancelar 1', seed: 406 })
+    );
+    const firstData = (await first.json()) as { job: Record<string, unknown> };
+    const second = await submitJobRoute(
+      jobRequest('/api/jobs', 'POST', apiKey, userAgent, { type: 'image', prompt: 'cancelar 2', seed: 407 })
+    );
+    const secondData = (await second.json()) as { job: Record<string, unknown> };
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(2);
+    const cancelReq = jobRequest(`/api/jobs/${String(secondData.job.id)}`, 'DELETE', apiKey, userAgent);
+    const cancelled = (await (await cancelJobRoute(cancelReq, new URL(cancelReq.url))).json()) as {
+      job: Record<string, unknown>;
+    };
+    expect(cancelled.job.status).toBe('cancelled');
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(2);
+    release();
+    const job = await pollJob(String(firstData.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
+    cleanupStoredFile(String((job.result as Record<string, unknown>).imageUrl));
+  });
+
+  test('rotas antigas por recurso respondem 410 apontando para POST /api/jobs', async () => {
+    const { apiKey, userAgent } = makeUser();
+    for (const [method, path] of [
+      ['POST', '/api/ai/image/jobs'],
+      ['GET', '/api/ai/image/jobs/algum-id'],
+      ['DELETE', '/api/ai/image/jobs/algum-id'],
+      ['POST', '/api/download/jobs'],
+      ['GET', '/api/download/jobs/algum-id'],
+      ['DELETE', '/api/download/jobs/algum-id']
+    ] as const) {
+      const req = jobRequest(path, method, apiKey, userAgent, method === 'POST' ? { prompt: 'x' } : undefined);
+      let caught: unknown;
+      try {
+        await router(req);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ statusCode: 410 });
+      expect(String((caught as Error).message)).toContain('POST /api/jobs');
+    }
+    // 410 não consome cota.
     expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
   });
 });
