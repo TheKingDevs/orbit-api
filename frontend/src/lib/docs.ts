@@ -445,13 +445,13 @@ export const DOCS: ApiDoc[] = [
     "instagram",
     "instagram",
     "Instagram",
-    "Baixa vídeos e imagens públicos do Instagram. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa vídeos (com som), imagens e álbuns/carrosséis públicos do Instagram. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...). Em álbum, o campo images traz todas as imagens na ordem da publicação e total a quantidade.",
     [
       {
         name: "type",
         type: "text",
         required: true,
-        description: "Tipo de mídia: video ou image."
+        description: "Tipo de mídia: video, image ou album. image em carrossel também retorna todas as imagens em images."
       }
     ],
     {
@@ -607,8 +607,15 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa o vídeo de uma publicação pública do Facebook. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
-    [],
+    "Baixa o vídeo (com som) ou a imagem de uma publicação pública do Facebook. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: video (padrão) ou image."
+      }
+    ],
     {
       preview: "media",
       method: "GET/POST",
@@ -643,8 +650,15 @@ export const DOCS: ApiDoc[] = [
     "threads",
     "threads",
     "Threads",
-    "Retorna informações e links de mídia de uma publicação pública do Threads.",
-    [],
+    "Baixa a mídia de uma publicação pública do Threads: vídeo tocável ou imagens. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens).",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: auto (padrão), video ou image."
+      }
+    ],
     {
       preview: "download",
       method: "GET/POST",
@@ -655,7 +669,7 @@ export const DOCS: ApiDoc[] = [
     "google-drive",
     "google-drive",
     "Google Drive",
-    "Resolve um arquivo público do Google Drive e retorna seus metadados e link de download. O arquivo precisa estar acessível por link. Também disponível em /api/download/gdrive.",
+    "Resolve um arquivo público do Google Drive e retorna nome, tamanho, link de download e prévia do arquivo (previewUrl). O arquivo precisa estar acessível por link. Também disponível em /api/download/gdrive.",
     [],
     {
       preview: "download",
@@ -679,8 +693,15 @@ export const DOCS: ApiDoc[] = [
     "twitter",
     "twitter",
     "Twitter / X",
-    "Retorna informações e links de vídeo de uma publicação pública do Twitter/X. Também disponível em /api/download/x.",
-    [],
+    "Baixa as mídias de uma publicação pública do Twitter/X: todas as imagens e/ou o vídeo, com texto e autor. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens). Também disponível em /api/download/x.",
+    [
+      {
+        name: "type",
+        type: "text",
+        required: false,
+        description: "Tipo de mídia: auto (padrão), video ou image."
+      }
+    ],
     {
       preview: "download",
       method: "GET/POST",
