@@ -32,6 +32,9 @@ interface DashboardHomeProps {
   limit: number | null | undefined;
   limitPeriod: "day" | "month" | undefined;
   planExpiresAt: string | null | undefined;
+  requestCredits: number | undefined;
+  creditExpiresAt: string | null | undefined;
+  remainingRequests: number | null | undefined;
 }
 
 function planLabel(plan: string | undefined): string {
@@ -59,7 +62,10 @@ export default function DashboardHome({
   requestsUsed: sessionRequestsUsed,
   limit,
   limitPeriod,
-  planExpiresAt: sessionPlanExpiresAt
+  planExpiresAt: sessionPlanExpiresAt,
+  requestCredits,
+  creditExpiresAt,
+  remainingRequests: sessionRemainingRequests
 }: DashboardHomeProps) {
   const currentTimestamp = useCurrentTimestamp();
   const currentPlan = plan;
@@ -69,15 +75,30 @@ export default function DashboardHome({
     currentPlan === "free" ? dailyRequests ?? 0 : monthlyRequests ?? 0
   );
   const requestLimit = limit ?? null;
+  const credits = requestCredits ?? 0;
+  // Restante real vindo do servidor: Basic é o saldo acumulativo
+  // (pode passar de 1.500 na renovação); Free é a cota diária
+  // restante mais o saldo pago; Gold é ilimitado.
   const remainingRequests =
-    requestLimit === null ? null : Math.max(0, requestLimit - usedRequests);
+    sessionRemainingRequests ??
+    (requestLimit === null
+      ? null
+      : currentPlan === "basic"
+        ? credits
+        : Math.max(0, requestLimit - usedRequests) + credits);
   const label = planLabel(currentPlan);
   const requestsLabel =
-    requestLimit === null ? "Ilimitado" : `${remainingRequests ?? 0}/${requestLimit}`;
+    requestLimit === null
+      ? "Ilimitado"
+      : currentPlan === "basic"
+        ? `${(remainingRequests ?? 0).toLocaleString("pt-BR")} restantes`
+        : `${remainingRequests ?? 0}/${requestLimit + credits}`;
   const usagePercent =
-    requestLimit && requestLimit > 0
-      ? Math.min(100, Math.round((usedRequests / requestLimit) * 100))
-      : 0;
+    currentPlan === "basic"
+      ? Math.min(100, Math.round(((remainingRequests ?? 0) / 1500) * 100))
+      : requestLimit && requestLimit > 0
+        ? Math.min(100, Math.round((usedRequests / (requestLimit + credits)) * 100))
+        : 0;
   const canUseKey = Boolean(apiKey) && !keyError;
   const [copied, setCopied] = useState(false);
 
@@ -128,7 +149,11 @@ export default function DashboardHome({
             <div>
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-sm text-zinc-400">
-                  {limitPeriod === "month" ? "Requests no mês" : "Requests hoje"}
+                  {currentPlan === "basic"
+                    ? "Saldo de requests"
+                    : limitPeriod === "month"
+                      ? "Requests"
+                      : "Requests hoje"}
                 </dt>
                 <dd className="text-sm font-semibold text-white">{requestsLabel}</dd>
               </div>
@@ -139,6 +164,22 @@ export default function DashboardHome({
                     style={{ width: `${usagePercent}%` }}
                   />
                 </div>
+              ) : null}
+              {currentPlan === "basic" ? (
+                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                  O saldo acumula na renovação: o que sobra soma aos 1.500 do novo ciclo.
+                  {creditExpiresAt
+                    ? ` Válido até ${planDateFormatter.format(new Date(creditExpiresAt))}.`
+                    : ""}
+                </p>
+              ) : credits > 0 ? (
+                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                  Inclui {credits.toLocaleString("pt-BR")} de saldo pago preservado
+                  {creditExpiresAt
+                    ? `, válido até ${planDateFormatter.format(new Date(creditExpiresAt))}`
+                    : ""}
+                  .
+                </p>
               ) : null}
             </div>
 

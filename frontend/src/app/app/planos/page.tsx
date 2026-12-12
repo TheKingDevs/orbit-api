@@ -22,11 +22,11 @@ const PLANS = [
   {
     id: "basic",
     name: "Basic",
-    description: "Para aplicações que precisam de mais volume mensal.",
+    description: "Para aplicações que precisam de mais volume, com saldo que acumula na renovação.",
     price: "R$ 2,00/mês",
     limit: "1.500",
-    unit: "requisições por mês",
-    features: ["Integração em bots, aplicativos e automações via HTTP", "Uma API Key", "Prioridade média no suporte"],
+    unit: "requisições por ciclo",
+    features: ["Saldo acumulativo: o que sobra soma aos 1.500 da renovação", "Uma API Key", "Prioridade média no suporte"],
     accent: "border-violet-400/25"
   },
   {

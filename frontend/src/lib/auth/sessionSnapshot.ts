@@ -46,7 +46,11 @@ function isAuthUser(value: unknown): value is AuthUser {
     typeof candidate.monthlyRequests === "number" &&
     typeof candidate.requestsUsed === "number" &&
     (candidate.limit === null || typeof candidate.limit === "number") &&
-    (candidate.limitPeriod === "day" || candidate.limitPeriod === "month")
+    (candidate.limitPeriod === "day" || candidate.limitPeriod === "month") &&
+    (candidate.requestCredits === undefined || typeof candidate.requestCredits === "number") &&
+    (candidate.remainingRequests === undefined ||
+      candidate.remainingRequests === null ||
+      typeof candidate.remainingRequests === "number")
   );
 }
 

@@ -17,6 +17,7 @@ export async function userUsageRoute(req: Request, url: URL): Promise<Response> 
       ? BASIC_MONTHLY_LIMIT
       : null;
   const requestsUsed = user.plan === 'free' ? user.dailyRequests : user.monthlyRequests;
+  const balance = db.getPlanBalance(user);
 
   return Response.json({
     success: true,
@@ -32,7 +33,9 @@ export async function userUsageRoute(req: Request, url: URL): Promise<Response> 
       limit,
       limitPeriod: user.plan === 'free' ? 'day' : 'month',
       planExpiresAt: user.planExpiresAt ?? null,
-      remainingRequests: limit === null ? null : Math.max(0, limit - requestsUsed),
+      requestCredits: balance.requestCredits,
+      creditExpiresAt: balance.creditExpiresAt,
+      remainingRequests: balance.remainingRequests === 'Ilimitado' ? null : balance.remainingRequests,
       isSuspended: Boolean(user.isSuspended),
       lastResetDate: user.lastResetDate
     },

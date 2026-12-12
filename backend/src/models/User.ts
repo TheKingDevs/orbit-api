@@ -13,6 +13,10 @@ export interface User {
   monthlyRequests: number;
   lastMonthlyResetMonth: string;
   planExpiresAt?: string;
+  /** Saldo pago acumulativo de requisições (inteiro >= 0). Ausente só em registros antigos, migrados na leitura. */
+  requestCredits?: number;
+  /** Validade do saldo pago; vencida, o saldo é zerado. */
+  creditExpiresAt?: string;
   lastBillingOrderId?: string;
   name?: string;
   picture?: string;

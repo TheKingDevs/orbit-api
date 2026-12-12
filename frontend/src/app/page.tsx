@@ -144,7 +144,7 @@ const FAQ = [
   {
     question: "Preciso pagar para usar a Orbit API?",
     answer:
-      "Não. O Free permite 100 requisições por dia, o Basic inclui 1.500 requisições por mês e o Gold não tem limite mensal. Basic tem prioridade média e Gold prioridade máxima no suporte.",
+      "Não. O Free permite 100 requisições por dia, o Basic soma 1.500 requisições ao saldo a cada ciclo — o que sobra acumula na renovação — e o Gold não tem limite. Basic tem prioridade média e Gold prioridade máxima no suporte.",
   },
   {
     question: "Como envio minha API Key?",

@@ -26,6 +26,9 @@ export default function DashboardPageClient() {
         limit={user?.limit}
         limitPeriod={user?.limitPeriod}
         planExpiresAt={user?.planExpiresAt}
+        requestCredits={user?.requestCredits}
+        creditExpiresAt={user?.creditExpiresAt}
+        remainingRequests={user?.remainingRequests}
       />
     </div>
   );
