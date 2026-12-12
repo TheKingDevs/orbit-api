@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 
 from shazamio import Shazam
@@ -14,8 +15,16 @@ def first_metadata(track, title):
 
 
 async def recognize(audio):
+    # A biblioteca não lê o proxy do ambiente sozinha: sem repassar, a
+    # conexão direta falha onde a saída é controlada por proxy.
+    proxy = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or os.environ.get("http_proxy")
+    )
     async with Shazam() as shazam:
-        result = await shazam.recognize(audio)
+        result = await shazam.recognize(audio, proxy=proxy)
 
     track = result.get("track") if isinstance(result, dict) else None
     if not isinstance(track, dict):
