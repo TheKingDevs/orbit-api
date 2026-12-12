@@ -10,11 +10,6 @@ const SHAZAM_SAMPLE =
   "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/57/a5/85/57a585aa-f1bc-7619-881b-f8a04a5541d5/mzaf_6906185026678279401.plus.aac.p.m4a";
 const SOUNDCLOUD_SAMPLE = "https://soundcloud.com/forss/flickermood";
 
-const compactNumber = new Intl.NumberFormat("pt-BR", {
-  notation: "compact",
-  maximumFractionDigits: 1
-});
-
 type JsonObject = Record<string, unknown>;
 
 interface PreviewField {
@@ -84,10 +79,6 @@ function getArray(source: unknown, ...path: string[]): unknown[] {
 
 function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value);
-}
-
-function formatViews(value: number): string {
-  return compactNumber.format(value);
 }
 
 function formatDuration(value: string | null): string | null {
@@ -420,7 +411,7 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
   }
 }
 
-function RemoteImage({ src, alt }: { src: string; alt: string }) {
+function RemoteImage({ src, alt, fit = "cover" }: { src: string; alt: string; fit?: "cover" | "contain" }) {
   const [failed, setFailed] = useState(false);
 
   if (failed) {
@@ -439,7 +430,157 @@ function RemoteImage({ src, alt }: { src: string; alt: string }) {
       unoptimized
       sizes="(max-width: 640px) 50vw, 240px"
       onError={() => setFailed(true)}
-      className="object-cover"
+      className={fit === "contain" ? "object-contain" : "object-cover"}
+    />
+  );
+}
+
+const downloadButtonClass =
+  "inline-flex items-center gap-1.5 rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60";
+
+const carouselButtonClass =
+  "absolute top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white backdrop-blur transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/70";
+
+/**
+ * Carrossel de imagens: mostra uma por vez, com botão para avançar,
+ * botão para voltar a partir da segunda, posição real (ex.: 2/9),
+ * setas do teclado e deslize no toque.
+ */
+function CarouselShell({
+  total,
+  index,
+  onIndexChange,
+  label,
+  viewport,
+  footer
+}: {
+  total: number;
+  index: number;
+  onIndexChange: (index: number) => void;
+  label: string;
+  viewport: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  const touchX = useRef<number | null>(null);
+  const go = (next: number) => onIndexChange(Math.min(Math.max(next, 0), total - 1));
+
+  return (
+    <div className="space-y-3">
+      <div
+        role="region"
+        aria-roledescription="carrossel"
+        aria-label={label}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight") { event.preventDefault(); go(index + 1); }
+          if (event.key === "ArrowLeft") { event.preventDefault(); go(index - 1); }
+          if (event.key === "Home") { event.preventDefault(); go(0); }
+          if (event.key === "End") { event.preventDefault(); go(total - 1); }
+        }}
+        onTouchStart={(event) => { touchX.current = event.touches[0]?.clientX ?? null; }}
+        onTouchEnd={(event) => {
+          const start = touchX.current;
+          const end = event.changedTouches[0]?.clientX;
+          touchX.current = null;
+          if (start === null || end === undefined || Math.abs(end - start) < 40) return;
+          go(end < start ? index + 1 : index - 1);
+        }}
+        className="relative overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60"
+      >
+        {viewport}
+        {index > 0 && (
+          <button type="button" onClick={() => go(index - 1)} aria-label="Imagem anterior" className={`${carouselButtonClass} left-3`}>
+            <Icon name="chevron" className="h-5 w-5 rotate-180" />
+          </button>
+        )}
+        {index < total - 1 && (
+          <button type="button" onClick={() => go(index + 1)} aria-label="Próxima imagem" className={`${carouselButtonClass} right-3`}>
+            <Icon name="chevron" className="h-5 w-5" />
+          </button>
+        )}
+        <span aria-hidden="true" className="absolute right-3 top-3 rounded-full bg-black/55 px-2.5 py-1 text-xs font-medium text-white backdrop-blur">
+          {index + 1}/{total}
+        </span>
+        <span aria-live="polite" className="sr-only">
+          Imagem {index + 1} de {total}
+        </span>
+      </div>
+      {total > 1 && total <= 12 && (
+        <div className="flex justify-center gap-1.5" aria-hidden="false">
+          {Array.from({ length: total }, (_, dot) => (
+            <button
+              key={dot}
+              type="button"
+              onClick={() => go(dot)}
+              aria-label={`Ir para a imagem ${dot + 1}`}
+              aria-current={dot === index || undefined}
+              className={`h-1.5 rounded-full transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 ${dot === index ? "w-5 bg-violet-300" : "w-1.5 bg-white/20 hover:bg-white/40"}`}
+            />
+          ))}
+        </div>
+      )}
+      {footer}
+    </div>
+  );
+}
+
+function RemoteImageCarousel({ images, alt, links }: { images: string[]; alt: string; links?: (string | null)[] }) {
+  const [index, setIndex] = useState(0);
+  const current = Math.min(index, images.length - 1);
+  const src = images[current];
+  return (
+    <CarouselShell
+      total={images.length}
+      index={current}
+      onIndexChange={setIndex}
+      label={alt}
+      viewport={
+        <div className="relative aspect-[3/4] max-h-[520px] w-full sm:aspect-[4/3]">
+          <RemoteImage key={src} src={src} alt={`${alt} ${current + 1} de ${images.length}`} fit="contain" />
+        </div>
+      }
+      footer={
+        <div className="flex justify-end">
+          <a href={links?.[current] ?? src} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+            <Icon name="download" className="h-3.5 w-3.5" />
+            Baixar esta imagem
+          </a>
+        </div>
+      }
+    />
+  );
+}
+
+function AuthedImageCarousel({ urls, alt }: { urls: string[]; alt: string }) {
+  const [index, setIndex] = useState(0);
+  const current = Math.min(index, urls.length - 1);
+  const media = useAuthedMediaUrl(urls[current]);
+  return (
+    <CarouselShell
+      total={urls.length}
+      index={current}
+      onIndexChange={setIndex}
+      label={alt}
+      viewport={
+        <div className="relative flex aspect-[3/4] max-h-[520px] w-full items-center justify-center sm:aspect-[4/3]">
+          {media.src ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={urls[current]} src={media.src} alt={`${alt} ${current + 1} de ${urls.length}`} className="max-h-full max-w-full object-contain" />
+          ) : (
+            <span className="text-sm text-zinc-500">{media.loading ? "Carregando..." : media.error || "Não foi possível carregar a imagem."}</span>
+          )}
+        </div>
+      }
+      footer={
+        media.src ? (
+          <div className="flex justify-end">
+            <a href={media.src} download target="_blank" rel="noreferrer" className={downloadButtonClass}>
+              <Icon name="download" className="h-3.5 w-3.5" />
+              Baixar esta imagem
+            </a>
+          </div>
+        ) : undefined
+      }
     />
   );
 }
@@ -460,8 +601,8 @@ function GeneratedImageResult({ generation }: { generation: JsonObject }) {
     return (
       <EmptyResult
         message={generation.censored === true
-          ? "A imagem foi ocultada pelo filtro de segurança do worker."
-          : "A geração terminou, mas não retornou uma imagem exibível."}
+          ? "Esta imagem foi ocultada pelo filtro de segurança."
+          : "A geração terminou sem uma imagem para mostrar."}
       />
     );
   }
@@ -471,46 +612,22 @@ function GeneratedImageResult({ generation }: { generation: JsonObject }) {
     : `data:image/webp;base64,${image}`;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0c0c0e] p-2">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={src}
-        alt="Imagem gerada com Stable Diffusion"
-        onError={() => setFailed(true)}
-        className="mx-auto max-h-[560px] max-w-full rounded-lg object-contain"
-      />
-    </div>
-  );
-}
-
-function ImageGrid({
-  images,
-  alt,
-  links,
-  aspect = "aspect-square"
-}: {
-  images: string[];
-  alt: string;
-  links?: (string | null)[];
-  aspect?: string;
-}) {
-  return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-      {images.map((src, index) => (
-        <a
-          key={`${src}-${index}`}
-          href={links?.[index] ?? src}
-          target="_blank"
-          rel="noreferrer"
-          className={`group relative overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] ${aspect}`}
-        >
-          <RemoteImage src={src} alt={`${alt} ${index + 1}`} />
-          <span className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
-          <span className="absolute bottom-2 right-2 rounded-md bg-black/60 p-1 text-white opacity-0 backdrop-blur transition group-hover:opacity-100">
-            <Icon name="download" className="h-3.5 w-3.5" />
-          </span>
+    <div className="space-y-3">
+      <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt="Imagem gerada"
+          onError={() => setFailed(true)}
+          className="mx-auto max-h-[560px] max-w-full object-contain"
+        />
+      </div>
+      <div className="flex justify-end">
+        <a href={src} download="imagem-gerada.png" className={downloadButtonClass}>
+          <Icon name="download" className="h-3.5 w-3.5" />
+          Baixar imagem
         </a>
-      ))}
+      </div>
     </div>
   );
 }
@@ -533,12 +650,8 @@ function AiResult({ data }: { data: unknown }) {
       {texts.map((text, index) => (
         <div
           key={index}
-          className="rounded-xl border border-violet-400/15 bg-violet-400/[0.04] p-4"
+          className="rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-4"
         >
-          <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-violet-300">
-            <Icon name="sparkles" className="h-3.5 w-3.5" />
-            Resposta
-          </div>
           <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-200">{text}</p>
         </div>
       ))}
@@ -548,26 +661,19 @@ function AiResult({ data }: { data: unknown }) {
 
 function OcrResult({ data }: { data: unknown }) {
   const text = getText(data, "text") ?? "";
-  const language = getText(data, "language") ?? "auto";
 
   if (!text) return <EmptyResult message="Nenhum texto foi encontrado na imagem." />;
 
   return (
-    <div className="rounded-xl border border-white/[0.07] bg-[#151517] p-4 space-y-3">
-      <div className="flex items-center gap-2 border-b border-white/[0.06] pb-3">
-        <span className="rounded-full border border-violet-400/20 bg-violet-400/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-300">Tesseract OCR</span>
-        <span className="text-xs text-zinc-400">Idioma: <span className="font-semibold text-zinc-200 uppercase">{language}</span></span>
-      </div>
-      <p className="rounded-xl border border-white/[0.06] bg-[#0c0c0e] p-4 text-sm leading-relaxed text-zinc-100 whitespace-pre-wrap select-all">{text}</p>
-    </div>
+    <p className="select-all whitespace-pre-wrap rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-4 text-sm leading-relaxed text-zinc-100">
+      {text}
+    </p>
   );
 }
 
 function AudioSummarizeResult({ data }: { data: unknown }) {
   const summary = getText(data, "summary") ?? "";
   const transcript = getText(data, "text") ?? "";
-  const language = getText(data, "language") ?? "auto";
-
   if (!summary) return <EmptyResult message="O áudio foi processado, mas não retornou um resumo." />;
 
   return (
@@ -575,7 +681,7 @@ function AudioSummarizeResult({ data }: { data: unknown }) {
       <AiResult data={{ summary }} />
       {transcript && (
         <details className="rounded-xl border border-white/[0.07] bg-[#151517] p-4">
-          <summary className="cursor-pointer text-xs font-semibold text-zinc-300">Ver transcrição · {language.toUpperCase()}</summary>
+          <summary className="cursor-pointer text-xs font-semibold text-zinc-300">Ver transcrição</summary>
           <p className="mt-3 whitespace-pre-wrap border-t border-white/[0.06] pt-3 text-sm leading-relaxed text-zinc-400">{transcript}</p>
         </details>
       )}
@@ -613,8 +719,7 @@ function YouTubeResult({ data }: { data: unknown }) {
   }
 
   return (
-    <div className="space-y-3">
-      <p className="text-xs text-zinc-500">{items.length} resultado(s)</p>
+    <div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {items.slice(0, 6).map((item, index) => (
           <a
@@ -638,12 +743,7 @@ function YouTubeResult({ data }: { data: unknown }) {
                 {item.title}
               </p>
               <p className="mt-1 line-clamp-1 text-xs text-zinc-500">
-                {[
-                  item.channel,
-                  formatDuration(item.duration),
-                  item.views !== null ? `${formatViews(item.views)} views` : null,
-                  item.posted
-                ]
+                {[item.channel, formatDuration(item.duration)]
                   .filter((part): part is string => Boolean(part))
                   .join(" · ")}
               </p>
@@ -660,17 +760,15 @@ function TikTokImagesResult({ data }: { data: unknown }) {
     (value): value is string => typeof value === "string" && isHttpUrl(value)
   );
   const description = getText(data, "descricao");
-  const total = asNumber(get(data, "total")) ?? images.length;
 
   if (images.length === 0) {
-    return <EmptyResult message="Nenhuma imagem retornada para este post do TikTok." />;
+    return <EmptyResult message="Nenhuma imagem retornada para este post." />;
   }
 
   return (
     <div className="space-y-3">
       {description && <p className="text-sm leading-relaxed text-zinc-300">{description}</p>}
-      <p className="text-xs text-zinc-500">{total} imagem(ns)</p>
-      <ImageGrid images={images.slice(0, 12)} alt="Slide do TikTok" aspect="aspect-[3/4]" />
+      <RemoteImageCarousel images={images} alt="Imagem do post" />
     </div>
   );
 }
@@ -684,9 +782,6 @@ function ShazamResult({ data }: { data: unknown }) {
 
   const title = getText(track, "titulo") ?? "Música identificada";
   const artist = getText(track, "artista");
-  const album = getText(track, "album");
-  const year = getText(track, "ano");
-  const genre = getText(track, "genero");
   const cover = getText(track, "capa");
   const preview = getText(track, "preview");
   const url = getText(track, "url_shazam");
@@ -704,28 +799,9 @@ function ShazamResult({ data }: { data: unknown }) {
       </div>
 
       <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-violet-300">
-          Música identificada
-        </p>
-        <h3 className="mt-1 text-lg font-semibold text-white">{title}</h3>
+        <h3 className="text-lg font-semibold text-white">{title}</h3>
         <p className="text-sm text-zinc-400">{artist ?? "Artista desconhecido"}</p>
 
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {[
-            album ? `Álbum: ${album}` : null,
-            year ? `Ano: ${year}` : null,
-            genre ? `Gênero: ${genre}` : null
-          ]
-            .filter((item): item is string => Boolean(item))
-            .map((item) => (
-              <span
-                key={item}
-                className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-400"
-              >
-                {item}
-              </span>
-            ))}
-        </div>
 
         {preview && (
           <audio controls preload="none" src={preview} className="mt-4 h-9 w-full">
@@ -740,7 +816,7 @@ function ShazamResult({ data }: { data: unknown }) {
             rel="noreferrer"
             className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-violet-300 transition hover:text-violet-200"
           >
-            Abrir no Shazam
+            Abrir a música
             <Icon name="chevron" className="h-3.5 w-3.5" />
           </a>
         )}
@@ -783,45 +859,30 @@ function parsePinterest(data: unknown): { query: string | null; count: number | 
 function DownloadMediaResult({ data }: { data: unknown }) {
   const url = getText(data, "downloadUrl");
   const mediaType = getText(data, "mediaType");
-  const title = getText(data, "metadata", "title") ?? "Mídia baixada";
-  const author = getText(data, "metadata", "author");
 
   if (!url) {
-    return <EmptyResult message="O Pinterest não retornou uma mídia para esta URL." />;
+    return <EmptyResult message="Nenhuma mídia retornada para este link." />;
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]">
-      {mediaType === "video" ? (
-        <video controls src={url} className="max-h-[360px] w-full bg-black" />
-      ) : mediaType === "audio" ? (
-        <div className="p-4">
-          <audio controls src={url} className="w-full" />
-        </div>
-      ) : (
-        <a
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          className="group relative block aspect-[3/4] max-h-[420px] bg-white/[0.03]"
-        >
-          <RemoteImage src={url} alt={title} />
-        </a>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-zinc-200">{title}</p>
-          {author && <p className="truncate text-xs text-zinc-500">{author}</p>}
-        </div>
-        <a
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-xs font-medium text-violet-300 transition hover:text-violet-200"
-        >
-          Abrir mídia
-          <Icon name="chevron" className="h-3.5 w-3.5" />
+    <div className="space-y-3">
+      <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
+        {mediaType === "video" ? (
+          <video controls src={url} className="max-h-[420px] w-full bg-black" />
+        ) : mediaType === "audio" ? (
+          <div className="p-4">
+            <audio controls src={url} className="w-full" />
+          </div>
+        ) : (
+          <div className="relative aspect-[3/4] max-h-[520px] w-full sm:aspect-[4/3]">
+            <RemoteImage src={url} alt="Mídia baixada" fit="contain" />
+          </div>
+        )}
+      </div>
+      <div className="flex justify-end">
+        <a href={url} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+          <Icon name="download" className="h-3.5 w-3.5" />
+          Baixar
         </a>
       </div>
     </div>
@@ -829,46 +890,17 @@ function DownloadMediaResult({ data }: { data: unknown }) {
 }
 
 function PinterestResult({ data }: { data: unknown }) {
-  const { query, count, pins } = parsePinterest(data);
+  const { pins } = parsePinterest(data);
 
   if (pins.length === 0) {
     if (getText(data, "downloadUrl")) {
       return <DownloadMediaResult data={data} />;
     }
-
-    return <EmptyResult message="Nenhum pin encontrado para esta pesquisa." />;
+    return <EmptyResult message="Nenhum pin encontrado." />;
   }
 
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-zinc-500">
-        {count ?? pins.length} pin(s){query ? ` para "${query}"` : ""}
-      </p>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {pins.slice(0, 9).map((pin, index) => (
-          <a
-            key={`${pin.pinUrl ?? pin.image}-${index}`}
-            href={pin.pinUrl ?? pin.image ?? "#"}
-            target="_blank"
-            rel="noreferrer"
-            className="group overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] transition hover:border-violet-400/30"
-          >
-            <div className="relative aspect-[3/4] bg-white/[0.03]">
-              {pin.image && <RemoteImage src={pin.image} alt={pin.title || "Pin do Pinterest"} />}
-            </div>
-            <div className="p-3">
-              <p className="line-clamp-1 text-sm font-medium text-zinc-200 group-hover:text-white">
-                {pin.title || "Pin do Pinterest"}
-              </p>
-              {pin.uploader && (
-                <p className="mt-1 line-clamp-1 text-xs text-zinc-500">{pin.uploader}</p>
-              )}
-            </div>
-          </a>
-        ))}
-      </div>
-    </div>
-  );
+  const images = pins.map((pin) => pin.image).filter((image): image is string => Boolean(image));
+  return <RemoteImageCarousel images={images} alt="Pin" links={pins.map((pin) => pin.pinUrl)} />;
 }
 
 function toApiPath(url: string): string {
@@ -910,7 +942,6 @@ function MediaResult({ data }: { data: unknown }) {
   const downloadUrl = getText(data, "downloadUrl") || getText(data, "url");
   const mediaType = getText(data, "mediaType");
   const title = getText(data, "metadata", "title") ?? getText(data, "title") ?? "Mídia";
-  const author = getText(data, "metadata", "author") ?? getText(data, "author");
   const thumbnail = getText(data, "metadata", "thumbnail") || getText(data, "thumbnail");
 
   const isAudio = mediaType === "audio" || /\.(mp3|m4a|ogg|opus)($|\?)/i.test(downloadUrl || "");
@@ -930,24 +961,12 @@ function MediaResult({ data }: { data: unknown }) {
     (value): value is string => typeof value === "string" && isHttpUrl(value)
   );
 
-  // Álbum/carrossel: grade com todas as imagens.
+  // Álbum: uma imagem por vez, no carrossel.
   if (albumImages.length > 1) {
     return (
       <div className="space-y-3">
-        <div>
-          <p className="text-sm font-medium text-zinc-200">{title}</p>
-          <p className="text-xs text-zinc-500">{albumImages.length} imagens — toque para baixar</p>
-        </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {albumImages.map((image, index) => (
-            <div
-              key={`${image}-${index}`}
-              className="relative aspect-[3/4] overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]"
-            >
-              <AuthedAlbumImage url={image} alt={`${title} ${index + 1}`} />
-            </div>
-          ))}
-        </div>
+        <p className="text-sm font-medium text-zinc-200">{title}</p>
+        <AuthedImageCarousel urls={albumImages} alt={title} />
       </div>
     );
   }
@@ -981,13 +1000,7 @@ function MediaResult({ data }: { data: unknown }) {
       )}
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="rounded-full border border-violet-400/20 bg-violet-400/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-300">
-            {isAudio ? "Áudio" : isVideo ? "Vídeo" : "Imagem"}
-          </span>
-          {author && <span className="truncate text-xs text-zinc-500">• {author}</span>}
-        </div>
-        <h3 className="mt-1 text-base sm:text-lg font-semibold text-white">{title}</h3>
+        <h3 className="text-base font-semibold text-white sm:text-lg">{title}</h3>
 
         {media.loading && <p className="mt-3 text-xs text-zinc-500">Carregando mídia...</p>}
         {media.error && <p className="mt-3 text-xs text-red-400">{media.error}</p>}
@@ -1005,19 +1018,10 @@ function MediaResult({ data }: { data: unknown }) {
             <a
               href={src}
               download={`${title}.${fileExt}`}
-              className="rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
+              className={downloadButtonClass}
             >
-              Baixar {isAudio ? "Áudio" : isVideo ? "Vídeo" : "Imagem"}
-            </a>
-          )}
-          {thumbnail && (
-            <a
-              href={thumbnail}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-            >
-              Baixar Capa
+              <Icon name="download" className="h-3.5 w-3.5" />
+              Baixar
             </a>
           )}
         </div>
@@ -1028,30 +1032,22 @@ function MediaResult({ data }: { data: unknown }) {
 
 function EffectsResult({ data }: { data: unknown }) {
   const blobUrl = getText(data, "blobUrl");
-  const effect = getText(data, "effect") ?? "efeito";
 
   if (!blobUrl) {
-    return <EmptyResult message="Não foi possível gerar a imagem com os efeitos solicitados." />;
+    return <EmptyResult message="Não foi possível aplicar o efeito nesta imagem." />;
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] p-4 space-y-3">
-      <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-        <span className="rounded-full border border-violet-400/20 bg-violet-400/[0.08] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-300">
-          Efeito: {effect}
-        </span>
-        <a
-          href={blobUrl}
-          download="canvas-effect.png"
-          className="rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
-        >
+    <div className="space-y-3">
+      <div className="flex justify-center overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={blobUrl} alt="Imagem com efeito aplicado" className="max-h-[420px] max-w-full object-contain" />
+      </div>
+      <div className="flex justify-end">
+        <a href={blobUrl} download="imagem-com-efeito.png" className={downloadButtonClass}>
+          <Icon name="download" className="h-3.5 w-3.5" />
           Baixar imagem
         </a>
-      </div>
-
-      <div className="flex justify-center bg-[#0c0c0e] p-4 rounded-xl">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={blobUrl} alt="Efeito Canvas" className="max-h-[380px] rounded-lg object-contain" />
       </div>
     </div>
   );
@@ -1059,8 +1055,6 @@ function EffectsResult({ data }: { data: unknown }) {
 
 function TranscribeResult({ data }: { data: unknown }) {
   const text = getText(data, "text") ?? "";
-  const duration = asNumber(get(data, "durationSeconds"));
-  const language = getText(data, "language") ?? "auto";
   const [copied, setCopied] = useState(false);
 
   function copyText() {
@@ -1071,36 +1065,22 @@ function TranscribeResult({ data }: { data: unknown }) {
   }
 
   if (!text) {
-    return <EmptyResult message="Nenhum texto reconhecido na transcrição." />;
+    return <EmptyResult message="Nenhum texto foi reconhecido neste áudio." />;
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-        <div className="flex items-center gap-2">
-          <span className="rounded-full border border-violet-400/20 bg-violet-400/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-300">
-            Whisper AI
-          </span>
-          {language && (
-            <span className="text-xs text-zinc-400">
-              Idioma: <span className="font-semibold text-zinc-200 uppercase">{language}</span>
-            </span>
-          )}
-          {duration !== null && (
-            <span className="text-xs text-zinc-500">• {duration.toFixed(1)}s</span>
-          )}
-        </div>
+    <div className="space-y-3">
+      <p className="select-all whitespace-pre-wrap rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-4 text-sm leading-relaxed text-zinc-100">
+        {text}
+      </p>
+      <div className="flex justify-end">
         <button
           type="button"
           onClick={copyText}
-          className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08]"
+          className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60"
         >
           {copied ? "Copiado!" : "Copiar texto"}
         </button>
-      </div>
-
-      <div className="rounded-xl border border-white/[0.06] bg-[#0c0c0e] p-4 text-sm leading-relaxed text-zinc-100 select-all whitespace-pre-wrap font-sans">
-        {text}
       </div>
     </div>
   );
@@ -1108,33 +1088,22 @@ function TranscribeResult({ data }: { data: unknown }) {
 
 function ToGifResult({ data }: { data: unknown }) {
   const blobUrl = getText(data, "blobUrl");
-  const size = asNumber(get(data, "size"));
 
   if (!blobUrl) {
-    return <EmptyResult message="Não foi possível converter a imagem para GIF." />;
+    return <EmptyResult message="Não foi possível converter esta imagem." />;
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] p-4 space-y-3">
-      <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-        <div className="flex items-center gap-2">
-          <span className="rounded-full border border-emerald-400/20 bg-emerald-400/[0.08] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-emerald-300">
-            GIF Animado
-          </span>
-          {size && <span className="text-xs text-zinc-500">{(size / 1024).toFixed(1)} KB</span>}
-        </div>
-        <a
-          href={blobUrl}
-          download="orbit-converted.gif"
-          className="rounded-lg border border-emerald-400/20 bg-emerald-400/[0.08] px-3 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-400/15 hover:text-white"
-        >
+    <div className="space-y-3">
+      <div className="flex justify-center overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={blobUrl} alt="GIF convertido" className="max-h-[420px] max-w-full object-contain" />
+      </div>
+      <div className="flex justify-end">
+        <a href={blobUrl} download="orbit-convertido.gif" className={downloadButtonClass}>
+          <Icon name="download" className="h-3.5 w-3.5" />
           Baixar GIF
         </a>
-      </div>
-
-      <div className="flex justify-center bg-[#0c0c0e] p-4 rounded-xl">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={blobUrl} alt="GIF convertido" className="max-h-[380px] rounded-lg object-contain" />
       </div>
     </div>
   );
@@ -1188,7 +1157,6 @@ function DownloadResult({ data }: { data: unknown }) {
   const filename = getText(data, "filename") ?? getText(data, "data", "filename");
   const previewUrl = getText(data, "previewUrl") ?? getText(data, "data", "previewUrl");
   const downloadUrl = getText(data, "downloadUrl") ?? getText(data, "data", "downloadUrl");
-  const filesize = getText(data, "filesize") ?? getText(data, "data", "filesize");
 
   // Arquivo do Drive: prévia incorporada + download.
   if (filename && previewUrl) {
@@ -1204,7 +1172,6 @@ function DownloadResult({ data }: { data: unknown }) {
         <div className="flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-zinc-200">{filename}</p>
-            {filesize && <p className="truncate text-xs text-zinc-500">{filesize}</p>}
           </div>
           {downloadUrl && (
             <a
@@ -1228,18 +1195,12 @@ function DownloadResult({ data }: { data: unknown }) {
   }
 
   const title = getText(data, "text") ?? getText(data, "title");
-  const creator = getText(data, "creator") ?? getText(data, "author");
   const videos = items.filter((item) => item.type === "video");
   const images = items.filter((item) => item.type !== "video");
 
   return (
     <div className="space-y-3">
-      {(creator || title) && (
-        <div>
-          {creator && <p className="text-xs font-semibold text-violet-300">{creator}</p>}
-          {title && <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-zinc-300">{title}</p>}
-        </div>
-      )}
+      {title && <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-300">{title}</p>}
       {videos.map((item, index) => (
         <div key={`${item.url}-${index}`} className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]">
           <video
@@ -1254,7 +1215,7 @@ function DownloadResult({ data }: { data: unknown }) {
               href={item.url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-violet-300 transition hover:text-violet-200"
+              className={downloadButtonClass}
             >
               <Icon name="download" className="h-3.5 w-3.5" />
               Baixar vídeo
@@ -1263,38 +1224,14 @@ function DownloadResult({ data }: { data: unknown }) {
         </div>
       ))}
       {images.length > 0 && (
-        <>
-          <p className="text-xs text-zinc-500">{images.length} imagem(ns) — toque para abrir/baixar</p>
-          <ImageGrid images={images.map((item) => item.url)} alt="Imagem da publicação" aspect="aspect-[3/4]" />
-        </>
+        <RemoteImageCarousel images={images.map((item) => item.url)} alt="Imagem da publicação" />
       )}
     </div>
   );
 }
 
-function AuthedAlbumImage({ url, alt }: { url: string; alt: string }) {
-  const media = useAuthedMediaUrl(url);
-  if (!media.src) {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-white/[0.03] text-xs text-zinc-500">
-        {media.loading ? "Carregando..." : media.error || "Erro"}
-      </div>
-    );
-  }
-  return (
-    <a href={media.src} download target="_blank" rel="noreferrer" className="block h-full w-full">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={media.src} alt={alt} className="h-full w-full object-cover" />
-    </a>
-  );
-}
-
-function JsonFallback({ data }: { data: unknown }) {
-  return (
-    <pre className="max-h-[360px] overflow-auto rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-4 font-mono text-[12px] leading-relaxed text-zinc-300">
-      {JSON.stringify(data, null, 2)}
-    </pre>
-  );
+function JsonFallback() {
+  return <EmptyResult message="Resultado recebido, mas sem uma prévia para mostrar aqui." />;
 }
 
 function PreviewResult({
@@ -1338,7 +1275,7 @@ function PreviewResult({
     case "to-gif":
       return <ToGifResult data={data} />;
     default:
-      return <JsonFallback data={data} />;
+      return <JsonFallback />;
   }
 }
 
@@ -1720,7 +1657,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
             Pré-visualização
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-zinc-500">
-            Execute uma chamada real para este endpoint e veja a resposta formatada.
+            Teste aqui e veja o resultado.
           </p>
         </div>
 
@@ -1826,8 +1763,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
           >
             {loading ? "Executando..." : "Executar pré-visualização"}
           </button>
-          <span className="text-xs text-zinc-500">Usa sua sessão autenticada.</span>
-        </div>
+                  </div>
       </form>
 
       {error && (
@@ -1851,7 +1787,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
                     : jobInfo?.status === "running"
                       ? "Gerando imagem…"
                       : "Criando sua imagem"
-                  : "Processando requisição"}
+                  : "Processando..."}
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
                 {preview === "image-generation"
@@ -1860,7 +1796,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
                     : jobInfo?.status === "running"
                       ? `Gerando imagem… · em execução há ${jobElapsedSec}s`
                       : "Enviando o pedido de geração."
-                  : "Aguarde a resposta da API."}
+                  : "Isso pode levar alguns segundos."}
               </p>
             </div>
             {preview === "image-generation" && (
@@ -1878,7 +1814,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         ) : (
           !error && (
             <div className="rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] px-5 py-7 text-center text-xs text-zinc-600">
-              Preencha os campos e execute para ver a resposta formatada.
+              Preencha os campos e execute para ver o resultado.
             </div>
           )
         )}
