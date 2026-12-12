@@ -2,6 +2,7 @@ import { InvalidParameterError, NotFoundError } from '@errors/index';
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import type { PlanType } from '@models/User';
 import { db } from '@utils/db.util';
+import { readJsonBodyLimited } from '@utils/request.util';
 
 const ALLOWED_PLANS = new Set<PlanType>(['free', 'basic', 'gold']);
 
@@ -14,7 +15,7 @@ export async function updatePlanRoute(req: Request, url: URL): Promise<Response>
 
   const contentType = req.headers.get('content-type') || '';
   const body = contentType.includes('json')
-    ? await req.json().catch(() => null) as Record<string, unknown> | null
+    ? await readJsonBodyLimited(req, 16 * 1024).catch((e:any)=>{ if(e?.statusCode===413) throw e; return null; }) as Record<string, unknown> | null
     : null;
 
   // A chave-alvo só é aceita no corpo JSON, nunca na query string

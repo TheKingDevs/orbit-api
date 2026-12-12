@@ -4,12 +4,19 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
+import { Semaphore } from '@utils/semaphore.util';
+
+const gifSemaphore = new Semaphore(2);
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 
 export async function toGifRoute(req: Request, url: URL): Promise<Response> {
   authMiddleware(req);
+  return gifSemaphore.run(() => toGifRouteInternal(req, url));
+}
+
+async function toGifRouteInternal(req: Request, url: URL): Promise<Response> {
   const ffmpeg = Bun.which('ffmpeg');
   if (!ffmpeg) throw new DangerError('ffmpeg não encontrado.');
   let input: Uint8Array | undefined;
@@ -32,7 +39,7 @@ export async function toGifRoute(req: Request, url: URL): Promise<Response> {
   try {
     await Bun.write(`${dir}/input.webp`, input);
     const proc = Bun.spawn(
-      [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', `${dir}/input.webp`, `${dir}/out.gif`],
+      [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`],
       { stdout: 'ignore', stderr: 'pipe' }
     );
     let timedOut = false;

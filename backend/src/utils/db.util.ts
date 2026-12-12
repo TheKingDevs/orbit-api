@@ -1211,7 +1211,7 @@ class UserDatabase implements IUserService {
     const safeDays = Math.min(30, Math.max(1, normalizedDays));
     const requestedPage = options.page ?? 1;
     const requestedLimit = options.limit ?? 10;
-    const page = Number.isFinite(requestedPage) ? Math.max(1, Math.floor(requestedPage)) : 1;
+    const page = Number.isFinite(requestedPage) ? Math.min(200, Math.max(1, Math.floor(requestedPage))) : 1;
     const limit = Number.isFinite(requestedLimit)
       ? Math.min(50, Math.max(1, Math.floor(requestedLimit)))
       : 10;
@@ -1581,7 +1581,7 @@ class UserDatabase implements IUserService {
       throw new UnauthorizedError('API Key inválida.');
     }
 
-    return this.validateUserAccess(user, `api:${apiKey}`, req, consumeToken);
+    return this.validateUserAccess(user, `api:${createHash('sha256').update(apiKey).digest('hex')}`, req, consumeToken);
   }
 
   public validateAndIncrementToken(token: string, req: Request, consumeToken: boolean = true): User {

@@ -1,6 +1,6 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { DangerError, InvalidParameterError } from '@errors/index';
-import { jsonResponse } from '@utils/request.util';
+import { jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import {
   IMAGE_MODEL_NAMES,
@@ -111,8 +111,9 @@ export function parseImageGenerationBody(body: Record<string, unknown>): ParsedI
 
 async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
   try {
-    return (await req.json()) as Record<string, unknown>;
-  } catch {
+    return (await readJsonBodyLimited(req, 64 * 1024)) as Record<string, unknown>;
+  } catch (error) {
+    if (error instanceof DangerError && error.statusCode === 413) throw error;
     throw new InvalidParameterError('Envie um corpo JSON válido.');
   }
 }

@@ -70,7 +70,9 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         operation,
         new Promise<never>((_, reject) => {
           timeoutId = setTimeout(() => {
-            releaseSlot();
+            // O slot só é liberado quando a operação termina de fato:
+            // liberar no timeout permitia empilhar transcrições além
+            // do teto de concorrência enquanto as antigas rodavam.
             reject(timeoutError);
           }, transcriptionTimeoutMs());
         })

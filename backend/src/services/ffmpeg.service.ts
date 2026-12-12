@@ -154,7 +154,7 @@ class FfmpegServiceImpl {
       }, localProcessTimeoutMs());
       timeout.unref?.();
 
-      const stderr = await new Response(proc.stderr).text();
+      await new Response(proc.stderr).text();
       const exitCode = await proc.exited;
       clearTimeout(timeout);
 
@@ -165,11 +165,15 @@ class FfmpegServiceImpl {
       if (exitCode !== 0) {
         throw new InvalidParameterError(
           'Não foi possível processar a imagem.',
-          [{ field: 'file', message: this.lastErrorLine(stderr) }]
+          [{ field: 'file', message: 'O conteúdo enviado não é uma imagem processável.' }]
         );
       }
 
-      const output = Buffer.from(await Bun.file(outputPath).arrayBuffer());
+      const outputFile = Bun.file(outputPath);
+      if (outputFile.size > MAX_INPUT_BYTES) {
+        throw new InvalidParameterError('A imagem processada excede o limite de 20 MB.');
+      }
+      const output = Buffer.from(await outputFile.arrayBuffer());
 
       if (output.length === 0) {
         throw new DangerError('ffmpeg não gerou a imagem processada.');
@@ -184,6 +188,13 @@ class FfmpegServiceImpl {
   private buildFilterChain(effects: CanvasEffect[], options: FfmpegOptions): string {
     const filters: string[] = [];
     const size = options.size;
+
+    // Teto de dimensões antes de qualquer efeito: imagem pequena em
+    // bytes pode declarar dimensões enormes (bomba de pixels) e o
+    // upscale multiplicaria isso.
+    if (!size) {
+      filters.push(`scale=w='min(iw,4096)':h='min(ih,4096)':force_original_aspect_ratio=decrease`);
+    }
 
     if (size) {
       filters.push(`scale=${size}:${size}:force_original_aspect_ratio=decrease:flags=lanczos`);
@@ -221,7 +232,7 @@ class FfmpegServiceImpl {
           break;
         case 'upscale': {
           const factor = Math.min(4, Math.max(1.1, options.upscaleFactor ?? 2));
-          filters.push(`scale=w='trunc(iw*${factor})':h='trunc(ih*${factor})':flags=lanczos`);
+          filters.push(`scale=w='min(trunc(iw*${factor}),4096)':h='min(trunc(ih*${factor}),4096)':flags=lanczos`);
           break;
         }
       }
@@ -305,10 +316,6 @@ class FfmpegServiceImpl {
     }
   }
 
-  private lastErrorLine(stderr: string): string {
-    const lines = stderr.trim().split('\n').filter(Boolean);
-    return (lines[lines.length - 1] || 'ffmpeg falhou.').slice(0, 300);
-  }
 }
 
 export const FfmpegService = new FfmpegServiceImpl();

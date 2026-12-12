@@ -1,4 +1,5 @@
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
+import { readJsonBodyLimited } from '@utils/request.util';
 import { InvalidParameterError } from '@errors/index';
 import { db } from '@utils/db.util';
 
@@ -14,7 +15,7 @@ import { db } from '@utils/db.util';
 export async function userKeyRotateRoute(req: Request): Promise<Response> {
   const user = sessionAuthMiddleware(req);
 
-  const body = await req.json().catch(() => null);
+  const body:any = await readJsonBodyLimited(req, 16 * 1024).catch((e:any)=>{ if(e?.statusCode===413) throw e; return null; });
   if (!body || typeof body !== 'object' || body.confirm !== true) {
     throw new InvalidParameterError(
       'Confirme a rotação enviando { "confirm": true }. A chave atual deixará de funcionar imediatamente.'

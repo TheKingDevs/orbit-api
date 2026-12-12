@@ -1,6 +1,6 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { DangerError, InvalidParameterError } from '@errors/index';
-import { jsonResponse } from '@utils/request.util';
+import { jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import { ValidatorUtil } from '@utils/validator.util';
 import { hashOwnerKey, jobQueue, type JobType } from '@services/jobQueue.service';
@@ -175,8 +175,9 @@ export async function submitJobRoute(req: Request): Promise<Response> {
 
   let body: unknown;
   try {
-    body = await req.json();
-  } catch {
+    body = await readJsonBodyLimited(req, 64 * 1024);
+  } catch (error) {
+    if (error instanceof DangerError && error.statusCode === 413) throw error;
     throw new InvalidParameterError('Envie um corpo JSON válido.');
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

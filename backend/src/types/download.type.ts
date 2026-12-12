@@ -12,8 +12,8 @@ const sanitizeUrl = (val: unknown) => {
 };
 
 export const DownloadSchema = z.object({
-  url: z.preprocess(sanitizeUrl, z.string().optional()),
-  name: z.string().min(1, { message: 'Nome da música não pode ficar vazio.' }).optional(),
+  url: z.preprocess(sanitizeUrl, z.string().max(4096).optional()),
+  name: z.string().min(1, { message: 'Nome da música não pode ficar vazio.' }).max(500).optional(),
   platform: z.enum(['youtube', 'tiktok', 'instagram', 'pinterest', 'facebook', 'soundcloud'], {
     error: "Plataforma inválida."
   }).optional().default('youtube'),

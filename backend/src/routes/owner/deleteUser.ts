@@ -1,6 +1,7 @@
 import { ForbiddenError, InvalidParameterError, NotFoundError } from '@errors/index';
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import { db } from '@utils/db.util';
+import { readJsonBodyLimited } from '@utils/request.util';
 
 export async function deleteUserRoute(req: Request, url: URL): Promise<Response> {
   if (req.method !== 'DELETE' && req.method !== 'POST') {
@@ -11,7 +12,7 @@ export async function deleteUserRoute(req: Request, url: URL): Promise<Response>
 
   let userIdToDelete = url.searchParams.get('id');
   if (!userIdToDelete && (req.method === 'POST' || req.headers.get('content-type')?.includes('json'))) {
-    const body = await req.json().catch(() => null) as { id?: unknown } | null;
+    const body = await readJsonBodyLimited(req, 16 * 1024).catch((e:any)=>{ if(e?.statusCode===413) throw e; return null; }) as { id?: unknown } | null;
     if (typeof body?.id === 'string') userIdToDelete = body.id;
   }
 

@@ -27,9 +27,14 @@ export async function readRequestParam(
 
   const contentType = (req.headers.get('content-type') || '').toLowerCase();
 
+  const declaredLength = Number(req.headers.get('content-length') || 0);
+  if (Number.isFinite(declaredLength) && declaredLength > 1024 * 1024) {
+    throw new DangerError('Corpo da requisição muito grande.', 413);
+  }
+
   try {
     if (contentType.startsWith('application/json')) {
-      const body: any = await req.json();
+      const body: any = await readJsonBodyLimited(req, 64 * 1024);
 
       for (const name of names) {
         if (typeof body?.[name] === 'string' && body[name].trim()) {
@@ -57,6 +62,41 @@ export async function readRequestParam(
   }
 
   return undefined;
+}
+
+/**
+ * Lê JSON com teto real de bytes (stream), sem confiar no
+ * Content-Length: corpo chunked sem esse cabeçalho também é cortado.
+ */
+export async function readJsonBodyLimited(req: Request, maxBytes: number): Promise<unknown> {
+  const declared = Number(req.headers.get('content-length') || 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new DangerError('Corpo da requisição muito grande.', 413);
+  }
+  if (!req.body) return null;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new DangerError('Corpo da requisição muito grande.', 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+  return JSON.parse(new TextDecoder().decode(merged));
 }
 
 export function jsonResponse(data: unknown, status: number = 200): Response {
