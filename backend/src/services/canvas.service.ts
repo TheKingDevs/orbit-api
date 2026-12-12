@@ -180,7 +180,7 @@ export class CanvasService implements ICanvasService {
       ctx.fillStyle = '#334155';
       ctx.fill();
       ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 56px sans-serif';
+      ctx.font = this.getFont(56, 'bold');
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(initial, 140, 150, 110);
