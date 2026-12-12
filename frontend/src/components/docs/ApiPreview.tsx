@@ -1391,7 +1391,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     const jobId = jobIdRef.current;
     if (!jobId) return;
     try {
-      await apiFetch(`${doc.path}/jobs/${jobId}`, { method: "DELETE" });
+      await apiFetch(`/api/jobs/${jobId}`, { method: "DELETE" });
     } catch {
       // O abort abaixo encerra o polling; se o cancelamento falhar no
       // servidor, o status real aparece na próxima consulta.
@@ -1430,13 +1430,13 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         1000
       );
       try {
-        const body: Record<string, unknown> = { prompt: values.prompt?.trim() };
+        const body: Record<string, unknown> = { type: "image", prompt: values.prompt?.trim() };
         for (const name of ["width", "height", "seed"]) {
           const value = Number(values[name]);
           if (Number.isFinite(value) && value > 0) body[name] = value;
         }
         if (values.model?.trim()) body.model = values.model.trim();
-        const submitted = await apiFetch<{ job: ImageJobStatus }>(`${doc.path}/jobs`, {
+        const submitted = await apiFetch<{ job: ImageJobStatus }>("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -1447,7 +1447,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         setJobInfo({ status: submitted.job.status, queuePosition: submitted.job.queuePosition });
         for (;;) {
           await abortableSleep(2000, controller.signal);
-          const data = await apiFetch<{ job: ImageJobStatus }>(`${doc.path}/jobs/${jobId}`, {
+          const data = await apiFetch<{ job: ImageJobStatus }>(`/api/jobs/${jobId}`, {
             signal: controller.signal
           });
           const job = data.job;

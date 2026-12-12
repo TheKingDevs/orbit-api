@@ -3,6 +3,7 @@ import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT } from '@utils/db.util';
 
 export async function userBalanceRoute(req: Request): Promise<Response> {
   const user = db.refreshUserPlan(authMiddleware(req, undefined, false));
+  const balance = db.getPlanBalance(user);
 
   const numericLimit = user.plan === 'free'
     ? FREE_DAILY_LIMIT
@@ -11,9 +12,6 @@ export async function userBalanceRoute(req: Request): Promise<Response> {
       : null;
   const requestsUsed = user.plan === 'free' ? user.dailyRequests : user.monthlyRequests;
   const limit = numericLimit ?? 'Ilimitado';
-  const remaining = numericLimit === null
-    ? 'Ilimitado'
-    : Math.max(0, numericLimit - requestsUsed);
 
   return Response.json({
     success: true,
@@ -25,7 +23,11 @@ export async function userBalanceRoute(req: Request): Promise<Response> {
     limit,
     limitPeriod: user.plan === 'free' ? 'day' : 'month',
     planExpiresAt: user.planExpiresAt ?? null,
-    remainingRequests: remaining,
+    // Saldo pago acumulativo: Basic = créditos; Free = cota diária
+    // restante + créditos; Gold = ilimitado (créditos preservados).
+    requestCredits: balance.requestCredits,
+    creditExpiresAt: balance.creditExpiresAt,
+    remainingRequests: balance.remainingRequests,
     isSuspended: user.isSuspended || false,
     lastResetDate: user.lastResetDate
   }, { status: 200, headers: { 'Cache-Control': 'no-store' } });

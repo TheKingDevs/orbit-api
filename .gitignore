@@ -44,3 +44,6 @@ frontend-status.txt
 deployment-info.txt
 scripts/node_modules/
 scripts/.tools/
+
+# arquivo local descartável (não versionar)
+yt-direct.md

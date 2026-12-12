@@ -8,9 +8,11 @@ import { RateLimitError } from '@errors/RateLimitError';
  * - Nenhum campo de progresso inventado: não existe `progress`, `percent`
  *   nem `eta` em nenhum lugar — só o estado real do trabalho, a posição
  *   real na fila e os instantes reais de criação, início e término.
- * - O dono é identificado pelo hash SHA-256 da chave de API (nunca a
- *   chave em si, nem o id do usuário): consultar o trabalho de outro dono
- *   devolve 404, nunca 403, para não confirmar a existência dele.
+ * - O dono é identificado pelo hash SHA-256 de um identificador do
+ *   usuário (nunca a chave de API nem o id em si): consultar o trabalho
+ *   de outro dono devolve 404, nunca 403, para não confirmar a
+ *   existência dele. Como o dono não depende da chave, sessão e chave
+ *   veem os mesmos trabalhos e a rotação de chave não os perde.
  * - O resultado fica disponível por 30 minutos após o término e depois
  *   expira; a limpeza periódica remove registros vencidos.
  */
@@ -78,7 +80,7 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
     timeoutMs: 300_000,
     resultTtlMs: 30 * 60_000
   },
-  // Downloads: até 3 em paralelo; o teto por dono evita que uma chave
+  // Downloads: até 3 em paralelo; o teto por dono evita que um usuário
   // monopolize os workers.
   download: {
     concurrency: 3,
@@ -91,7 +93,7 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
 
 const SWEEP_INTERVAL_MS = 60_000;
 
-/** Hash opaco do dono: SHA-256 da chave de API (ou do identificador de sessão). */
+/** Hash opaco do dono: SHA-256 do identificador informado (ex.: `user:<id>`). */
 export function hashOwnerKey(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
@@ -122,10 +124,13 @@ export class JobQueue {
     return this.configs[type];
   }
 
-  /** Enfileira um trabalho. 429 real quando a fila está cheia ou o dono já tem o máximo ativo. */
-  submit(type: JobType, ownerKeyHash: string, executor: JobExecutor): JobPublicView {
+  /**
+   * Verifica se um novo trabalho cabe na fila sem enfileirar nada.
+   * 429 real quando a fila está cheia ou o dono já tem o máximo ativo.
+   * Permite validar a capacidade antes de consumir cota do plano.
+   */
+  assertCanSubmit(type: JobType, ownerKeyHash: string): void {
     const config = this.configs[type];
-    const now = Date.now();
 
     const activeForOwner = [...this.jobs.values()].filter(
       job => job.type === type && job.ownerKeyHash === ownerKeyHash && (job.status === 'queued' || job.status === 'running')
@@ -143,6 +148,12 @@ export class JobQueue {
         this.retryAfterSeconds(type)
       );
     }
+  }
+
+  /** Enfileira um trabalho. 429 real quando a fila está cheia ou o dono já tem o máximo ativo. */
+  submit(type: JobType, ownerKeyHash: string, executor: JobExecutor): JobPublicView {
+    this.assertCanSubmit(type, ownerKeyHash);
+    const now = Date.now();
 
     const record: JobRecord = {
       id: randomUUID(),
@@ -170,7 +181,23 @@ export class JobQueue {
     return this.toPublicView(record);
   }
 
-  /** Cancela um trabalho na fila ou em execução. Devolve false quando não existe ou o dono é outro. */
+  /**
+   * Lista os trabalhos do dono, do mais recente para o mais antigo.
+   * Trabalhos de outros donos nunca aparecem. O limite é validado pela
+   * rota; aqui ele só recorta o resultado já filtrado.
+   */
+  list(ownerKeyHash: string, limit: number): JobPublicView[] {
+    const own = [...this.jobs.values()]
+      .map((record, index) => ({ record, index }))
+      .filter(({ record }) => record.ownerKeyHash === ownerKeyHash);
+    for (const { record } of own) this.expireIfDue(record);
+    // Mais recente primeiro; o índice de inserção desempata trabalhos
+    // criados no mesmo milissegundo.
+    own.sort((a, b) => b.record.queuedAt - a.record.queuedAt || b.index - a.index);
+    return own.slice(0, limit).map(({ record }) => this.toPublicView(record));
+  }
+
+  /** Cancela um trabalho na fila ou em execução. Devolve undefined quando não existe ou o dono é outro. */
   cancel(id: string, ownerKeyHash: string): JobPublicView | undefined {
     const record = this.jobs.get(id);
     if (!record || record.ownerKeyHash !== ownerKeyHash) return undefined;

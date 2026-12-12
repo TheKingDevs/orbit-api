@@ -11,6 +11,11 @@ export interface AuthUser {
   limit: number | null;
   limitPeriod: "day" | "month";
   planExpiresAt: string | null;
+  /** Saldo pago acumulativo preservado na conta. */
+  requestCredits?: number;
+  creditExpiresAt?: string | null;
+  /** Restante real; null quando ilimitado. */
+  remainingRequests?: number | null;
   isSuspended: boolean;
   suspensionType: "temporary" | null;
   suspensionReason: string;

@@ -7,7 +7,7 @@ import DashboardHome from "@components/dashboard/DashboardHome";
 
 export default function DashboardPageClient() {
   const { user } = useAuth();
-  const { apiKey, loading, error } = useApiKey();
+  const { apiKey, loading, error, rotateApiKey } = useApiKey();
   const [revealed, setRevealed] = useState(false);
 
   return (
@@ -18,6 +18,7 @@ export default function DashboardPageClient() {
         keyError={error}
         revealed={revealed}
         onToggleReveal={() => setRevealed((value) => !value)}
+        onRotateApiKey={rotateApiKey}
         plan={user?.plan}
         role={user?.role}
         dailyRequests={user?.dailyRequests}
@@ -26,6 +27,9 @@ export default function DashboardPageClient() {
         limit={user?.limit}
         limitPeriod={user?.limitPeriod}
         planExpiresAt={user?.planExpiresAt}
+        requestCredits={user?.requestCredits}
+        creditExpiresAt={user?.creditExpiresAt}
+        remainingRequests={user?.remainingRequests}
       />
     </div>
   );

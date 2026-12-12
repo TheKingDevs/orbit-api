@@ -2,7 +2,6 @@ import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import { ForbiddenError, InvalidParameterError, NotFoundError } from '@errors/index';
 import type { PlanType, UserRole } from '@models/User';
 import { db, BASIC_MONTHLY_LIMIT, FREE_DAILY_LIMIT } from '@utils/db.util';
-import { addOneCalendarMonth } from '@utils/plan.util';
 import { normalizeEmail } from '@utils/dataCrypto.util';
 
 const plans = new Set<PlanType>(['free', 'basic', 'gold']);
@@ -22,6 +21,9 @@ function serializeUser(user: NonNullable<ReturnType<typeof db.findById>>) {
     role: current.role,
     plan: current.plan,
     planExpiresAt: current.planExpiresAt ?? null,
+    requestCredits: db.getPlanBalance(current).requestCredits,
+    creditExpiresAt: db.getPlanBalance(current).creditExpiresAt,
+    remainingRequests: db.getPlanBalance(current).remainingRequests,
     isSuspended: Boolean(current.isSuspended),
     suspensionType: current.isSuspended ? current.suspensionType ?? 'permanent' : null,
     suspendedUntil: current.isSuspended && current.suspensionType === 'temporary' ? current.suspendedUntil ?? null : null,
@@ -30,6 +32,8 @@ function serializeUser(user: NonNullable<ReturnType<typeof db.findById>>) {
     monthlyRequests: current.monthlyRequests,
     requestsUsed: current.plan === 'free' ? current.dailyRequests : current.monthlyRequests,
     limit: current.plan === 'free' ? FREE_DAILY_LIMIT : current.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,
+    apiKeyRotatedAt: current.apiKeyRotatedAt ?? null,
+    apiKeyRotationCount: current.apiKeyRotationCount ?? 0,
     apiKey: current.apiKey
   };
 }
@@ -67,22 +71,26 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
     target.email = email;
   }
 
+  let planChange: { plan: PlanType; planExpiresAt?: string } | undefined;
   if (body.plan !== undefined) {
     if (!plans.has(body.plan)) throw new InvalidParameterError('Plano inválido.');
-    target.plan = body.plan;
-    if (body.plan === 'free') {
-      target.planExpiresAt = undefined;
-    } else if (typeof body.planExpiresAt === 'string' && body.planExpiresAt) {
+    if (body.plan !== 'free' && typeof body.planExpiresAt === 'string' && body.planExpiresAt) {
       const expiry = new Date(body.planExpiresAt);
       if (Number.isNaN(expiry.getTime())) throw new InvalidParameterError('Data de validade inválida.');
-      target.planExpiresAt = expiry.toISOString();
-    } else if (!target.planExpiresAt || Date.parse(target.planExpiresAt) <= Date.now()) {
-      target.planExpiresAt = addOneCalendarMonth().toISOString();
+      planChange = { plan: body.plan, planExpiresAt: expiry.toISOString() };
+    } else {
+      planChange = { plan: body.plan };
     }
   } else if (typeof body.planExpiresAt === 'string') {
     const expiry = new Date(body.planExpiresAt);
     if (Number.isNaN(expiry.getTime())) throw new InvalidParameterError('Data de validade inválida.');
     target.planExpiresAt = expiry.toISOString();
+    if ((target.requestCredits ?? 0) > 0 && expiry.getTime() > Date.now()) {
+      const creditExpiry = target.creditExpiresAt ? Date.parse(target.creditExpiresAt) : NaN;
+      if (!Number.isFinite(creditExpiry) || expiry.getTime() > creditExpiry) {
+        target.creditExpiresAt = expiry.toISOString();
+      }
+    }
   }
 
   if (body.role !== undefined) {
@@ -112,11 +120,6 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
       target.suspensionReason = undefined;
     }
   }
-  if (body.rotateApiKey === true) {
-    const nextKey = db.generateApiKey();
-    target.apiKey = nextKey;
-    target.token = nextKey;
-  }
   for (const field of ['dailyRequests', 'monthlyRequests'] as const) {
     if (body[field] !== undefined) {
       const value = Number(body[field]);
@@ -125,6 +128,32 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
     }
   }
 
-  await db.saveUser(target);
-  return Response.json({ success: true, user: serializeUser(target) }, { headers: { 'Cache-Control': 'no-store' } });
+  if (body.requestCredits !== undefined) {
+    const value = Number(body.requestCredits);
+    if (!Number.isSafeInteger(value) || value < 0) throw new InvalidParameterError('Valor inválido para requestCredits.');
+    target.requestCredits = value;
+    if (value > 0 && !target.creditExpiresAt) {
+      target.creditExpiresAt = target.planExpiresAt && Date.parse(target.planExpiresAt) > Date.now()
+        ? target.planExpiresAt
+        : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    }
+  }
+
+  if (planChange) {
+    await db.applyPlanChange(target, planChange.plan, { planExpiresAt: planChange.planExpiresAt });
+  } else {
+    await db.saveUser(target);
+  }
+
+  if (body.rotateApiKey === true) {
+    // Mesmo método/auditoria da rotação do próprio usuário, sem cooldown:
+    // rotação administrativa é ação de emergência. canManage e a proibição
+    // de gerenciar a si mesmo já foram verificados acima. A rotação vem
+    // depois de salvar os demais campos para a cópia antiga nunca
+    // ressuscitar a chave revogada.
+    await db.rotateApiKey(target.id, actor.id, { bypassCooldown: true });
+  }
+
+  const current = db.findById(target.id) ?? target;
+  return Response.json({ success: true, user: serializeUser(current) }, { headers: { 'Cache-Control': 'no-store' } });
 }

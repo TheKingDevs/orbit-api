@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Icon } from "@components/dashboard/icons";
+import { ApiError } from "@lib/auth/http";
 import { useCurrentTimestamp } from "@lib/useCurrentTimestamp";
 
 const CHANNEL_URL = process.env.NEXT_PUBLIC_WHATSAPP_CHANNEL_URL;
@@ -24,6 +25,7 @@ interface DashboardHomeProps {
   keyError: boolean;
   revealed: boolean;
   onToggleReveal: () => void;
+  onRotateApiKey: () => Promise<string>;
   plan: string | undefined;
   role: string | undefined;
   dailyRequests: number | undefined;
@@ -32,6 +34,9 @@ interface DashboardHomeProps {
   limit: number | null | undefined;
   limitPeriod: "day" | "month" | undefined;
   planExpiresAt: string | null | undefined;
+  requestCredits: number | undefined;
+  creditExpiresAt: string | null | undefined;
+  remainingRequests: number | null | undefined;
 }
 
 function planLabel(plan: string | undefined): string {
@@ -52,6 +57,7 @@ export default function DashboardHome({
   keyError,
   revealed,
   onToggleReveal,
+  onRotateApiKey,
   plan,
   role,
   dailyRequests,
@@ -59,7 +65,10 @@ export default function DashboardHome({
   requestsUsed: sessionRequestsUsed,
   limit,
   limitPeriod,
-  planExpiresAt: sessionPlanExpiresAt
+  planExpiresAt: sessionPlanExpiresAt,
+  requestCredits,
+  creditExpiresAt,
+  remainingRequests: sessionRemainingRequests
 }: DashboardHomeProps) {
   const currentTimestamp = useCurrentTimestamp();
   const currentPlan = plan;
@@ -69,17 +78,36 @@ export default function DashboardHome({
     currentPlan === "free" ? dailyRequests ?? 0 : monthlyRequests ?? 0
   );
   const requestLimit = limit ?? null;
+  const credits = requestCredits ?? 0;
+  // Restante real vindo do servidor: Basic é o saldo acumulativo
+  // (pode passar de 1.500 na renovação); Free é a cota diária
+  // restante mais o saldo pago; Gold é ilimitado.
   const remainingRequests =
-    requestLimit === null ? null : Math.max(0, requestLimit - usedRequests);
+    sessionRemainingRequests ??
+    (requestLimit === null
+      ? null
+      : currentPlan === "basic"
+        ? credits
+        : Math.max(0, requestLimit - usedRequests) + credits);
   const label = planLabel(currentPlan);
   const requestsLabel =
-    requestLimit === null ? "Ilimitado" : `${remainingRequests ?? 0}/${requestLimit}`;
+    requestLimit === null
+      ? "Ilimitado"
+      : currentPlan === "basic"
+        ? `${(remainingRequests ?? 0).toLocaleString("pt-BR")} restantes`
+        : `${remainingRequests ?? 0}/${requestLimit + credits}`;
   const usagePercent =
-    requestLimit && requestLimit > 0
-      ? Math.min(100, Math.round((usedRequests / requestLimit) * 100))
-      : 0;
+    currentPlan === "basic"
+      ? Math.min(100, Math.round(((remainingRequests ?? 0) / 1500) * 100))
+      : requestLimit && requestLimit > 0
+        ? Math.min(100, Math.round((usedRequests / (requestLimit + credits)) * 100))
+        : 0;
   const canUseKey = Boolean(apiKey) && !keyError;
   const [copied, setCopied] = useState(false);
+  const [confirmingRotation, setConfirmingRotation] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [rotationError, setRotationError] = useState("");
+  const [rotationDone, setRotationDone] = useState(false);
 
   function copyToken() {
     if (!canUseKey || !apiKey) return;
@@ -91,6 +119,28 @@ export default function DashboardHome({
         setTimeout(() => setCopied(false), 2000);
       })
       .catch(() => undefined);
+  }
+
+  async function rotateKey() {
+    if (rotating) return;
+
+    setRotating(true);
+    setRotationError("");
+    setRotationDone(false);
+    try {
+      await onRotateApiKey();
+      setConfirmingRotation(false);
+      setRotationDone(true);
+      setCopied(false);
+    } catch (rotateError) {
+      setRotationError(
+        rotateError instanceof ApiError
+          ? rotateError.message
+          : "Não foi possível rotacionar a chave. Tente novamente."
+      );
+    } finally {
+      setRotating(false);
+    }
   }
 
   return (
@@ -128,7 +178,11 @@ export default function DashboardHome({
             <div>
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-sm text-zinc-400">
-                  {limitPeriod === "month" ? "Requests no mês" : "Requests hoje"}
+                  {currentPlan === "basic"
+                    ? "Saldo de requests"
+                    : limitPeriod === "month"
+                      ? "Requests"
+                      : "Requests hoje"}
                 </dt>
                 <dd className="text-sm font-semibold text-white">{requestsLabel}</dd>
               </div>
@@ -139,6 +193,22 @@ export default function DashboardHome({
                     style={{ width: `${usagePercent}%` }}
                   />
                 </div>
+              ) : null}
+              {currentPlan === "basic" ? (
+                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                  O saldo acumula na renovação: o que sobra soma aos 1.500 do novo ciclo.
+                  {creditExpiresAt
+                    ? ` Válido até ${planDateFormatter.format(new Date(creditExpiresAt))}.`
+                    : ""}
+                </p>
+              ) : credits > 0 ? (
+                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                  Inclui {credits.toLocaleString("pt-BR")} de saldo pago preservado
+                  {creditExpiresAt
+                    ? `, válido até ${planDateFormatter.format(new Date(creditExpiresAt))}`
+                    : ""}
+                  .
+                </p>
               ) : null}
             </div>
 
@@ -213,6 +283,71 @@ export default function DashboardHome({
             >
               <Icon name={revealed ? "eyeOff" : "eye"} className="h-5 w-5" />
             </button>
+          </div>
+
+          <div className="mt-4">
+            {confirmingRotation ? (
+              <div
+                role="alertdialog"
+                aria-label="Confirmar rotação da chave"
+                className="rounded-xl border border-amber-300/20 bg-amber-300/[0.05] px-4 py-3.5"
+              >
+                <p className="text-sm leading-relaxed text-amber-100/90">
+                  Rotacionar a chave? A chave atual para de funcionar{" "}
+                  <strong className="font-semibold text-amber-50">imediatamente</strong> e
+                  todas as integrações que usam a chave antiga precisarão ser atualizadas
+                  com a nova. Use isto se a sua chave vazou ou foi compartilhada sem querer.
+                </p>
+                <div className="mt-3.5 flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={rotateKey}
+                    disabled={rotating}
+                    className="flex h-10 items-center gap-1.5 rounded-xl border border-amber-300/30 bg-amber-300/[0.12] px-4 text-sm font-semibold text-amber-50 transition hover:bg-amber-300/[0.2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Icon name="refresh" className="h-4 w-4" />
+                    {rotating ? "Rotacionando..." : "Sim, rotacionar agora"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingRotation(false);
+                      setRotationError("");
+                    }}
+                    disabled={rotating}
+                    className="flex h-10 items-center rounded-xl border border-white/[0.1] px-4 text-sm font-medium text-zinc-300 transition hover:bg-white/[0.05] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingRotation(true);
+                  setRotationDone(false);
+                  setRotationError("");
+                }}
+                disabled={!canUseKey || rotating}
+                className="flex h-10 items-center gap-1.5 rounded-xl border border-white/[0.08] px-4 text-sm font-medium text-zinc-300 transition hover:border-amber-300/30 hover:bg-amber-300/[0.06] hover:text-amber-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Icon name="refresh" className="h-4 w-4" />
+                Rotacionar chave
+              </button>
+            )}
+
+            {rotationError ? (
+              <p role="alert" className="mt-3 text-sm leading-relaxed text-red-300">
+                {rotationError}
+              </p>
+            ) : null}
+            {rotationDone ? (
+              <p aria-live="polite" className="mt-3 text-sm leading-relaxed text-emerald-300">
+                Chave rotacionada. A anterior foi revogada imediatamente; atualize suas
+                integrações com a nova chave exibida acima.
+              </p>
+            ) : null}
           </div>
 
           <div className="mt-5">

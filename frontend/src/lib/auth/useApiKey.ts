@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "./http";
-import { fetchQuery, peekQuery } from "./queryCache";
-import { KeyResponse, ApiKeyState } from "@interface";
+import { fetchQuery, peekQuery, setQuery } from "./queryCache";
+import { KeyResponse, RotateKeyResponse, ApiKeyState } from "@interface";
 
 const API_KEY_CACHE_TTL_MS = 60_000;
 const API_KEY_CACHE_KEY = "user:api-key";
@@ -43,5 +43,22 @@ export function useApiKey(): ApiKeyState {
     };
   }, []);
 
-  return { apiKey, loading, error };
+  const rotateApiKey = useCallback(async (): Promise<string> => {
+    // Somente sessão (cookies + CSRF via apiFetch); a chave nunca vai na URL.
+    const data = await apiFetch<RotateKeyResponse>("/api/user/key/rotate", {
+      method: "POST",
+      body: JSON.stringify({ confirm: true })
+    });
+
+    setQuery<KeyResponse>(API_KEY_CACHE_KEY, {
+      success: true,
+      apiKey: data.apiKey
+    });
+    setApiKey(data.apiKey);
+    setError(false);
+    setLoading(false);
+    return data.apiKey;
+  }, []);
+
+  return { apiKey, loading, error, rotateApiKey };
 }
