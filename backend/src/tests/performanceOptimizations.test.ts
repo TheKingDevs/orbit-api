@@ -23,6 +23,7 @@ const originalYtDlpDownloadAudioBest = ytDlpService.downloadAudioBest;
 const originalSpotifyFetchMetadata = spotifyService.fetchTrackMetadata;
 const originalYoutubeSearch = youtubeService.search;
 const originalDownloadVideoWithAudio = ytDlpService.downloadVideoWithAudio;
+const originalDownloadAudioMp3 = ytDlpService.downloadAudioMp3;
 
 function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
@@ -57,6 +58,7 @@ afterEach(() => {
   spotifyService.fetchTrackMetadata = originalSpotifyFetchMetadata;
   youtubeService.search = originalYoutubeSearch;
   ytDlpService.downloadVideoWithAudio = originalDownloadVideoWithAudio;
+  ytDlpService.downloadAudioMp3 = originalDownloadAudioMp3;
   clearResolvedDownloadCache();
   clearSpotifyDownloadCache();
 });
@@ -279,7 +281,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
   test('áudio do YouTube entrega o arquivo baixado (referência chegava truncada)', async () => {
     globalThis.fetch = asFetch(async () => Response.json({ title: 'Áudio de teste', author_name: 'Canal' }));
-    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-audio.m4a', extension: 'm4a' as const });
+    ytDlpService.downloadAudioMp3 = async () => '/tmp/youtube-audio.mp3';
     storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'c'.repeat(32)}.${extension}`,
       path: '/tmp/youtube-audio.m4a',
@@ -295,10 +297,10 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
-    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.m4a`);
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.mp3`);
   });
 
-  test('áudio do YouTube com formato combinado baixa e extrai sem reconversão', async () => {
+  test('áudio do YouTube por link direto usa o caminho rápido do play', async () => {
     ytDlpService.resolve = async () => ({
       mediaType: 'audio',
       directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1',
@@ -307,7 +309,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
       audioOnly: false,
       protocol: 'https'
     });
-    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-test.m4a', extension: 'm4a' as const });
+    ytDlpService.downloadAudioMp3 = async () => '/tmp/youtube-test.mp3';
     storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'d'.repeat(32)}.${extension}`,
       path: '/tmp/youtube-test.m4a',
@@ -323,7 +325,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
-    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'d'.repeat(32)}.m4a`);
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'d'.repeat(32)}.mp3`);
   });
 
   test('SoundCloud HLS não usa referência: baixa o arquivo sem reconversão', async () => {
@@ -362,9 +364,9 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
   test('repetir o mesmo download devolve o arquivo em cache sem baixar de novo', async () => {
     globalThis.fetch = asFetch(async () => Response.json({ title: 'Áudio em cache', author_name: 'Canal' }));
     let downloads = 0;
-    ytDlpService.downloadAudioBest = async () => {
+    ytDlpService.downloadAudioMp3 = async () => {
       downloads += 1;
-      return { path: '/tmp/youtube-cache.m4a', extension: 'm4a' as const };
+      return '/tmp/youtube-cache.mp3';
     };
     storageService.registerLocalFile = async (_path, mediaType, extension) => ({
       filename: `${'f'.repeat(32)}.${extension}`,

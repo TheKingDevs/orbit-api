@@ -141,9 +141,18 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
     const mp4 = withUrl.filter((format: any) => format.ext === 'mp4' && (!shortSide(format) || shortSide(format) <= 1080));
     const pool = mp4.length > 0 ? mp4 : withUrl;
 
+    // Codec compatível (H.264 + AAC) de qualidade mediana ou melhor
+    // ganha de variante maior em codec de compatibilidade ruim
+    // (ex.: VP9 dentro de MP4, que muitos tocadores recusam).
+    const isCompatible = (format: any) =>
+      /^(?:avc1|h264)/i.test(String(format.vcodec)) && /^(?:mp4a|aac)/i.test(String(format.acodec));
     const combined = pool
       .filter((format: any) => hasKnownCodec(format.vcodec) && hasKnownCodec(format.acodec))
-      .sort((a: any, b: any) => shortSide(b) - shortSide(a));
+      .sort((a: any, b: any) => {
+        const compatA = isCompatible(a) && shortSide(a) >= 480 ? 1 : 0;
+        const compatB = isCompatible(b) && shortSide(b) >= 480 ? 1 : 0;
+        return compatB - compatA || shortSide(b) - shortSide(a);
+      });
     // Sem qualidade declarada, a lista vem da pior para a melhor:
     // o desempate pelo índice original escolhe a última (maior).
     const progressiveUnknown = pool
@@ -156,7 +165,11 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
       .map(({ format }: any) => format);
     const videoOnly = pool
       .filter((format: any) => hasKnownCodec(format.vcodec) && !hasKnownCodec(format.acodec))
-      .sort((a: any, b: any) => shortSide(b) - shortSide(a));
+      .sort((a: any, b: any) => {
+        const compatA = /^(?:avc1|h264)/i.test(String(a.vcodec)) && shortSide(a) >= 480 ? 1 : 0;
+        const compatB = /^(?:avc1|h264)/i.test(String(b.vcodec)) && shortSide(b) >= 480 ? 1 : 0;
+        return compatB - compatA || shortSide(b) - shortSide(a);
+      });
     const separateAudio = withUrl.some(
       (format: any) => hasKnownCodec(format.acodec) && !hasKnownCodec(format.vcodec)
     );
@@ -225,6 +238,20 @@ function toMetadata(data: any): MediaMetadata {
  * arquivo local. Usado para Facebook, SoundCloud, vídeo do Instagram e
  * como fallback de Pinterest/CapCut.
  */
+export interface AudioDownloadOptions {
+  /** Prazo total (ms) somando todas as tentativas e o fallback. */
+  deadlineMs?: number;
+  signal?: AbortSignal;
+  /** Grava o JSON de metadados ao lado do arquivo (uma extração só). */
+  writeInfoJson?: boolean;
+}
+
+function clientsFor(url: string, attempts: number): string[] {
+  if (!isYouTubeUrl(url)) return Array.from({ length: attempts }, () => 'default');
+  const sequence = [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0]];
+  return sequence.slice(0, attempts);
+}
+
 class YtDlpService {
   private readonly semaphore = new Semaphore(MAX_CONCURRENT_EXTRACTIONS);
 
@@ -299,18 +326,19 @@ class YtDlpService {
    * Último recurso: prefira downloadAudioBest, que evita a reconversão
    * quando a origem já entrega AAC.
    */
-  async downloadAudio(url: string, outputPath: string): Promise<string> {
+  async downloadAudio(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
-      // Mesma variação por requisição do YouTube: retenta o download
-      // poucas vezes antes de desistir.
+      const startedAt = Date.now();
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      const clients = clientsFor(url, 2);
+      for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
-          return await this.downloadAudioOnce(url, outputPath);
+          return await this.downloadAudioOnce(url, outputPath, clients[attempt], options, startedAt);
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
-          Logger.warning(`Download de áudio falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
-          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+          Logger.warning(`Download de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
+          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
       throw lastError;
@@ -325,33 +353,45 @@ class YtDlpService {
    * SoundCloud de ~22s para ~8s medidos. Devolve o caminho e a extensão
    * real do arquivo gerado.
    */
-  async downloadAudioFast(url: string, outputPath: string): Promise<string> {
+  async downloadAudioFast(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
+      const startedAt = Date.now();
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      const clients = clientsFor(url, 2);
+      for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
-          return await this.downloadAudioFastOnce(url, outputPath);
+          return await this.downloadAudioFastOnce(url, outputPath, clients[attempt], options, startedAt);
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
-          Logger.warning(`Download rápido de áudio falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
-          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+          Logger.warning(`Download rápido de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
+          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
       throw lastError;
     });
   }
 
-  private async downloadAudioFastOnce(url: string, outputPath: string): Promise<string> {
+  private async downloadAudioFastOnce(
+    url: string,
+    outputPath: string,
+    client: string,
+    options: AudioDownloadOptions,
+    startedAt: number
+  ): Promise<string> {
     const result = await runCommand(
       [
-        YTDLP_BIN, ...baseArgs(url),
+        YTDLP_BIN, ...baseArgs(url, client),
         '-N', '8',
-        '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
+        '-f', AUDIO_SELECTOR,
         '-x', '--audio-format', 'm4a',
-        '--retries', '3',
+        // Falha rápida (mesmo padrão do play): insistir nos mesmos
+        // fragmentos recusados só empilhava minutos sem resposta.
+        '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+        ...(options.writeInfoJson ? ['--write-info-json'] : []),
         '-o', outputPath, '--max-filesize', '200M', '--', url
       ],
-      { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+      { timeoutMs: this.attemptTimeoutMs(options, startedAt, 60_000), maxOutputBytes: 512 * 1024, signal: options.signal }
     );
 
     if (result.timedOut) {
@@ -372,30 +412,62 @@ class YtDlpService {
    * com recodificação. `tmpBase` é o caminho sem extensão; devolve o
    * arquivo gerado e sua extensão real.
    */
-  async downloadAudioBest(url: string, tmpBase: string): Promise<{ path: string; extension: 'm4a' | 'mp3' }> {
+  async downloadAudioBest(
+    url: string,
+    tmpBase: string,
+    options: AudioDownloadOptions = {}
+  ): Promise<{ path: string; extension: 'm4a' | 'mp3' }> {
+    const startedAt = Date.now();
+    const remaining = () => options.deadlineMs === undefined
+      ? undefined
+      : options.deadlineMs - (Date.now() - startedAt);
     try {
-      const produced = await this.downloadAudioFast(url, `${tmpBase}.m4a`);
+      const produced = await this.downloadAudioFast(url, `${tmpBase}.m4a`, options);
       return { path: produced, extension: 'm4a' };
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       Logger.warning('Download rápido de áudio falhou; usando MP3 com recodificação.', 'YtDlp');
     }
-    const produced = await this.downloadAudio(url, `${tmpBase}.mp3`);
+    const left = remaining();
+    if (left !== undefined && left < 8_000) {
+      throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
+    }
+    const produced = await this.downloadAudio(url, `${tmpBase}.mp3`, {
+      ...options,
+      deadlineMs: left,
+      writeInfoJson: false
+    });
     return { path: produced, extension: 'mp3' };
   }
 
-  private async downloadAudioOnce(url: string, outputPath: string): Promise<string> {
+  /** Teto de uma tentativa: o menor entre o teto próprio e o prazo total restante. */
+  private attemptTimeoutMs(options: AudioDownloadOptions, startedAt: number, capMs: number): number {
+    if (options.deadlineMs === undefined) return capMs;
+    const remaining = options.deadlineMs - (Date.now() - startedAt);
+    return Math.max(1_000, Math.min(capMs, remaining));
+  }
+
+  private async downloadAudioOnce(
+    url: string,
+    outputPath: string,
+    client: string,
+    options: AudioDownloadOptions,
+    startedAt: number
+  ): Promise<string> {
     {
       const result = await runCommand(
         [
-          YTDLP_BIN, ...baseArgs(url),
+          YTDLP_BIN, ...baseArgs(url, client),
+          '-N', '8',
+          '-f', AUDIO_SELECTOR,
           '-x', '--audio-format', 'mp3', '--audio-quality', '0',
           // Codificador no modo rápido: mesmo bitrate, metade do tempo
           // de conversão medido numa faixa de ~4min30.
           '--postprocessor-args', 'ExtractAudio:-compression_level 9',
-          '--retries', '3',
+          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+        { timeoutMs: this.attemptTimeoutMs(options, startedAt, 60_000), maxOutputBytes: 512 * 1024, signal: options.signal }
       );
 
       if (result.timedOut) {
@@ -416,12 +488,11 @@ class YtDlpService {
    * faixa de áudio AAC, que converte rápido, e não roda resolução em
    * paralelo disputando o mesmo limite de extrações.
    */
-  async downloadAudioMp3(url: string, tmpBase: string): Promise<string> {
+  async downloadAudioMp3(url: string, tmpBase: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
+      const startedAt = Date.now();
       let lastError: unknown = null;
-      const clients = isYouTubeUrl(url)
-        ? [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1]]
-        : ['default', 'default'];
+      const clients = clientsFor(url, 3);
       for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
           const result = await runCommand(
@@ -437,10 +508,10 @@ class YtDlpService {
               '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
               '-o', `${tmpBase}.mp3`, '--max-filesize', '200M', '--', url
             ],
-            // Teto por tentativa: duas tentativas de 180s deixavam a
+            // Teto por tentativa: tentativas longas deixavam a
             // requisição pendurada além de qualquer proxy. Uma faixa
             // comum baixa e converte em bem menos que isso.
-            { timeoutMs: 60_000, maxOutputBytes: 512 * 1024 }
+            { timeoutMs: this.attemptTimeoutMs(options, startedAt, 45_000), maxOutputBytes: 512 * 1024, signal: options.signal }
           );
           if (result.timedOut) {
             throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
@@ -455,6 +526,7 @@ class YtDlpService {
           }
           return produced;
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
           Logger.warning(
             `Download MP3 falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
@@ -481,15 +553,15 @@ class YtDlpService {
    * A origem recusa parte das extrações com 403 de forma
    * intermitente; cada fluxo retenta.
    */
-  async downloadVideoWithAudio(url: string, tmpBase: string): Promise<string> {
+  async downloadVideoWithAudio(url: string, tmpBase: string, options: AudioDownloadOptions = {}): Promise<string> {
     const videoPath = `${tmpBase}-video.mp4`;
     const audioPath = `${tmpBase}-audio.m4a`;
     const outputPath = `${tmpBase}.mp4`;
     const { unlinkSync } = await import('node:fs');
     try {
       await Promise.all([
-        this.downloadFormat(url, VIDEO_720_SELECTOR, videoPath),
-        this.downloadFormat(url, AUDIO_SELECTOR, audioPath)
+        this.downloadFormat(url, VIDEO_720_SELECTOR, videoPath, options),
+        this.downloadFormat(url, AUDIO_SELECTOR, audioPath, options)
       ]);
       const ffmpeg = Bun.which('ffmpeg');
       if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar o vídeo.', 502);
@@ -510,7 +582,7 @@ class YtDlpService {
   }
 
   /** Baixa um formato específico, com retentativas para o 403 intermitente. */
-  private async downloadFormat(url: string, selector: string, outputPath: string): Promise<void> {
+  private async downloadFormat(url: string, selector: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<void> {
     return this.semaphore.run(async () => {
       let lastError: unknown = null;
       // Padrão, alternativo e padrão de novo (o 403 da origem é
@@ -530,7 +602,7 @@ class YtDlpService {
               '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
               '-o', outputPath, '--max-filesize', '200M', '--', url
             ],
-            { timeoutMs: 100_000, maxOutputBytes: 512 * 1024 }
+            { timeoutMs: 70_000, maxOutputBytes: 512 * 1024, signal: options.signal }
           );
           if (result.timedOut) {
             throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
@@ -544,6 +616,7 @@ class YtDlpService {
           }
           return;
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
           Logger.warning(
             `Download de fluxo de vídeo falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
@@ -601,10 +674,10 @@ class YtDlpService {
           '-f', 'bv*+ba/b',
           '-S', 'res:720,vcodec:h264,acodec:aac',
           '--merge-output-format', 'mp4',
-          '--retries', '3',
+          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+        { timeoutMs: 90_000, maxOutputBytes: 512 * 1024 }
       );
 
       if (result.timedOut) {

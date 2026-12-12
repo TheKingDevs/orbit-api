@@ -6,6 +6,9 @@ import { TranscribeLanguage, TranscriptionResult } from '@apptypes/transcribe.ty
 import { Logger } from '@utils/logger';
 import { getTempDir } from '@utils/temp.util';
 import { transcriptionTimeoutMs, transcriptionProcessTimeoutMs } from '@utils/timeout.util';
+import { createHash } from 'crypto';
+import { availableParallelism } from 'os';
+import { TtlCache } from '@utils/ttlCache.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
 const MAX_ACTIVE_TRANSCRIPTIONS = 2;
@@ -45,10 +48,30 @@ interface WavData {
   sampleRate: number;
 }
 
+/**
+ * Cache por conteúdo (10 min): repetir o mesmo arquivo — ou resumir
+ * logo depois de transcrever — não decodifica de novo.
+ */
+const transcriptionCache = new TtlCache<TranscriptionResult>(10 * 60 * 1000, 50);
+
+export function clearTranscriptionCache(): void {
+  transcriptionCache.clear();
+}
+
 class TranscriptionServiceImpl implements ITranscriptionService {
   constructor(private readonly engine: ITranscriptionEngine = new SherpaWhisperEngine()) {}
 
+  /** Aquece o motor em segundo plano: o primeiro usuário não paga a carga do modelo. */
+  async warmUp(): Promise<void> {
+    const engine = this.engine as { warmUp?: () => Promise<void> };
+    await engine.warmUp?.();
+  }
+
   async transcribe(input: TranscriptionInput, language: TranscribeLanguage): Promise<TranscriptionResult> {
+    const cacheKey = this.cacheKey(input, language);
+    const cached = cacheKey ? transcriptionCache.get(cacheKey) : undefined;
+    if (cached) return cached;
+
     if (activeTranscriptions >= MAX_ACTIVE_TRANSCRIPTIONS) {
       throw new DangerError('O serviço de transcrição está ocupado. Tente novamente em instantes.', 503);
     }
@@ -66,7 +89,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const timeoutError = new DangerError('A transcrição excedeu o tempo limite.', 504);
     try {
-      return await Promise.race([
+      const result = await Promise.race([
         operation,
         new Promise<never>((_, reject) => {
           timeoutId = setTimeout(() => {
@@ -77,8 +100,20 @@ class TranscriptionServiceImpl implements ITranscriptionService {
           }, transcriptionTimeoutMs());
         })
       ]);
+      if (cacheKey) transcriptionCache.set(cacheKey, result);
+      return result;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  private cacheKey(input: TranscriptionInput, language: TranscribeLanguage): string | undefined {
+    try {
+      const data = input.data instanceof Uint8Array ? input.data : new Uint8Array(input.data);
+      if (data.byteLength === 0) return undefined;
+      return `${language}:${createHash('sha256').update(data).digest('hex')}`;
+    } catch {
+      return undefined;
     }
   }
 
@@ -114,11 +149,12 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     try {
       writeFileSync(inputPath, data);
 
-      if (ffprobe) {
-        await this.assertDuration(ffprobe, inputPath);
-      }
-
-      await this.convertToWav(ffmpeg, inputPath, wavPath);
+      // Análise de duração e conversão em paralelo: em série, a
+      // análise somava seu tempo inteiro antes de converter.
+      await Promise.all([
+        ffprobe ? this.assertDuration(ffprobe, inputPath) : Promise.resolve(),
+        this.convertToWav(ffmpeg, inputPath, wavPath)
+      ]);
 
       const wav = this.readWav(Buffer.from(await Bun.file(wavPath).arrayBuffer()));
 
@@ -288,6 +324,10 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 }
 
 class SherpaWhisperEngine implements ITranscriptionEngine {
+  async warmUp(): Promise<void> {
+    await this.getRecognizer();
+  }
+
   private recognizerPromise?: Promise<any>;
   private modelReady?: Promise<string>;
   private currentLanguage?: string;
@@ -358,7 +398,7 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
     const configuredThreads = Number(process.env.WHISPER_THREADS);
     const numThreads = Number.isFinite(configuredThreads) && configuredThreads > 0
       ? Math.min(8, Math.floor(configuredThreads))
-      : 2;
+      : Math.max(1, Math.min(4, availableParallelism()));
 
     return {
       featConfig: {

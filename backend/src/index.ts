@@ -12,6 +12,7 @@ import { applyCorsHeaders, handleCorsRequest } from '@middlewares/corsMiddleware
 import { getConfiguredCorsOrigins } from '@utils/cors.util';
 import { enforceAuthRateLimit } from '@utils/authRateLimit.util';
 import { billingService } from '@modules/billing/billing.service';
+import { TranscriptionService } from '@services/transcription.service';
 
 const port = Number(process.env.PORT) || 3000;
 const MAX_REQUEST_BODY_BYTES = 51 * 1024 * 1024;
@@ -109,6 +110,12 @@ async function start(): Promise<void> {
   });
 
   Logger.success(`Orbit API rodando em http://0.0.0.0:${server.port}`, 'Server');
+
+  // Aquece a transcrição em segundo plano (carga do modelo fora da
+  // primeira requisição); falha aqui não impede o serviço de subir.
+  void TranscriptionService.warmUp().catch(() => {
+    Logger.warning('Aquecimento da transcrição falhou; o motor carrega na primeira chamada.', 'Server');
+  });
 
   const shutdown = async () => {
     server.stop();

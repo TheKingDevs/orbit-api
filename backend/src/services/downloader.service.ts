@@ -16,6 +16,7 @@ import { getTempDir } from '@utils/temp.util';
 import { TtlCache, hashParams } from '@utils/ttlCache.util';
 import { parsePinterestPin } from '@utils/pinterestPin.util';
 import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
+import { cleanMetadata } from '@utils/metadata.util';
 import { join } from 'node:path';
 import { createWriteStream, unlinkSync } from 'node:fs';
 
@@ -88,6 +89,7 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     const result = await this.processDownloadInner(dto, context);
+    if (result.metadata) result.metadata = cleanMetadata(result.metadata);
     const filename = result.downloadUrl?.split('/storage/')[1];
     if (result.success && filename && result.mediaType && result.metadata) {
       const imageFilenames = result.images
@@ -138,12 +140,16 @@ class BaseDownloaderService implements IDownloaderService {
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio');
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal);
         }
 
         if (platform === 'youtube' && url) {
           const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
-          return this.downloadYouTube(url, mediaType, baseUrl, {});
+          // Link direto de áudio usa o mesmo caminho rápido do play
+          // (clientes em sequência, falha rápida): o caminho antigo
+          // empilhava tentativas longas e devolvia 502 genérico
+          // depois de mais de um minuto.
+          return this.downloadYouTube(url, mediaType, baseUrl, {}, mediaType === 'audio', context?.signal);
         }
 
         if (platform === 'tiktok') {
@@ -183,7 +189,7 @@ class BaseDownloaderService implements IDownloaderService {
         }
 
         if (platform === 'soundcloud') {
-          return this.downloadSoundCloudAudio(url || '', baseUrl);
+          return this.downloadSoundCloudAudio(url || '', baseUrl, context?.signal);
         }
 
         const pinterestMedia = platform === 'pinterest'
@@ -344,7 +350,8 @@ class BaseDownloaderService implements IDownloaderService {
     mediaType: 'video' | 'audio',
     baseUrl: string,
     fallbackMeta: MediaMetadata,
-    mp3Only = false
+    mp3Only = false,
+    signal?: AbortSignal
   ): Promise<DownloadResponseDTO> {
     if (mediaType === 'audio' && mp3Only) {
       // Play áudio entrega só o MP3 do vídeo encontrado: uma única
@@ -352,9 +359,12 @@ class BaseDownloaderService implements IDownloaderService {
       // paralelo disputando o limite de extrações.
       const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       try {
-        const produced = await ytDlpService.downloadAudioMp3(videoUrl, tmpBase);
+        const [produced, oembedMeta] = await Promise.all([
+          ytDlpService.downloadAudioMp3(videoUrl, tmpBase, { signal }),
+          fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
+        ]);
         const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
-        return this.audioResponse(baseUrl, stored, fallbackMeta);
+        return this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
       } catch (error) {
         Logger.warning(
           `Download MP3 falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
@@ -392,11 +402,12 @@ class BaseDownloaderService implements IDownloaderService {
     try {
       const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       const [produced, oembedMeta] = await Promise.all([
-        ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase),
+        ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase, { signal }),
         fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
       ]);
-      const meta = this.mergeMeta(oembedMeta, fallbackMeta);
+      let meta = this.mergeMeta(oembedMeta, fallbackMeta);
       const stored = await storageService.registerLocalFile(produced, 'video', 'mp4');
+      if (!meta.duration) meta = { ...meta, duration: await this.probeStoredDuration(stored) };
       return {
         success: true,
         message: this.successMessage('video'),
@@ -438,8 +449,30 @@ class BaseDownloaderService implements IDownloaderService {
     }
   }
 
+  /** Duração real do arquivo baixado (metadado de consulta nem sempre traz). */
+  private async probeStoredDuration(stored: StoredMedia): Promise<number | undefined> {
+    const ffprobe = Bun.which('ffprobe');
+    if (!ffprobe) return undefined;
+    try {
+      const proc = Bun.spawn(
+        [ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', stored.path],
+        { stdout: 'pipe', stderr: 'ignore' }
+      );
+      const timeout = setTimeout(() => proc.kill(), 10_000);
+      timeout.unref?.();
+      const output = await new Response(proc.stdout).text();
+      await proc.exited;
+      clearTimeout(timeout);
+      const seconds = Number.parseFloat(output.trim());
+      return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Resposta padrão de áudio a partir do arquivo já armazenado. */
-  private audioResponse(baseUrl: string, stored: StoredMedia, meta: MediaMetadata): DownloadResponseDTO {
+  private async audioResponse(baseUrl: string, stored: StoredMedia, meta: MediaMetadata): Promise<DownloadResponseDTO> {
+    if (!meta.duration) meta = { ...meta, duration: await this.probeStoredDuration(stored) };
     return {
       success: true,
       message: this.successMessage('audio'),
@@ -465,7 +498,7 @@ class BaseDownloaderService implements IDownloaderService {
     // de vídeo/áudio lentos) deixava a requisição pendurada por 4 min
     // ou mais. Estourado o prazo, devolve 502 rápido; o trabalho em
     // andamento continua em segundo plano e limpa seus temporários.
-    const MIRROR_BUDGET_MS = 60_000;
+    const MIRROR_BUDGET_MS = 45_000;
     const startedAt = Date.now();
     const elapsed = () => `${Date.now() - startedAt}ms`;
     const timeout = new Promise<never>((_, reject) => {
@@ -589,7 +622,7 @@ class BaseDownloaderService implements IDownloaderService {
       if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
         throw new DangerError('O download da mídia excedeu o tempo limite.', 504);
       }
-      throw error;
+      throw new WarningError('Não foi possível baixar a mídia agora. Tente novamente em instantes.', 502);
     }
     if (!response.ok || !response.body) {
       throw new WarningError(`Falha ao baixar a mídia (HTTP ${response.status}).`, 502);
@@ -793,7 +826,8 @@ class BaseDownloaderService implements IDownloaderService {
     }
   }
 
-  private videoResponse(baseUrl: string, stored: StoredMedia, metadata: MediaMetadata): DownloadResponseDTO {
+  private async videoResponse(baseUrl: string, stored: StoredMedia, metadata: MediaMetadata): Promise<DownloadResponseDTO> {
+    if (!metadata.duration) metadata = { ...metadata, duration: await this.probeStoredDuration(stored) };
     return {
       success: true,
       message: this.successMessage('video'),
@@ -1009,21 +1043,19 @@ class BaseDownloaderService implements IDownloaderService {
     }
   }
 
-  private async downloadSoundCloudAudio(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
+  private async downloadSoundCloudAudio(url: string, baseUrl: string, signal?: AbortSignal): Promise<DownloadResponseDTO> {
     // Os links de stream do SoundCloud são listas HLS (não o arquivo):
-    // não há entrega por referência aqui. O áudio é baixado agora, sem
-    // reconversão quando a origem já entrega AAC (.m4a) e com os
-    // fragmentos em paralelo — ~8s medidos, contra ~22s do MP3
-    // recodificado; o MP3 segue como fallback se a extração rápida
-    // falhar.
+    // não há entrega por referência aqui. Uma extração só baixa o
+    // áudio (fragmentos em paralelo, sem reconversão quando a origem
+    // já entrega AAC) e grava os metadados ao lado — antes uma segunda
+    // extração em paralelo disputava o limite e somava segundos.
     const tmpBase = join(getTempDir(), `soundcloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    const [metadata, produced] = await Promise.all([
-      ytDlpService.resolve(url, 'audio').then(
-        resolved => resolved.metadata,
-        () => ({ title: 'SoundCloud Audio', duration: 0, author: 'SoundCloud' }) as MediaMetadata
-      ),
-      ytDlpService.downloadAudioBest(url, tmpBase)
-    ]);
+    const produced = await ytDlpService.downloadAudioBest(url, tmpBase, {
+      deadlineMs: 90_000,
+      signal,
+      writeInfoJson: true
+    });
+    const metadata = await this.readInfoJsonMetadata(`${tmpBase}.info.json`);
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
       success: true,
@@ -1032,12 +1064,29 @@ class BaseDownloaderService implements IDownloaderService {
       downloadUrl: `${baseUrl}/storage/${stored.filename}`,
       thumbnail: metadata.thumbnail,
       metadata: {
-        title: metadata.title || 'SoundCloud Audio',
-        duration: metadata.duration || 0,
-        author: metadata.author || 'SoundCloud',
+        title: metadata.title,
+        duration: metadata.duration,
+        author: metadata.author,
         thumbnail: metadata.thumbnail
       }
     };
+  }
+
+  /** Metadados reais gravados pela própria extração (sem segunda chamada). */
+  private async readInfoJsonMetadata(infoPath: string): Promise<MediaMetadata> {
+    try {
+      const { readFileSync, unlinkSync } = await import('node:fs');
+      const data = JSON.parse(readFileSync(infoPath, 'utf8')) as Record<string, unknown>;
+      try { unlinkSync(infoPath); } catch { /* já removido */ }
+      return {
+        title: typeof data.title === 'string' ? data.title : undefined,
+        duration: typeof data.duration === 'number' && data.duration > 0 ? Math.round(data.duration) : undefined,
+        author: typeof data.uploader === 'string' ? data.uploader : undefined,
+        thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : undefined
+      };
+    } catch {
+      return {};
+    }
   }
 
   /**
@@ -1084,9 +1133,9 @@ class BaseDownloaderService implements IDownloaderService {
     if (!pin.imageUrl && !pin.gifUrl && !pin.videoUrl) return undefined;
 
     const metadata: MediaMetadata = {
-      title: pin.title || 'Pinterest Media',
-      duration: pin.videoDuration || 0,
-      author: 'Pinterest',
+      title: pin.title,
+      duration: pin.videoDuration,
+      author: pin.author,
       thumbnail: pin.imageUrl
     };
 
