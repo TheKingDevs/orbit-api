@@ -821,6 +821,36 @@ export const DOCS: ApiDoc[] = [
     ]
   },
   {
+    slug: ["conta", "saldo"],
+    section: "Conta",
+    title: "Saldo e plano",
+    description:
+      "Devolve o plano atual, o uso e o saldo real de requisições da conta, sem consumir cota. O saldo pago é acumulativo: renovar ou trocar de plano soma o novo ciclo ao saldo que ainda restava (ex.: 50 restantes + 1.500 do novo ciclo = 1.550), com teto de 15.000 créditos e validade própria do saldo. No plano gratuito, a cota diária é usada primeiro e o saldo pago cobre o excedente; no plano ilimitado, o saldo fica preservado sem ser consumido.",
+    method: "GET",
+    path: "/api/user/balance",
+    cost: "0 requests",
+    params: [TOKEN_PARAM]
+  },
+  {
+    slug: ["conta", "rotacionar-chave"],
+    section: "Conta",
+    title: "Rotacionar chave de API",
+    description:
+      "Gera uma chave nova e revoga a anterior imediatamente, para o caso de vazamento. Exige sessão autenticada no painel (a chave de API sozinha não rotaciona, para quem obteve a chave vazada não trancar o dono para fora) e confirmação no corpo. A chave nova é devolvida uma única vez nesta resposta; guarde em local seguro e atualize suas integrações. Intervalo mínimo de 60 segundos entre rotações pelo próprio usuário. No painel, a ação fica junto da chave exibida.",
+    method: "POST",
+    path: "/api/user/key/rotate",
+    cost: "0 requests",
+    example: { confirm: "true" },
+    params: [
+      {
+        name: "confirm",
+        type: "boolean",
+        required: true,
+        description: "Confirmação obrigatória no corpo JSON: { \"confirm\": true }. Sem ela, a resposta é 422 e a chave atual continua válida."
+      }
+    ]
+  },
+  {
     slug: ["image-ai", "ocr"],
     section: "Image AI",
     title: "OCR de imagem",

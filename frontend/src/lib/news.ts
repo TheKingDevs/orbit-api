@@ -13,6 +13,21 @@ export interface NewsEntry {
 export const NEWS: NewsEntry[] = [
   {
     date: "12 de dezembro de 2026",
+    version: "2.6.0",
+    title: "Jobs em um endpoint só, rotação de chave e saldo que acumula",
+    summary:
+      "A versão 2.6.0 junta os trabalhos assíncronos em um único endereço, permite revogar uma chave vazada na hora e faz o saldo de requisições acumular na renovação em vez de ser perdido.",
+    items: [
+      "Endpoint único de trabalhos: POST /api/jobs cria com type 'image' ou 'download' e responde 202 na hora; GET /api/jobs lista os seus trabalhos e GET/DELETE /api/jobs/:id consulta ou cancela qualquer um deles, com estado, posição na fila e tempos reais — sem porcentagem inventada. Os endereços antigos por recurso foram removidos e respondem 410 apontando para o novo.",
+      "Só a criação consome 1 requisição: listar, consultar e cancelar não consomem cota, e parâmetro inválido (422) ou fila cheia (429) também não. Os trabalhos pertencem à conta, então sessão e chave veem os mesmos trabalhos.",
+      "Rotação de chave de API: no painel, junto da chave exibida, ou por POST /api/user/key/rotate com sessão autenticada e confirmação. A chave anterior para de funcionar imediatamente (a antiga passa a receber 401) e a nova é mostrada uma única vez na resposta. A chave sozinha não consegue rotacionar.",
+      "Saldo acumulativo: renovar ou trocar de plano soma o novo ciclo ao saldo que restava — 50 restantes + 1.500 do novo ciclo = 1.550 requisições, validadas ao vivo. Teto de 15.000 créditos, validade própria do saldo e, no plano ilimitado, o saldo fica preservado sem ser consumido.",
+      "GET /api/user/balance passa a devolver também requestCredits e creditExpiresAt, com remainingRequests já somando cota diária gratuita e saldo pago quando aplicável. O painel e a página da conta mostram o saldo real, ex.: '1.550 restantes'.",
+      "Avatar padrão do cartão de boas-vindas corrigido também em ambiente sem fontes do sistema: a inicial do nome agora usa a fonte que acompanha a plataforma."
+    ]
+  },
+  {
+    date: "12 de dezembro de 2026",
     version: "2.5.0",
     title: "Vídeo com som, álbum e preview com mídia real",
     summary:
