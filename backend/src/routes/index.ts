@@ -69,7 +69,7 @@ export async function router(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
 
-  if (req.method === 'GET' && path === '/') {
+  if (req.method === 'GET' && (path === '/' || path === '/api' || path === '/api/')) {
     return publicWelcomeRoute();
   }
 

@@ -7,6 +7,7 @@ import { youtubeService } from '@services/youtube.service';
 
 const originalPublicBaseUrl = process.env.PUBLIC_BASE_URL;
 const originalFrontendUrl = process.env.FRONTEND_URL;
+const originalBackendUrl = process.env.BACKEND_URL;
 const originalYtSearch = devWorldBRService.ytSearch;
 const originalYoutubeSearch = youtubeService.search;
 
@@ -18,49 +19,48 @@ function restoreEnv(name: string, value: string | undefined): void {
 afterEach(() => {
   restoreEnv('PUBLIC_BASE_URL', originalPublicBaseUrl);
   restoreEnv('FRONTEND_URL', originalFrontendUrl);
+  restoreEnv('BACKEND_URL', originalBackendUrl);
   devWorldBRService.ytSearch = originalYtSearch;
   youtubeService.search = originalYoutubeSearch;
 });
 
 describe('origem pública dos links de storage', () => {
-  test('prioriza PUBLIC_BASE_URL configurada', () => {
+  test('prioriza BACKEND_URL (caminho direto do backend)', () => {
+    process.env.BACKEND_URL = 'https://orbit-api-7z21.onrender.com/';
     process.env.PUBLIC_BASE_URL = 'https://0rbit-api.vercel.app/';
-    delete process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://0rbit-api.vercel.app';
 
-    const req = new Request('http://orbit-api-7z21.onrender.com/api/download/ytdl_audio');
-    const base = resolvePublicBaseUrl(req, new URL(req.url));
+    const req = new Request('https://0rbit-api.vercel.app/api/download/ytdl_audio');
+    const base = resolvePublicBaseUrl(req, new URL('https://orbit-api-7z21.onrender.com/api/download/ytdl_audio'));
 
-    expect(base).toBe('https://0rbit-api.vercel.app');
+    expect(base).toBe('https://orbit-api-7z21.onrender.com');
+    delete process.env.BACKEND_URL;
   });
 
-  test('usa a origem encaminhada pelo proxy do frontend', () => {
-    delete process.env.PUBLIC_BASE_URL;
-    delete process.env.FRONTEND_URL;
+  test('PUBLIC_BASE_URL igual ao domínio do site não monta link de download', () => {
+    delete process.env.BACKEND_URL;
+    process.env.PUBLIC_BASE_URL = 'https://0rbit-api.vercel.app';
+    process.env.FRONTEND_URL = 'https://0rbit-api.vercel.app';
 
-    const req = new Request('http://orbit-api-7z21.onrender.com/api/download/ytdl_audio', {
-      headers: { 'x-public-base-url': 'https://0rbit-api.vercel.app' }
+    const req = new Request('https://orbit-api-7z21.onrender.com/api/download/ytdl_audio', {
+      headers: { 'x-forwarded-host': '0rbit-api.vercel.app', 'x-forwarded-proto': 'https' }
     });
     const base = resolvePublicBaseUrl(req, new URL(req.url));
 
-    expect(base).toBe('https://0rbit-api.vercel.app');
+    expect(base).toBe('https://orbit-api-7z21.onrender.com');
   });
 
-  test('usa x-forwarded-host e x-forwarded-proto quando não há header dedicado', () => {
-    delete process.env.PUBLIC_BASE_URL;
-    delete process.env.FRONTEND_URL;
+  test('PUBLIC_BASE_URL diferente do site continua valendo', () => {
+    delete process.env.BACKEND_URL;
+    process.env.PUBLIC_BASE_URL = 'https://api.exemplo.com';
+    process.env.FRONTEND_URL = 'https://0rbit-api.vercel.app';
 
-    const req = new Request('http://orbit-api-7z21.onrender.com/api/download/ytdl_audio', {
-      headers: {
-        'x-forwarded-host': '0rbit-api.vercel.app',
-        'x-forwarded-proto': 'https'
-      }
-    });
-    const base = resolvePublicBaseUrl(req, new URL(req.url));
-
-    expect(base).toBe('https://0rbit-api.vercel.app');
+    const req = new Request('http://localhost:3000/api/download/ytdl_audio');
+    expect(resolvePublicBaseUrl(req, new URL(req.url))).toBe('https://api.exemplo.com');
   });
 
-  test('mantém a origem local quando não há proxy', () => {
+  test('mantém a origem local quando não há configuração', () => {
+    delete process.env.BACKEND_URL;
     delete process.env.PUBLIC_BASE_URL;
     delete process.env.FRONTEND_URL;
 

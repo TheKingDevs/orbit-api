@@ -335,10 +335,17 @@ export async function generateImage(params: GenerateImageParams, options: { base
 
   await acquireGenerationSlot();
 
+  // Pede a faixa da marca a mais na altura: depois do corte, a
+  // imagem sai exatamente na dimensão pedida (antes, 512×512
+  // pedido virava 512×448 entregue).
+  const requestedHeight = params.height;
+  const upstreamHeight = requestedHeight === undefined
+    ? undefined
+    : requestedHeight + IMAGE_LIMITS.watermarkStripPx;
   const { url, headers } = buildImageUrl(params.prompt, {
     model: params.model,
     width: params.width,
-    height: params.height,
+    height: upstreamHeight,
     seed: params.seed
   });
   const { bytes, extension } = await fetchGeneratedImage(url, headers, options.signal);
@@ -348,12 +355,32 @@ export async function generateImage(params: GenerateImageParams, options: { base
     const rawPath = join(workdir, `raw.${extension}`);
     await writeFile(rawPath, bytes);
     const { width: rawWidth, height: rawHeight } = await probeImageDimensions(rawPath);
-    const finalPath = join(workdir, `final.${extension}`);
-    const finalHeight = await removeWatermarkStrip(rawPath, finalPath, rawHeight, extension);
+    const croppedPath = join(workdir, `cropped.${extension}`);
+    const croppedHeight = await removeWatermarkStrip(rawPath, croppedPath, rawHeight, extension);
+
+    // Dimensão pedida é contrato: se a origem devolveu outro tamanho
+    // (teto dela, arredondamento), ajusta para o pedido exato.
+    let finalPath = croppedPath;
+    let finalWidth = rawWidth;
+    let finalHeight = croppedHeight;
+    const targetWidth = params.width ?? rawWidth;
+    const targetHeight = requestedHeight ?? croppedHeight;
+    if (targetWidth !== rawWidth || targetHeight !== croppedHeight) {
+      finalPath = join(workdir, `final.${extension}`);
+      const qualityArgs = extension === 'jpg' ? ['-q:v', '2'] : [];
+      await runFfmpeg([
+        '-i', croppedPath,
+        '-vf', `scale=${targetWidth}:${targetHeight}:flags=lanczos`,
+        ...qualityArgs,
+        finalPath
+      ]);
+      finalWidth = targetWidth;
+      finalHeight = targetHeight;
+    }
     const stored = await storageService.registerLocalFile(finalPath, 'image', extension);
     const result: GeneratedImage = {
       imageUrl: `${options.baseUrl}/storage/${stored.filename}`,
-      width: rawWidth,
+      width: finalWidth,
       height: finalHeight,
       seed: params.seed
     };

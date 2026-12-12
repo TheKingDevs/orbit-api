@@ -17,29 +17,33 @@ function toOrigin(value: string | null | undefined): string | null {
 }
 
 /**
- * Resolve a origem pública usada em links de storage.
+ * Resolve a origem pública usada em links de download (/storage/).
  *
- * Em produção o backend normalmente roda atrás de um proxy (Vercel/Render), então
- * `url.origin` aponta para o host interno. A ordem prioriza configuração explícita
- * e, depois, headers encaminhados pelo proxy.
+ * O arquivo é servido pelo backend, então o link aponta para o
+ * caminho direto dele — nunca para o domínio do site, cujo
+ * encaminhamento impõe teto de tempo curto e desafio anti-bot
+ * intermitente e fazia o download falhar mesmo com o arquivo pronto.
+ * Ordem:
+ * 1. BACKEND_URL configurada (endereço público do próprio backend);
+ * 2. PUBLIC_BASE_URL, quando ela não é o domínio do site
+ *    (FRONTEND_URL) — em produção as duas já apontaram para o site;
+ * 3. endereço público informado pela hospedagem do backend;
+ * 4. origem da própria requisição (host que recebeu a chamada; no
+ *    encaminhamento do site, esse host já é o do backend).
+ * Cabeçalhos de encaminhamento do site são ignorados de propósito:
+ * eles apontariam o download de volta para o caminho com teto.
  */
 export function resolvePublicBaseUrl(req: Request | undefined, url: URL): string {
-  const configured =
-    toOrigin(process.env.PUBLIC_BASE_URL) ??
-    toOrigin(process.env.FRONTEND_URL);
-  if (configured) return configured;
+  void req;
+  const backend = toOrigin(process.env.BACKEND_URL);
+  if (backend) return backend;
 
-  if (req) {
-    const frontendOrigin = toOrigin(req.headers.get('x-public-base-url'));
-    if (frontendOrigin) return frontendOrigin;
+  const publicBase = toOrigin(process.env.PUBLIC_BASE_URL);
+  const frontend = toOrigin(process.env.FRONTEND_URL);
+  if (publicBase && publicBase !== frontend) return publicBase;
 
-    const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
-    if (forwardedHost) {
-      const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
-      const forwardedOrigin = toOrigin(`${forwardedProto}://${forwardedHost}`);
-      if (forwardedOrigin) return forwardedOrigin;
-    }
-  }
+  const hosted = toOrigin(process.env.RENDER_EXTERNAL_URL);
+  if (hosted) return hosted;
 
   return toOrigin(url.origin) ?? url.origin;
 }

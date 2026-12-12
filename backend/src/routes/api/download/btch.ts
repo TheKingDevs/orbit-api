@@ -2,6 +2,7 @@ import { authMiddleware } from '@middlewares/authMiddleware';
 import { InvalidParameterError } from '@errors/index';
 import { assertReadMethod, jsonResponse, readRequestParam } from '@utils/request.util';
 import { btchDownloaderService } from '@services/btchDownloader.service';
+import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import type { BtchMediaKind } from '@interface/IBtchDownloader';
 import type { BtchDownloadPlatform } from '@apptypes/download.type';
 
@@ -21,7 +22,7 @@ function downloadRoute(platform: BtchDownloadPlatform, label: string, withType: 
     authMiddleware(req);
     const value = await readRequestParam(req, url, ['url', 'link', 'URL']);
     const type = withType ? mediaKind(url, label) : 'auto';
-    return jsonResponse(await btchDownloaderService.download(platform, value, type));
+    return jsonResponse(await btchDownloaderService.download(platform, value, type, resolvePublicBaseUrl(req, url)));
   };
 }
 

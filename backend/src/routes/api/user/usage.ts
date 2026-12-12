@@ -1,8 +1,10 @@
-import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
+import { authMiddleware } from '@middlewares/authMiddleware';
 import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT } from '@utils/db.util';
 
 export async function userUsageRoute(req: Request, url: URL): Promise<Response> {
-  const user = db.refreshUserPlan(sessionAuthMiddleware(req));
+  // Mesma autenticação do saldo: sessão ou chave de API, sempre só o
+  // uso do próprio dono da credencial e sem consumir cota do plano.
+  const user = db.refreshUserPlan(authMiddleware(req, undefined, false));
   const requestedDays = Number(url.searchParams.get('days') ?? 14);
   const days = Number.isFinite(requestedDays) ? requestedDays : 14;
   const requestedPage = Number(url.searchParams.get('page') ?? 1);

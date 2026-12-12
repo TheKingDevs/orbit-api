@@ -701,8 +701,8 @@ function parseYouTube(data: unknown): YouTubeItem[] {
         image: getText(item, "imagen") ?? getText(item, "thumbnail"),
         duration: getText(item, "duracao") ?? getText(item, "duration"),
         views: asNumber(get(item, "views")) ?? asNumber(get(item, "viewCount")),
-        channel: getText(item, "autor", "nome") ?? getText(item, "channel"),
-        posted: getText(item, "postado")
+        channel: getText(item, "canal") ?? getText(item, "autor", "nome") ?? getText(item, "channel"),
+        posted: getText(item, "publicado") ?? getText(item, "published") ?? getText(item, "postado")
       };
     })
     .filter((item) => item.url !== null || item.title !== "Vídeo sem título");

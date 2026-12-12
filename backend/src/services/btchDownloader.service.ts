@@ -7,6 +7,9 @@ import type { TrustedPlatform } from '@utils/urlSecurity.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
+import { storageService } from '@services/storage.service';
+import { cobaltService } from '@services/cobalt.service';
+import { cleanMetadata } from '@utils/metadata.util';
 
 type DownloaderName = 'threads' | 'gdrive' | 'twitter';
 type DownloaderDefinition = { label: string; platform: TrustedPlatform; method: DownloaderName; endpoint: string };
@@ -104,9 +107,27 @@ function providerFailure(response: unknown): string | undefined {
  */
 function extractDriveFileId(rawUrl: string): string | undefined {
   const match =
-    rawUrl.match(/\/file\/d\/([A-Za-z0-9_-]+)/)
+    rawUrl.match(/\/(?:file|document|spreadsheets|presentation|drawings|forms)\/d\/([A-Za-z0-9_-]+)/)
     ?? rawUrl.match(/[?&]id=([A-Za-z0-9_-]+)/);
   return match?.[1];
+}
+
+/**
+ * Documento nativo (documento/planilha/apresentação) não baixa pelo
+ * link de arquivo: a exportação pública entrega o arquivo de verdade
+ * (PDF/XLSX). Devolve o tipo e a URL de exportação, ou undefined
+ * para arquivo comum.
+ */
+export function driveNativeExport(rawUrl: string): { kind: string; exportUrl: string; extension: string } | undefined {
+  const match = rawUrl.match(/\/(document|spreadsheets|presentation|drawings)\/d\/([A-Za-z0-9_-]+)/);
+  if (!match) return undefined;
+  const [, kind, fileId] = match;
+  const format = kind === 'spreadsheets' ? 'xlsx' : 'pdf';
+  return {
+    kind,
+    exportUrl: `https://docs.google.com/${kind}/d/${fileId}/export?format=${format}`,
+    extension: format
+  };
 }
 
 /**
@@ -117,6 +138,49 @@ function extractDriveFileId(rawUrl: string): string | undefined {
  * Usado como fallback quando o provedor secundário falha (502/503/504).
  */
 async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, unknown>> {
+  const native = driveNativeExport(rawUrl);
+  if (native) {
+    // Confirma que a exportação pública responde arquivo (documento
+    // privado devolve página de login): sem acesso, erro direto
+    // dizendo o que fazer, nunca 502 genérico.
+    try {
+      const probe = await fetchSafeUrl(native.exportUrl, {
+        method: 'HEAD',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        },
+        signal: AbortSignal.timeout(20_000)
+      });
+      const contentType = probe.headers.get('content-type') ?? '';
+      if (!probe.ok || contentType.includes('text/html')) {
+        throw new WarningError(
+          'Este documento não está público. Compartilhe como "qualquer pessoa com o link" ou exporte o arquivo e envie o link do arquivo exportado.',
+          422
+        );
+      }
+      const disposition = probe.headers.get('content-disposition') ?? '';
+      const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+      return {
+        status: true,
+        name: nameMatch?.[1]
+          ? decodeURIComponent(nameMatch[1].replace(/"/g, ''))
+          : `documento.${native.extension}`,
+        size: probe.headers.get('content-length')
+          ? Number(probe.headers.get('content-length'))
+          : undefined,
+        download: native.exportUrl,
+        url: native.exportUrl
+      };
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      throw new WarningError(
+        'Não foi possível exportar este documento agora. Confira se ele está compartilhado como "qualquer pessoa com o link" e tente novamente.',
+        502
+      );
+    }
+  }
+
   const fileId = extractDriveFileId(rawUrl);
   if (!fileId) {
     throw new DangerError('Não foi possível identificar o arquivo do Google Drive.', 400);
@@ -201,6 +265,62 @@ export interface NormalizedMediaItem {
   type: 'video' | 'image' | 'gif';
   url: string;
   thumbnail?: string;
+  width?: number;
+  height?: number;
+  hasAudio?: boolean;
+}
+
+/**
+ * Melhor variante de vídeo entre as listadas (exportada para testes):
+ * com faixa de áudio primeiro e, entre elas, a maior sem passar de
+ * 1080 no lado menor. A escolha antiga pegava a primeira URL da
+ * lista — medida em 400×300 e sem som.
+ */
+export function pickBestVideoVariant(variants: NormalizedMediaItem[]): NormalizedMediaItem | undefined {
+  const videos = variants.filter(item => item.type === 'video');
+  if (videos.length === 0) return undefined;
+  const shortSide = (item: NormalizedMediaItem) => {
+    const width = item.width || 0;
+    const height = item.height || 0;
+    return width > 0 && height > 0 ? Math.min(width, height) : Math.max(width, height);
+  };
+  return [...videos].sort((a, b) => {
+    const audioA = a.hasAudio === false ? 0 : 1;
+    const audioB = b.hasAudio === false ? 0 : 1;
+    if (audioA !== audioB) return audioB - audioA;
+    const sideA = shortSide(a);
+    const sideB = shortSide(b);
+    const scoreA = sideA > 1080 ? 1080 - (sideA - 1080) : sideA;
+    const scoreB = sideB > 1080 ? 1080 - (sideB - 1080) : sideB;
+    return scoreB - scoreA;
+  })[0];
+}
+
+function variantItems(entry: Record<string, unknown>): NormalizedMediaItem[] {
+  const lists = [entry.variants, entry.formats, entry.video_versions, entry.videoVersions]
+    .filter(Array.isArray) as unknown[][];
+  const items: NormalizedMediaItem[] = [];
+  for (const list of lists) {
+    for (const raw of list) {
+      const variant = asRecord(raw);
+      const url = asHttpUrl(variant.url) ?? asHttpUrl(variant.download);
+      if (!url) continue;
+      items.push({
+        type: 'video',
+        url,
+        width: Number(variant.width) || undefined,
+        height: Number(variant.height) || undefined,
+        hasAudio: variant.has_audio === false || variant.hasAudio === false
+          || variant.acodec === 'none' || variant.audio === false
+          ? false
+          : variant.has_audio === true || variant.hasAudio === true
+            || (typeof variant.acodec === 'string' && variant.acodec !== 'none')
+            ? true
+            : undefined
+      });
+    }
+  }
+  return items;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -276,22 +396,45 @@ export function normalizeThreadsResponse(
   type: BtchMediaKind = 'auto'
 ): Record<string, unknown> {
   const items: NormalizedMediaItem[] = [];
-  const push = (kind: unknown, value: unknown, thumbnail?: unknown) => {
+  const push = (kind: unknown, value: unknown, thumbnail?: unknown, extra?: Partial<NormalizedMediaItem>) => {
     const url = asHttpUrl(value);
     if (url && !items.some(item => item.url === url)) {
-      items.push({ type: mediaKindOf(kind, url), url, thumbnail: asHttpUrl(thumbnail) });
+      items.push({ type: mediaKindOf(kind, url), url, thumbnail: asHttpUrl(thumbnail), ...extra });
     }
   };
 
   push(response.type, response.video);
   push(response.type, response.image);
+  if (Array.isArray(response.videos)) {
+    for (const video of response.videos) {
+      const entry = asRecord(video);
+      const variants = variantItems(entry);
+      if (variants.length > 0) {
+        for (const variant of variants) push('video', variant.url, entry.thumbnail ?? entry.thumb, variant);
+      } else {
+        push('video', entry.url ?? entry.download ?? video, entry.thumbnail ?? entry.thumb, {
+          width: Number(entry.width) || undefined,
+          height: Number(entry.height) || undefined
+        });
+      }
+    }
+  }
   if (Array.isArray(response.images)) {
     for (const image of response.images) push('image', asRecord(image).url ?? image);
   }
   if (Array.isArray(response.media)) {
     for (const entry of response.media) {
       const item = asRecord(entry);
-      push(item.type, item.url ?? item.download, item.thumbnail ?? item.thumb);
+      const variants = variantItems(item);
+      if (variants.length > 0) {
+        for (const variant of variants) push('video', variant.url, item.thumbnail ?? item.thumb, variant);
+      } else {
+        push(item.type, item.url ?? item.download, item.thumbnail ?? item.thumb, {
+          width: Number(item.width) || undefined,
+          height: Number(item.height) || undefined,
+          hasAudio: item.has_audio === false || item.hasAudio === false ? false : undefined
+        });
+      }
     }
   }
   if (items.length === 0) push(response.type, response.download);
@@ -299,7 +442,19 @@ export function normalizeThreadsResponse(
   if (items.length === 0) {
     throw new DangerError('Não foi possível obter a mídia do Threads.', 502);
   }
-  return mediaResponse(filterMediaKind(items, type, 'Threads'), {
+
+  // Várias variantes do mesmo vídeo viram uma só: a melhor com som.
+  // Vídeos distintos de um carrossel têm dimensões/URLs próprias e
+  // são mantidos quando há mais de um item de mídia não-vídeo ou
+  // quando as variantes não trazem dimensões para comparar.
+  const videos = items.filter(item => item.type === 'video');
+  const others = items.filter(item => item.type !== 'video');
+  const best = pickBestVideoVariant(videos);
+  const collapsed = best && videos.length > 1 && videos.some(item => item.width || item.height)
+    ? [best, ...others]
+    : items;
+
+  return mediaResponse(filterMediaKind(collapsed, type, 'Threads'), {
     title: typeof response.title === 'string' ? response.title : undefined,
     creator: typeof response.creator === 'string' ? response.creator : undefined
   });
@@ -529,13 +684,96 @@ export function normalizeTwitterResponse(
 }
 
 class BtchDownloaderService implements IBtchDownloaderService {
+  /**
+   * Entrega do Threads no mesmo contrato dos demais downloads:
+   * arquivo em /storage/ (nunca URL crua da rede de mídia), mensagem,
+   * mediaType e metadados reais. Campos antigos são mantidos, mas
+   * apontando para o mesmo link padrão.
+   */
+  private async deliverThreads(
+    items: NormalizedMediaItem[],
+    type: BtchMediaKind,
+    baseUrl: string,
+    extra: { title?: string; creator?: string }
+  ): Promise<Record<string, unknown>> {
+    const filtered = filterMediaKind(items, type, 'Threads');
+    const storedItems = await Promise.all(filtered.slice(0, 20).map(async item => {
+      const stored = await storageService.registerRemote(
+        item.url,
+        item.type,
+        item.type === 'video' ? 'mp4' : item.type === 'gif' ? 'gif' : 'jpg'
+      );
+      return { ...item, url: `${baseUrl}/storage/${stored.filename}` };
+    }));
+    const first = storedItems[0];
+    const images = storedItems.filter(item => item.type !== 'video').map(item => item.url);
+    const metadata = cleanMetadata({ title: extra.title, author: extra.creator });
+    return {
+      status: true,
+      success: true,
+      message: first.type === 'video'
+        ? 'link do vídeo pronto para baixar!'
+        : first.type === 'gif'
+          ? 'gif baixado com sucesso!'
+          : 'imagem baixada com sucesso!',
+      type: first.type,
+      mediaType: first.type,
+      downloadUrl: first.url,
+      download: first.url,
+      ...(first.type === 'video' ? { video: first.url } : { image: first.url }),
+      images,
+      total: storedItems.length,
+      media: storedItems,
+      url: storedItems.map(item => ({ type: item.type, url: item.url, thumbnail: item.thumbnail })),
+      thumbnail: first.thumbnail,
+      title: extra.title,
+      creator: extra.creator,
+      metadata
+    };
+  }
+
   async download(
     platform: BtchDownloadPlatform,
     rawUrl: string | undefined | null,
-    type: BtchMediaKind = 'auto'
+    type: BtchMediaKind = 'auto',
+    baseUrl: string = ''
   ): Promise<Record<string, unknown>> {
     const downloader = DOWNLOADERS[platform];
     const url = validateSafeUrl(rawUrl, { platform: downloader.platform, fieldName: 'url' });
+
+    // Documento nativo do Drive: exportação direta, sem provedor.
+    if (platform === 'google-drive' && driveNativeExport(url)) {
+      return normalizeDriveResponse(await resolveDriveFileDirect(url), url);
+    }
+
+    // Threads: a instância própria de resolução (quando configurada)
+    // entrega a melhor variante com som; sem ela, o provedor abaixo
+    // tem as variantes filtradas pela melhor com áudio.
+    if (platform === 'threads' && cobaltService.isConfigured()) {
+      try {
+        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+        if (result.status === 'redirect' || result.status === 'tunnel') {
+          const isVideo = /\.mp4(?:[?#]|$)/i.test(result.filename || result.url);
+          const items: NormalizedMediaItem[] = [{
+            type: isVideo ? 'video' : 'image',
+            url: result.url,
+            hasAudio: isVideo ? true : undefined
+          }];
+          return this.deliverThreads(items, type, baseUrl, {});
+        }
+        if (result.status === 'picker') {
+          const items = result.picker.map(item => ({
+            type: item.type === 'photo' ? 'image' as const : item.type === 'gif' ? 'gif' as const : 'video' as const,
+            url: item.url,
+            thumbnail: item.thumb
+          }));
+          return this.deliverThreads(items, type, baseUrl, {});
+        }
+      } catch (error) {
+        if (error instanceof WarningError && error.statusCode === 422) throw error;
+        Logger.warning('Resolução externa do Threads falhou; usando provedor secundário.', 'Provedor');
+      }
+    }
 
     // X/Twitter: a resolução pública devolve texto, autor e todas as
     // mídias; o provedor secundário só entra se ela falhar (ele já
@@ -588,7 +826,14 @@ class BtchDownloaderService implements IBtchDownloaderService {
       }
 
       const clean = sanitizeResponse(response);
-      if (platform === 'threads') return normalizeThreadsResponse(clean, type);
+      if (platform === 'threads') {
+        const normalized = normalizeThreadsResponse(clean, type);
+        const items = (normalized.media as NormalizedMediaItem[] | undefined) ?? [];
+        return this.deliverThreads(items, type, baseUrl, {
+          title: typeof normalized.title === 'string' ? normalized.title : undefined,
+          creator: typeof normalized.creator === 'string' ? normalized.creator : undefined
+        });
+      }
       if (platform === 'google-drive') return normalizeDriveResponse(clean, url);
       return normalizeTwitterResponse(clean, type);
     } catch (error) {

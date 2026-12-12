@@ -132,7 +132,8 @@ describe('trabalhos de geração de imagem (POST /api/jobs type image)', () => {
     expect(data.job.id).toBeString();
     expect(data.job.type).toBe('image-generation');
     expect(data.job.status).toMatch(/^(queued|running)$/);
-    expect(typeof data.job.queuePosition).toBe('number');
+    // Posição só existe na fila; executando, é null.
+    expect(data.job.queuePosition === null || typeof data.job.queuePosition === 'number').toBe(true);
     expect(typeof data.job.queuedAt).toBe('string');
     const job = await pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
     expect(job.status).toBe('succeeded');
