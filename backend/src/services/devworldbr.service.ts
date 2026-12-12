@@ -7,7 +7,7 @@ import { firstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { youtubeService } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
-import { askTextAi } from '@services/textAi.service';
+import { askTextAi, type TextAiFlavor } from '@services/textAi.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -194,26 +194,30 @@ class DevWorldBRService implements IDevWorldBRService {
 
   /**
    * IA de texto: com a chave do provedor configurada, usa o provedor;
-   * sem chave — ou com a chave recusada por ele — usa a IA de texto
-   * alternativa (gratuita), para o recurso responder em vez de falhar
-   * por configuração. A causa real fica registrada em log.
+   * sem chave — ou se o provedor falhar — usa a cadeia de fontes
+   * gratuitas da IA de texto alternativa, para o recurso responder em
+   * vez de falhar por configuração ou limite. Causa real em log.
    */
-  private async textAi(label: string, endpoint: string, query: string | undefined | null): Promise<SdkResponse> {
+  private async textAi(
+    label: TextAiFlavor,
+    endpoint: string,
+    query: string | undefined | null
+  ): Promise<SdkResponse> {
     const text = requireText(query, 'query');
 
     if (!providerApiKey()) {
-      Logger.warning(`Chave do provedor de IA não configurada; ${label} usando a IA de texto alternativa.`, 'Provedor');
-      return { success: true, resposta: await askTextAi(text) };
+      return { success: true, resposta: await askTextAi(text, label) };
     }
 
     try {
       return await execute(label, () => providerRequest(endpoint, { query: text }));
     } catch (error) {
-      if ((error as { providerAuthFailed?: boolean })?.providerAuthFailed) {
-        Logger.warning(`Provedor recusou a chave em ${label}; usando a IA de texto alternativa.`, 'Provedor');
-        return { success: true, resposta: await askTextAi(text) };
-      }
-      throw error;
+      if (error instanceof InvalidParameterError) throw error;
+      // Qualquer falha do provedor (chave recusada, limite, tempo ou
+      // indisponibilidade) cai para a cadeia de fontes gratuitas em vez
+      // de virar erro para o usuário. A causa real fica em log.
+      Logger.warning(`Provedor de IA indisponível em ${label}; usando a IA de texto alternativa.`, 'Provedor');
+      return { success: true, resposta: await askTextAi(text, label) };
     }
   }
 
