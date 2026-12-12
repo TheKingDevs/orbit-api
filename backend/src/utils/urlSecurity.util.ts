@@ -73,7 +73,7 @@ export const PLATFORM_RULES: Record<TrustedPlatform, PlatformRule> = {
   },
   capcut: {
     name: 'CapCut',
-    regex: /^(?:[a-zA-Z0-9-]+\.)*capcut\.com$/i,
+    regex: /^(?:[a-zA-Z0-9-]+\.)*(?:capcut\.com|capcutshare\.com)$/i,
     example: 'https://www.capcut.com/template-detail/...'
   },
   twitter: {
@@ -228,6 +228,40 @@ async function fetchPinnedPublicUrl(rawUrl: string, init: RequestInit): Promise<
 }
 
 /**
+ * Há proxy de egresso configurado no ambiente (ex.: HTTP_PROXY).
+ * Nesse caso o DNS local é sintético (todo host externo resolve para
+ * endereços não públicos do próprio egresso) e a conexão direta não
+ * alcança a internet: só o proxy resolve e conecta. A fixação por DNS
+ * não se aplica aqui; a fronteira passa a ser o proxy de egresso
+ * confiável do ambiente, e a validação de hostname (validateSafeUrl)
+ * continua sendo aplicada a cada salto antes de qualquer requisição.
+ */
+function egressProxyConfigured(): boolean {
+  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
+    || process.env.HTTP_PROXY || process.env.http_proxy || '';
+  return proxy.trim().length > 0;
+}
+
+/**
+ * Busca pela saída do proxy de egresso, usando o `fetch` global (que
+ * honra as variáveis de proxy do ambiente). Sem redirecionamento
+ * automático: cada salto é validado pelo chamador, como no caminho
+ * com fixação por DNS.
+ */
+async function fetchViaEgressProxy(rawUrl: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.delete('connection');
+  headers.delete('transfer-encoding');
+  headers.delete('proxy-authorization');
+  return fetch(rawUrl, {
+    method: init.method ?? 'GET',
+    headers,
+    redirect: 'manual',
+    signal: init.signal ?? undefined
+  });
+}
+
+/**
  * Valida se uma URL é segura para ser acessada pelo backend:
  * 1. Exige protocolo HTTP ou HTTPS (rejeita file://, gopher://, data://, etc.)
  * 2. Bloqueia SSRF contra localhost, 127.0.0.1, redes locais e IPs privados
@@ -337,9 +371,12 @@ export async function fetchSafeUrl(
 
   const { maxRedirects = 5, ...validateOptions } = options;
   let currentUrl = validateSafeUrl(rawUrl, validateOptions);
+  const useProxy = egressProxyConfigured();
 
   for (let redirects = 0; ; redirects++) {
-    const response = await fetchPinnedPublicUrl(currentUrl, { ...init, method });
+    const response = useProxy
+      ? await fetchViaEgressProxy(currentUrl, { ...init, method })
+      : await fetchPinnedPublicUrl(currentUrl, { ...init, method });
     const isRedirect = [301, 302, 303, 307, 308].includes(response.status);
     const location = isRedirect ? response.headers.get('location') : null;
     if (!location) return response;

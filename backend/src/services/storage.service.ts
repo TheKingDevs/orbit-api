@@ -20,6 +20,10 @@ export interface RemoteMediaReference {
 }
 
 const STORAGE_TTL_MS = 30 * 60 * 1000;
+const STORAGE_MAX_BYTES = (() => {
+  const raw = Number(process.env.STORAGE_MAX_BYTES || 2 * 1024 * 1024 * 1024);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 2 * 1024 * 1024 * 1024;
+})();
 const STORAGE_DIR = resolve(process.cwd(), 'storage');
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
@@ -88,6 +92,50 @@ class StorageService {
     return CONTENT_TYPES[extension] || 'application/octet-stream';
   }
 
+  /**
+   * Adota um arquivo já baixado por um processo local (ex.: extrator de
+   * áudio) no diretório de mídia, com nome gerado, teto de disco e
+   * expiração. O arquivo de origem é movido, não copiado.
+   */
+  async registerLocalFile(
+    tmpPath: string,
+    mediaType: MediaType,
+    extension: string
+  ): Promise<StoredMedia> {
+    this.ensureDirectory();
+    this.enforceDiskQuota();
+    const normalizedExt = extension.toLowerCase().replace(/^\./, '');
+    if (!MEDIA_EXTENSIONS.has(normalizedExt)) {
+      throw new WarningError('Extensão de mídia não suportada.', 400);
+    }
+    const filename = `${this.createId()}.${normalizedExt}`;
+    const filePath = join(this.directory, filename);
+    try {
+      const { copyFileSync, renameSync, rmSync, statSync } = await import('fs');
+      const info = statSync(tmpPath);
+      const maxBytes = this.getMaxDownloadBytes(mediaType);
+      if (info.size > maxBytes) {
+        this.remove(tmpPath);
+        throw new WarningError(`A mídia excede o limite permitido de ${Math.floor(maxBytes / (1024 * 1024))} MB.`, 400);
+      }
+      try {
+        renameSync(tmpPath, filePath);
+      } catch (renameError: any) {
+        // /tmp pode estar em outro dispositivo que o diretório de mídia
+        // (EXDEV): copia e remove o original em vez de renomear.
+        if (renameError?.code !== 'EXDEV') throw renameError;
+        copyFileSync(tmpPath, filePath);
+        rmSync(tmpPath, { force: true });
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      this.remove(tmpPath);
+      throw new WarningError('Não foi possível armazenar o arquivo de mídia.', 500);
+    }
+    this.scheduleCleanup(filePath);
+    return { filename, path: filePath, extension: normalizedExt, mediaType };
+  }
+
   async registerRemote(
     sourceUrl: string,
     mediaType: MediaType,
@@ -95,6 +143,7 @@ class StorageService {
     provider?: RemoteMediaReference['provider']
   ): Promise<StoredMedia> {
     this.ensureDirectory();
+    this.enforceDiskQuota();
     const safeUrl = validateSafeUrl(sourceUrl);
     const extension = this.pickExtension(suggestedExt, '', safeUrl, mediaType);
     const filename = `${this.createId()}.${extension}`;
@@ -146,6 +195,7 @@ class StorageService {
     timeoutMs: number = 120_000
   ): Promise<StoredMedia> {
     this.ensureDirectory();
+    this.enforceDiskQuota();
     const safeUrl = validateSafeUrl(sourceUrl);
     const maxBytes = this.getMaxDownloadBytes(mediaType);
     const contentLength = 0;
@@ -280,6 +330,43 @@ class StorageService {
   private ensureDirectory(): void {
     if (!existsSync(this.directory)) {
       mkdirSync(this.directory, { recursive: true });
+    }
+  }
+
+  /**
+   * Teto global de disco: se o uso total do diretório exceder o limite
+   * (env STORAGE_MAX_BYTES, padrão 2 GB), remove os arquivos de mídia
+   * mais antigos até ficar abaixo dele. Arquivos da requisição atual
+   * ainda não existem aqui, então nunca são apagados por esta limpeza.
+   */
+  private enforceDiskQuota(): void {
+    if (!existsSync(this.directory)) return;
+
+    const files: Array<{ path: string; size: number; mtimeMs: number }> = [];
+    let total = 0;
+
+    for (const name of readdirSync(this.directory)) {
+      const extension = extname(name).slice(1).toLowerCase();
+      if (!MEDIA_EXTENSIONS.has(extension)) continue;
+      const filePath = join(this.directory, name);
+      try {
+        const info = statSync(filePath);
+        if (!info.isFile()) continue;
+        files.push({ path: filePath, size: info.size, mtimeMs: info.mtimeMs });
+        total += info.size;
+      } catch {
+        continue;
+      }
+    }
+
+    if (total <= STORAGE_MAX_BYTES) return;
+
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const file of files) {
+      if (total <= STORAGE_MAX_BYTES) break;
+      this.remove(file.path);
+      this.remove(`${file.path}.ref`);
+      total -= file.size;
     }
   }
 

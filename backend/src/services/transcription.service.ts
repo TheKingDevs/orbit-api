@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { extname, join, resolve } from 'path';
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { ITranscriptionEngine, ITranscriptionService, TranscriptionInput } from '@interface/ITranscription';
@@ -55,7 +55,10 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 
     activeTranscriptions += 1;
     const operation = this.transcribeInternal(input, language);
+    let released = false;
     const releaseSlot = () => {
+      if (released) return;
+      released = true;
       activeTranscriptions = Math.max(0, activeTranscriptions - 1);
     };
     void operation.then(releaseSlot, releaseSlot);
@@ -66,7 +69,10 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       return await Promise.race([
         operation,
         new Promise<never>((_, reject) => {
-          timeoutId = setTimeout(() => reject(timeoutError), transcriptionTimeoutMs());
+          timeoutId = setTimeout(() => {
+            releaseSlot();
+            reject(timeoutError);
+          }, transcriptionTimeoutMs());
         })
       ]);
     } finally {
@@ -112,7 +118,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 
       await this.convertToWav(ffmpeg, inputPath, wavPath);
 
-      const wav = this.readWav(readFileSync(wavPath));
+      const wav = this.readWav(Buffer.from(await Bun.file(wavPath).arrayBuffer()));
 
       if (wav.samples.length === 0) {
         throw new InvalidParameterError('O arquivo enviado não contém áudio.');

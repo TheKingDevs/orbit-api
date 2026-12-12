@@ -5,13 +5,75 @@ import { Logger } from '@utils/logger';
 import { MediaType, StoredMedia, storageService } from '@services/storage.service';
 import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { devWorldBRService } from '@services/devworldbr.service';
-import { firstSuccessful } from '@utils/async.util';
-import { mediaFetchTimeoutMs } from '@utils/timeout.util';
+import { cobaltService } from '@services/cobalt.service';
+import { ytDlpService } from '@services/ytdlp.service';
+import { invidiousService } from '@services/invidious.service';
+import { instagramPhotoService } from '@services/instagramPhoto.service';
+import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
+import { readTextWithLimit } from '@utils/responseLimit.util';
+import { getTempDir } from '@utils/temp.util';
+import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { join } from 'node:path';
+import { createWriteStream, unlinkSync } from 'node:fs';
 
-const PINTEREST_FALLBACK_DELAY_MS = 600;
+const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Cache de downloads resolvidos (10 min, 200 entradas): repetir a mesma
+ * URL ou o mesmo nome devolve o mesmo arquivo já resolvido, sem tocar
+ * na origem de novo. O arquivo em /storage/ vive 30 min, então a
+ * entrada do cache sempre aponta para um arquivo ainda válido. Só
+ * sucessos são guardados; falhas nunca entram no cache.
+ */
+const resolvedDownloadCache = new TtlCache<{
+  filename: string;
+  mediaType: MediaType;
+  thumbnail?: string;
+  metadata: MediaMetadata;
+}>(10 * 60 * 1000, 200);
+
+function downloadCacheKey(dto: DownloadRequestDTO): string {
+  const url = dto.url?.trim();
+  if (url) return hashParams(['url', dto.platform, dto.type, url]);
+  const name = dto.name?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
+  return hashParams(['name', dto.platform, dto.type, name]);
+}
+
+/** Invalida o cache de downloads (ex.: testes ou mudança de comportamento). */
+export function clearResolvedDownloadCache(): void {
+  resolvedDownloadCache.clear();
+}
 
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
+    const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    const cacheKey = downloadCacheKey(dto);
+    const cached = resolvedDownloadCache.get(cacheKey);
+    if (cached) {
+      return {
+        success: true,
+        message: this.successMessage(cached.mediaType),
+        mediaType: cached.mediaType,
+        downloadUrl: `${baseUrl}/storage/${cached.filename}`,
+        thumbnail: cached.thumbnail,
+        metadata: cached.metadata
+      };
+    }
+
+    const result = await this.processDownloadInner(dto, context);
+    const filename = result.downloadUrl?.split('/storage/')[1];
+    if (result.success && filename && result.mediaType && result.metadata) {
+      resolvedDownloadCache.set(cacheKey, {
+        filename,
+        mediaType: result.mediaType,
+        thumbnail: result.thumbnail,
+        metadata: result.metadata
+      });
+    }
+    return result;
+  }
+
+  private async processDownloadInner(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     try {
       const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
       const { url, name, platform, type } = dto;
@@ -30,25 +92,17 @@ class BaseDownloaderService implements IDownloaderService {
           if (!videoUrl) throw new WarningError('Não foi possível encontrar o vídeo para o nome informado.', 404);
 
           const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
-          const sourceUrl = devWorldBRService.youtubeMediaSource(videoUrl, mediaType);
-          const downloaded = await storageService.registerRemote(
-            sourceUrl,
-            mediaType,
-            mediaType === 'audio' ? 'mp3' : 'mp4'
-          );
           const title = item?.titulo || item?.title || name.trim();
           const thumbnail = item?.imagen || item?.thumbnail;
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return {
-            success: true,
-            message: this.successMessage(mediaType),
-            mediaType,
-            downloadUrl: `${baseUrl}/storage/${downloaded.filename}`,
-            thumbnail,
-            metadata: { title, duration, author, thumbnail }
-          };
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail });
+        }
+
+        if (platform === 'youtube' && url) {
+          const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
+          return this.downloadYouTube(url, mediaType, baseUrl, {});
         }
 
         if (platform === 'tiktok') {
@@ -77,6 +131,20 @@ class BaseDownloaderService implements IDownloaderService {
           };
         }
 
+        if (platform === 'instagram') {
+          const resolved = await this.resolveInstagramVideo(url || '');
+          return this.respondWithRemote(resolved, baseUrl);
+        }
+
+        if (platform === 'facebook') {
+          const resolved = await this.resolveFacebookVideo(url || '');
+          return this.respondWithRemote(resolved, baseUrl);
+        }
+
+        if (platform === 'soundcloud') {
+          return this.downloadSoundCloudAudio(url || '', baseUrl);
+        }
+
         const pinterestMedia = platform === 'pinterest'
           ? await this.resolvePinterestWithFallback(url || '', type)
           : undefined;
@@ -101,12 +169,22 @@ class BaseDownloaderService implements IDownloaderService {
           }
         };
       } else {
-        const pinterestMedia = platform === 'pinterest'
-          ? await this.resolvePinterestWithFallback(url || '', type)
-          : null;
-        const resolved = pinterestMedia ?? await this.resolveWithDevWorld(url || '', type, platform);
+        let resolved: ResolvedMedia | undefined | null;
+        if (platform === 'instagram') {
+          resolved = await this.resolveInstagramImage(url || '');
+        } else if (platform === 'pinterest') {
+          resolved = await this.resolvePinterestWithFallback(url || '', type);
+        } else {
+          resolved = await this.resolveWithDevWorld(url || '', type, platform);
+        }
+        if (!resolved) {
+          throw new WarningError('Não foi possível obter a mídia agora. Tente novamente ou use outro link público.', 502);
+        }
 
-        stored = await storageService.saveFromUrl(resolved.directUrl, resolved.mediaType, resolved.suggestedExt);
+        // Imagens e GIFs usam o mesmo modelo de entrega por referência
+        // dos vídeos e áudios: o arquivo é buscado na origem a cada
+        // acesso a /storage/, em vez de persistido na requisição.
+        stored = await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt);
         metadata = resolved.metadata;
       }
 
@@ -139,6 +217,10 @@ class BaseDownloaderService implements IDownloaderService {
 
       validateSafeUrl(url, { platform: platform as TrustedPlatform, fieldName: 'url' });
 
+      if (platform === 'youtube') {
+        return ytDlpService.resolve(url, type === 'audio' ? 'audio' : 'video');
+      }
+
       const resolved = await this.resolveWithDevWorld(url, type, platform);
 
       return {
@@ -167,6 +249,433 @@ class BaseDownloaderService implements IDownloaderService {
     return parts.every(Number.isFinite) ? parts.reduce((total, part) => total * 60 + part, 0) : 0;
   }
 
+  /**
+   * Baixa vídeo/áudio do YouTube pelo extrator local (sem chave, sem
+   * conta): vídeo resolve a URL direta e é entregue por referência,
+   * áudio é baixado e convertido para MP3 agora (mesmo modelo do
+   * SoundCloud), porque o link direto expira rápido e o formato varia.
+   * Se o extrator local falhar (resposta do YouTube sem formatos
+   * reproduzíveis a partir de IPs de nuvem), usa o espelho público de
+   * vídeos como fallback, baixando e juntando os fluxos com ffmpeg.
+   */
+  private async downloadYouTube(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata
+  ): Promise<DownloadResponseDTO> {
+    if (mediaType === 'audio') {
+      // Resolução e download rodam em paralelo: a resolução vence quando
+      // há formato só de áudio por referência (~2,5s medidos); senão o
+      // arquivo já está a caminho e a resposta sai quando ele termina.
+      // Se a referência vencer, o temporário do download é descartado
+      // sem bloquear a resposta.
+      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const downloadPromise = ytDlpService.downloadAudioBest(videoUrl, tmpBase)
+        .then(produced => ({ ok: true as const, produced }))
+        .catch(() => ({ ok: false as const }));
+      const discardDownload = () => {
+        void downloadPromise.then(result => {
+          if (result.ok) storageService.remove(result.produced.path);
+        });
+      };
+
+      let resolved: ResolvedMedia | undefined;
+      try {
+        resolved = await ytDlpService.resolve(videoUrl, 'audio');
+      } catch {
+        Logger.warning('Resolução local de áudio falhou; aguardando o download do arquivo.', 'YouTubeDownloader');
+      }
+
+      if (resolved) {
+        const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
+        if (resolved.audioOnly && (resolved.protocol === 'https' || resolved.protocol === 'http')) {
+          discardDownload();
+          const stored = await storageService.registerRemote(
+            resolved.directUrl, 'audio', resolved.suggestedExt || 'm4a'
+          );
+          return this.audioResponse(baseUrl, stored, meta);
+        }
+        const downloaded = await downloadPromise;
+        if (downloaded.ok) {
+          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
+          return this.audioResponse(baseUrl, stored, meta);
+        }
+      } else {
+        const downloaded = await downloadPromise;
+        if (downloaded.ok) {
+          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
+          return this.audioResponse(baseUrl, stored, fallbackMeta);
+        }
+      }
+
+      Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
+      return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
+    }
+
+    try {
+      const resolved = await ytDlpService.resolve(videoUrl, 'video');
+      const stored = await storageService.registerRemote(resolved.directUrl, 'video', resolved.suggestedExt || 'mp4');
+      const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: meta.duration || 0,
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } catch (error) {
+      Logger.warning('Extrator local de vídeo falhou; usando espelho público.', 'YouTubeDownloader');
+      return this.downloadYouTubeViaMirror(videoUrl, 'video', baseUrl, fallbackMeta);
+    }
+  }
+
+  /** Resposta padrão de áudio a partir do arquivo já armazenado. */
+  private audioResponse(baseUrl: string, stored: StoredMedia, meta: MediaMetadata): DownloadResponseDTO {
+    return {
+      success: true,
+      message: this.successMessage('audio'),
+      mediaType: 'audio',
+      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      thumbnail: meta.thumbnail,
+      metadata: {
+        title: meta.title || 'YouTube Audio',
+        duration: meta.duration || 0,
+        author: meta.author || 'YouTube',
+        thumbnail: meta.thumbnail
+      }
+    };
+  }
+
+  private async downloadYouTubeViaMirror(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata
+  ): Promise<DownloadResponseDTO> {
+    // Orçamento total do espelho: sem ele, um espelho lento (fluxos
+    // de vídeo/áudio lentos) deixava a requisição pendurada por 4 min
+    // ou mais. Estourado o prazo, devolve 502 rápido; o trabalho em
+    // andamento continua em segundo plano e limpa seus temporários.
+    const MIRROR_BUDGET_MS = 150_000;
+    const startedAt = Date.now();
+    const elapsed = () => `${Date.now() - startedAt}ms`;
+    const timeout = new Promise<never>((_, reject) => {
+      const id = setTimeout(
+        () => reject(new WarningError('Não foi possível obter este vídeo do YouTube agora.', 502)),
+        MIRROR_BUDGET_MS
+      );
+      id.unref?.();
+    });
+    return Promise.race([this.downloadYouTubeViaMirrorInner(videoUrl, mediaType, baseUrl, fallbackMeta, elapsed), timeout]);
+  }
+
+  private async downloadYouTubeViaMirrorInner(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata,
+    elapsed: () => string
+  ): Promise<DownloadResponseDTO> {
+    const videoId = this.extractYouTubeVideoId(videoUrl);
+    if (!videoId) {
+      throw new WarningError('Não foi possível obter este vídeo do YouTube agora.', 502);
+    }
+    const streams = await invidiousService.getStreams(videoId);
+    Logger.info(`Espelho público resolveu os fluxos em ${elapsed()}.`, 'YouTubeDownloader');
+    const meta = this.mergeMeta(fallbackMeta, {
+      title: streams.title,
+      duration: streams.duration,
+      author: streams.author,
+      thumbnail: streams.thumbnail
+    });
+    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    if (mediaType === 'audio') {
+      const inputPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
+      const outputPath = join(getTempDir(), `yt-mirror-${tag}.mp3`);
+      try {
+        await this.downloadToTemp(streams.audioUrl, inputPath, 100 * 1024 * 1024, 60_000);
+        Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
+        await this.runFfmpeg(['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', outputPath], 60_000);
+        const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
+        return {
+          success: true,
+          message: this.successMessage('audio'),
+          mediaType: 'audio',
+          downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+          thumbnail: meta.thumbnail,
+          metadata: {
+            title: meta.title || 'YouTube Audio',
+            duration: meta.duration || 0,
+            author: meta.author || 'YouTube',
+            thumbnail: meta.thumbnail
+          }
+        };
+      } finally {
+        this.removeQuietly(inputPath);
+      }
+    }
+
+    const videoPath = join(getTempDir(), `yt-mirror-${tag}.mp4`);
+    const audioPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
+    const outputPath = join(getTempDir(), `yt-mirror-${tag}-mux.mp4`);
+    try {
+      await this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 90_000);
+      Logger.info(`Espelho público baixou o vídeo em ${elapsed()}.`, 'YouTubeDownloader');
+      await this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 60_000);
+      Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
+      await this.runFfmpeg(['-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 60_000);
+      Logger.info(`Espelho público concluiu a montagem em ${elapsed()}.`, 'YouTubeDownloader');
+      const stored = await storageService.registerLocalFile(outputPath, 'video', 'mp4');
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: meta.duration || 0,
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } finally {
+      this.removeQuietly(videoPath);
+      this.removeQuietly(audioPath);
+    }
+  }
+
+  private extractYouTubeVideoId(url: string): string | undefined {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'youtu.be') {
+        const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+        return /^[A-Za-z0-9_-]{6,}$/.test(id) ? id : undefined;
+      }
+      if (/(^|\.)youtube\.com$/.test(host) || /(^|\.)music\.youtube\.com$/.test(host)) {
+        const id = parsed.searchParams.get('v')
+          || parsed.pathname.split('/').filter(Boolean).pop();
+        return id && /^[A-Za-z0-9_-]{6,}$/.test(id) ? id : undefined;
+      }
+    } catch { /* url inválida abaixo */ }
+    return undefined;
+  }
+
+  private async downloadToTemp(url: string, filePath: string, maxBytes: number, timeoutMs = 120_000): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetchSafeUrl(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: '*/*'
+        },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    } catch (error) {
+      // AbortSignal.timeout estoura como TimeoutError: é falha de origem
+      // lenta, não erro interno — devolve 504 em vez de 500.
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DangerError('O download da mídia excedeu o tempo limite.', 504);
+      }
+      throw error;
+    }
+    if (!response.ok || !response.body) {
+      throw new WarningError(`Falha ao baixar a mídia (HTTP ${response.status}).`, 502);
+    }
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body.cancel().catch(() => undefined);
+      throw new WarningError('A mídia excede o limite permitido.', 400);
+    }
+    const reader = response.body.getReader();
+    const stream = createWriteStream(filePath);
+    let written = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        written += value.byteLength;
+        if (written > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new WarningError('A mídia excede o limite permitido.', 400);
+        }
+        await new Promise<void>((resolveWrite, rejectWrite) => {
+          stream.write(value, error => (error ? rejectWrite(error) : resolveWrite()));
+        });
+      }
+    } catch (error) {
+      // O sinal de tempo também pode estourar no meio da leitura do corpo.
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DangerError('O download da mídia excedeu o tempo limite.', 504);
+      }
+      throw error;
+    } finally {
+      await new Promise<void>(resolveClose => stream.end(() => resolveClose()));
+    }
+  }
+
+  private async runFfmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
+    const ffmpeg = Bun.which('ffmpeg');
+    if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar a mídia.', 502);
+    const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args], {
+      stdout: 'ignore',
+      stderr: 'pipe'
+    });
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, timeoutMs);
+    timeout.unref?.();
+    const stderr = await new Response(proc.stderr).text();
+    const exitCode = await proc.exited;
+    clearTimeout(timeout);
+    if (timedOut) throw new DangerError('A montagem da mídia excedeu o tempo limite.', 504);
+    if (exitCode !== 0) {
+      Logger.warning(`ffmpeg falhou: ${stderr.split('\n').pop() || 'erro desconhecido'}`, 'YouTubeDownloader');
+      throw new WarningError('Não foi possível montar o arquivo de mídia.', 502);
+    }
+  }
+
+  private removeQuietly(filePath: string): void {
+    try { unlinkSync(filePath); } catch { /* arquivo pode não existir */ }
+  }
+
+  private mergeMeta(fallback: MediaMetadata, primary: MediaMetadata): MediaMetadata {
+    return {
+      title: primary.title || fallback.title,
+      duration: primary.duration || fallback.duration,
+      author: primary.author || fallback.author,
+      thumbnail: primary.thumbnail || fallback.thumbnail
+    };
+  }
+
+  private async respondWithRemote(resolved: ResolvedMedia, baseUrl: string): Promise<DownloadResponseDTO> {
+    const stored = await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt);
+    return {
+      success: true,
+      message: this.successMessage(stored.mediaType),
+      mediaType: stored.mediaType,
+      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      thumbnail: resolved.metadata.thumbnail,
+      metadata: {
+        title: resolved.metadata.title || 'Media',
+        duration: resolved.metadata.duration || 0,
+        author: resolved.metadata.author || 'Media',
+        thumbnail: resolved.metadata.thumbnail
+      }
+    };
+  }
+
+  private async resolveInstagramVideo(url: string): Promise<ResolvedMedia> {
+    if (cobaltService.isConfigured()) {
+      try {
+        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+        if (result.status === 'redirect' || result.status === 'tunnel') {
+          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+        }
+        if (result.status === 'picker') {
+          const item = cobaltService.pickItem(result.picker, 'video');
+          if (item) {
+            return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+          }
+        }
+      } catch (error) {
+        Logger.warning('Resolução externa do Instagram falhou; usando extrator local.', 'InstagramDownloader');
+      }
+    }
+    return ytDlpService.resolve(url, 'video');
+  }
+
+  private async resolveInstagramImage(url: string): Promise<ResolvedMedia> {
+    if (cobaltService.isConfigured()) {
+      try {
+        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+        if (result.status === 'redirect' || result.status === 'tunnel') {
+          return { mediaType: 'image', directUrl: result.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+        }
+        if (result.status === 'picker') {
+          const item = cobaltService.pickItem(result.picker, 'photo');
+          if (item) {
+            return { mediaType: 'image', directUrl: item.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+          }
+        }
+      } catch (error) {
+        Logger.warning('Resolução externa do Instagram falhou; usando extrator local.', 'InstagramDownloader');
+      }
+    }
+
+    try {
+      return await instagramPhotoService.resolvePhoto(url);
+    } catch (error) {
+      Logger.warning('Scraper de foto do Instagram falhou; tentando galeria local.', 'InstagramDownloader');
+    }
+
+    const urls = await ytDlpService.galleryDlUrls(url);
+    const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
+    if (imageUrl) {
+      return { mediaType: 'image', directUrl: imageUrl, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+    }
+    throw new WarningError('Não foi possível obter a foto deste post do Instagram.', 502);
+  }
+
+  private async resolveFacebookVideo(url: string): Promise<ResolvedMedia> {
+    if (cobaltService.isConfigured()) {
+      try {
+        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+        if (result.status === 'redirect' || result.status === 'tunnel') {
+          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', metadata: { title: 'Facebook Video', duration: 0, author: 'Facebook' } };
+        }
+        if (result.status === 'picker') {
+          const item = cobaltService.pickItem(result.picker, 'video');
+          if (item) {
+            return { mediaType: 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Facebook Video', duration: 0, author: 'Facebook', thumbnail: item.thumb } };
+          }
+        }
+      } catch (error) {
+        Logger.warning('Resolução externa do Facebook falhou; usando extrator local.', 'FacebookDownloader');
+      }
+    }
+    return ytDlpService.resolve(url, 'video');
+  }
+
+  private async downloadSoundCloudAudio(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
+    // Os links de stream do SoundCloud são listas HLS (não o arquivo):
+    // não há entrega por referência aqui. O áudio é baixado agora, sem
+    // reconversão quando a origem já entrega AAC (.m4a) e com os
+    // fragmentos em paralelo — ~8s medidos, contra ~22s do MP3
+    // recodificado; o MP3 segue como fallback se a extração rápida
+    // falhar.
+    const tmpBase = join(getTempDir(), `soundcloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const [metadata, produced] = await Promise.all([
+      ytDlpService.resolve(url, 'audio').then(
+        resolved => resolved.metadata,
+        () => ({ title: 'SoundCloud Audio', duration: 0, author: 'SoundCloud' }) as MediaMetadata
+      ),
+      ytDlpService.downloadAudioBest(url, tmpBase)
+    ]);
+    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
+    return {
+      success: true,
+      message: this.successMessage('audio'),
+      mediaType: 'audio',
+      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      thumbnail: metadata.thumbnail,
+      metadata: {
+        title: metadata.title || 'SoundCloud Audio',
+        duration: metadata.duration || 0,
+        author: metadata.author || 'SoundCloud',
+        thumbnail: metadata.thumbnail
+      }
+    };
+  }
+
   private async resolvePinterestMedia(url: string, type: string): Promise<ResolvedMedia | undefined> {
     if (type === 'audio') return undefined;
 
@@ -179,7 +688,7 @@ class BaseDownloaderService implements IDownloaderService {
         signal: AbortSignal.timeout(2_200)
       });
 
-      const html = await res.text();
+      const html = await readTextWithLimit(res, MAX_PINTEREST_PAGE_BYTES);
 
       if (type === 'video') {
         const videoMatch = html.match(/<meta property="og:video" content="([^"]+)"/i) ||
@@ -229,121 +738,82 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async resolvePinterestWithFallback(url: string, type: string): Promise<ResolvedMedia | undefined> {
-    const scraper = this.resolvePinterestMedia(url, type);
+    if (type === 'audio') return undefined;
 
-    const early = await Promise.race([
-      scraper.then(value => ({ kind: 'scraper' as const, value })),
-      new Promise<{ kind: 'delay' }>(resolve => {
-        const timer = setTimeout(() => resolve({ kind: 'delay' }), PINTEREST_FALLBACK_DELAY_MS);
-        timer.unref?.();
-      })
-    ]);
+    // Scraper próprio primeiro: é o caminho mais rápido e já resolve
+    // imagem, gif e vídeo a partir das tags da página do pin.
+    const scraper = await this.resolvePinterestMedia(url, type);
+    if (scraper) return scraper;
 
-    if (early.kind === 'scraper' && early.value) return early.value;
-
-    const provider = this.resolvePinterestViaProvider(url, type);
-
-    if (early.kind === 'scraper') {
-      return provider;
-    }
-
-    // A partir do hedge, vence a primeira fonte que realmente devolver mídia.
-    // Assim o provedor rápido não fica preso esperando o scraper lento.
-    return firstSuccessful<ResolvedMedia>([
-      async () => {
-        const resolved = await scraper;
-        if (!resolved) {
-          throw new WarningError('O scraper do Pinterest não retornou mídia.', 502);
+    if (cobaltService.isConfigured()) {
+      try {
+        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+        if (result.status === 'redirect' || result.status === 'tunnel') {
+          const isGif = type === 'gif' || /\.gif(?:[?#]|$)/i.test(result.url);
+          return {
+            mediaType: type === 'video' ? 'video' : isGif ? 'gif' : 'image',
+            directUrl: result.url,
+            suggestedExt: type === 'video' ? 'mp4' : isGif ? 'gif' : undefined,
+            metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
+          };
         }
-        return resolved;
-      },
-      () => provider
-    ]);
-  }
-
-  private async resolvePinterestViaProvider(url: string, type: string): Promise<ResolvedMedia> {
-    if (type === 'audio') {
-      throw new WarningError('O Pinterest não oferece áudio para download.', 400);
-    }
-
-    const response = await devWorldBRService.pinterest(url);
-    const directUrl = this.pickPinterestUrl(response, type);
-
-    if (!directUrl) {
-      throw new WarningError('Não foi possível obter a mídia do Pinterest pelo provedor.', 502);
-    }
-
-    const isGif = type === 'gif' || /\.gif(?:[?#]|$)/i.test(directUrl);
-
-    return {
-      mediaType: type === 'video' ? 'video' : isGif ? 'gif' : 'image',
-      directUrl,
-      suggestedExt: type === 'video' ? 'mp4' : isGif ? 'gif' : undefined,
-      metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
-    };
-  }
-
-  private pickPinterestUrl(response: unknown, type: string): string | undefined {
-    const candidates: Array<{ url: string; key: string }> = [];
-
-    const collect = (value: unknown, depth = 0, seen = new Set<object>()): void => {
-      if (!value || typeof value !== 'object' || depth > 8 || seen.has(value as object)) return;
-      seen.add(value as object);
-
-      if (Array.isArray(value)) {
-        for (const item of value) collect(item, depth + 1, seen);
-        return;
-      }
-
-      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-        if (typeof entry === 'string' && /^https:\/\//i.test(entry)) {
-          candidates.push({ url: entry, key: key.toLowerCase() });
-        } else {
-          collect(entry, depth + 1, seen);
+        if (result.status === 'picker') {
+          const wanted = type === 'video' ? 'video' : type === 'gif' ? 'gif' : 'photo';
+          const item = cobaltService.pickItem(result.picker, wanted);
+          if (item) {
+            return {
+              mediaType: item.type === 'video' ? 'video' : item.type === 'gif' ? 'gif' : 'image',
+              directUrl: item.url,
+              suggestedExt: item.type === 'video' ? 'mp4' : item.type === 'gif' ? 'gif' : undefined,
+              metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest', thumbnail: item.thumb }
+            };
+          }
         }
+      } catch (error) {
+        Logger.warning('Resolução externa do Pinterest falhou; usando extrator local.', 'PinterestDownloader');
       }
-    };
+    }
 
-    collect(response);
+    try {
+      if (type === 'video') {
+        return await ytDlpService.resolve(url, 'video');
+      }
+      const urls = await ytDlpService.galleryDlUrls(url);
+      const wanted = type === 'gif' ? /\.gif(?:[?#]|$)/i : /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i;
+      const imageUrl = urls.find(candidate => wanted.test(candidate));
+      if (imageUrl) {
+        const isGif = type === 'gif' || /\.gif(?:[?#]|$)/i.test(imageUrl);
+        return {
+          mediaType: isGif ? 'gif' : 'image',
+          directUrl: imageUrl,
+          suggestedExt: isGif ? 'gif' : undefined,
+          metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
+        };
+      }
+    } catch (error) {
+      Logger.warning('Extrator local do Pinterest falhou.', 'PinterestDownloader');
+    }
 
-    const extension = type === 'video'
-      ? /\.(?:mp4|webm|mov)(?:[?#]|$)/i
-      : type === 'gif'
-        ? /\.gif(?:[?#]|$)/i
-        : /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i;
-    const keyHint = type === 'video'
-      ? /video|play|download|media|hd/i
-      : /image|photo|download|media|origin/i;
-    const unwanted = /avatar|profile|author|user|thumb|preview|small/i;
-
-    const scored = candidates
-      .map(candidate => {
-        let score = 0;
-        if (extension.test(candidate.url)) score += 100;
-        if (keyHint.test(candidate.key)) score += 40;
-        if (keyHint.test(candidate.url)) score += 15;
-        if (unwanted.test(candidate.key) || unwanted.test(candidate.url)) score -= 60;
-        return { ...candidate, score };
-      })
-      .sort((left, right) => right.score - left.score);
-
-    return scored.find(candidate => candidate.score > 0)?.url;
+    return undefined;
   }
 
   private async resolveTikTokMedia(url: string, type: string): Promise<ResolvedMedia | undefined> {
-    try {
-      const res = await fetch('https://www.tikwm.com/api/', {
-        method: 'POST',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'https://www.tikwm.com/',
-          'Origin': 'https://www.tikwm.com'
-        },
-        body: new URLSearchParams({ url, hd: '1' }),
-        signal: AbortSignal.timeout(mediaFetchTimeoutMs())
-      });
-      const json = (await res.json()) as any;
+    // A fonte alternativa de mídia do TikTok é lenta (~10s); usa timeout
+    // maior e 1 retentativa em caso de tempo limite antes de desistir.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch('https://www.tikwm.com/api/', {
+          method: 'POST',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Referer': 'https://www.tikwm.com/',
+            'Origin': 'https://www.tikwm.com'
+          },
+          body: new URLSearchParams({ url, hd: '1' }),
+          signal: AbortSignal.timeout(slowMediaFetchTimeoutMs())
+        });
+        const json = (await res.json()) as any;
       if (json.code === 0 && json.data) {
         const cover = json.data.cover || json.data.origin_cover || json.data.music_info?.cover;
         if (type === 'audio') {
@@ -375,8 +845,13 @@ class BaseDownloaderService implements IDownloaderService {
           };
         }
       }
-    } catch (err: any) {
-      Logger.warning('Fallback TikWM falhou.', 'TikTokDownloader');
+      // Resposta definitiva sem mídia: não há o que retentar.
+      return undefined;
+      } catch (err: any) {
+        if (attempt === 0 && err instanceof Error && err.name === 'TimeoutError') continue;
+        Logger.warning('Fallback TikWM falhou.', 'TikTokDownloader');
+        return undefined;
+      }
     }
     return undefined;
   }
@@ -404,22 +879,6 @@ class BaseDownloaderService implements IDownloaderService {
       const directUrl = devWorldBRService.youtubeMediaSource(url, mediaType);
       const metadata = await this.fetchYouTubeMetadata(url);
       return { mediaType, directUrl, suggestedExt: mediaType === 'audio' ? 'mp3' : 'mp4', metadata };
-    }
-    if (platform === 'instagram') {
-      const response: any = await devWorldBRService.instagram(url);
-      const seen = new Set<object>();
-      const find = (value: any, depth = 0): string | undefined => {
-        if (!value || typeof value !== 'object' || depth > 6 || seen.has(value)) return;
-        seen.add(value);
-        if (Array.isArray(value)) { for (const x of value) { const found = find(x, depth + 1); if (found) return found; } return; }
-        for (const [key, x] of Object.entries(value)) {
-          if (typeof x === 'string' && /^https:\/\//i.test(x) && ((type === 'video' && (/video|download/i.test(key) || /\.mp4(?:[?#]|$)/i.test(x))) || (type !== 'video' && (/image|photo|download/i.test(key) || /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(x))))) return x;
-          const found = find(x, depth + 1); if (found) return found;
-        }
-      };
-      const directUrl = find(response);
-      if (!directUrl) throw new WarningError('Não foi possível obter a mídia do Instagram.', 502);
-      return { mediaType: type === 'video' ? 'video' : 'image', directUrl, suggestedExt: type === 'video' ? 'mp4' : undefined, metadata: { title: 'Instagram Media', author: 'Instagram' } };
     }
     throw new WarningError('Esta mídia não está disponível pelo serviço de download.', 502);
   }

@@ -1,9 +1,7 @@
 import { DownloaderService } from '@services/downloader.service';
-import { devWorldBRService } from '@services/devworldbr.service';
 import { ValidatorUtil } from '@utils/validator.util';
 import { authMiddleware } from '@middlewares/authMiddleware';
-import { InvalidParameterError } from '@errors/index';
-import { jsonResponse } from '@utils/request.util';
+import { InvalidParameterError, WarningError } from '@errors/index';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 
 const downloaderService = new DownloaderService();
@@ -17,8 +15,13 @@ export async function downloadPinterestRoute(req: Request, url: URL): Promise<Re
     url.searchParams.get('termo');
 
   if (search && search.trim()) {
-    const result = await devWorldBRService.pinterest(search.trim());
-    return jsonResponse(result);
+    // A busca de pins por termo dependia de um serviço externo pago e não
+    // tem fonte gratuita equivalente: a página de busca não expõe os pins
+    // no HTML. O download por URL do pin continua funcionando.
+    throw new WarningError(
+      'A busca de pins por termo foi descontinuada. Baixe a mídia informando a URL do pin (?url=...&type=image).',
+      410
+    );
   }
 
   const mediaUrl = url.searchParams.get('url') || url.searchParams.get('URL');

@@ -30,7 +30,7 @@ export default function NewsTimeline() {
         />
 
         {NEWS.map((entry, index) => (
-          <li key={entry.version} className="relative pl-8">
+          <li key={`${entry.date}-${entry.version}`} className="relative pl-8">
             <span
               aria-hidden="true"
               className={`absolute left-0 top-1.5 h-[11px] w-[11px] rounded-full ${

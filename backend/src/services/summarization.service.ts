@@ -2,6 +2,10 @@ import { DangerError, InvalidParameterError } from '@errors/index';
 import type { ISummarizationService } from '@interface/ISummarization';
 import { devWorldBRService } from '@services/devworldbr.service';
 import type { SummarizeOptions } from '@apptypes/ai.type';
+import { Semaphore } from '@utils/semaphore.util';
+
+const CHUNK_CONCURRENCY = 3;
+const chunkSemaphore = new Semaphore(CHUNK_CONCURRENCY);
 
 const MAX_SOURCE_CHARS = 10_000;
 const MAX_UPSTREAM_QUERY_CHARS = 6_000;
@@ -139,10 +143,13 @@ class SummarizationServiceImpl implements ISummarizationService {
       return ask(buildPrompt(chunks[0], options, sourceLanguage));
     }
 
-    const partialSummaries: string[] = [];
-    for (const chunk of chunks) {
-      partialSummaries.push(await ask(buildPrompt(chunk, options, sourceLanguage, true)));
-    }
+    // Chunks resumidos em paralelo (até 3 simultâneos); Promise.all
+    // preserva a ordem dos resultados na junção final.
+    const partialSummaries = await Promise.all(
+      chunks.map(chunk =>
+        chunkSemaphore.run(() => ask(buildPrompt(chunk, options, sourceLanguage, true)))
+      )
+    );
 
     return ask(buildPrompt(partialSummaries.join('\n'), options, sourceLanguage));
   }

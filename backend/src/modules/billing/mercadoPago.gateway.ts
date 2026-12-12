@@ -171,6 +171,14 @@ export class MercadoPagoGateway {
     const receivedHash = parts.get('v1');
     if (!timestamp || !receivedHash || !/^[a-f0-9]{64}$/i.test(receivedHash)) return false;
 
+    // Rejeita replays: o timestamp deve estar dentro de ±5 minutos.
+    // O provedor envia segundos; valores em milissegundos também são aceitos.
+    if (!/^\d+$/.test(timestamp)) return false;
+    const timestampValue = Number(timestamp);
+    if (!Number.isSafeInteger(timestampValue) || timestampValue <= 0) return false;
+    const timestampMs = timestampValue >= 1e11 ? timestampValue : timestampValue * 1000;
+    if (Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000) return false;
+
     const manifest = `id:${input.dataId.toLowerCase()};request-id:${input.requestId};ts:${timestamp};`;
     const expectedHash = createHmac('sha256', secret).update(manifest).digest();
     const providedHash = Buffer.from(receivedHash, 'hex');

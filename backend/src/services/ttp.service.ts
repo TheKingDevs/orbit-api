@@ -1,5 +1,5 @@
 import { createCanvas, SKRSContext2D } from '@napi-rs/canvas';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { DangerError } from '@errors/index';
 import { ITtpService } from '@interface/ITtp';
@@ -7,6 +7,11 @@ import { TtpDTO } from '@apptypes/ttp.type';
 import { FontUtil } from '@utils/font.util';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
+import { Semaphore } from '@utils/semaphore.util';
+import { TtlCache, hashParams } from '@utils/ttlCache.util';
+
+const attpSemaphore = new Semaphore(2);
+const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100);
 
 const WIDTH = 512;
 const HEIGHT = 512;
@@ -25,6 +30,10 @@ class TtpServiceImpl implements ITtpService {
   private segmenter = new Intl.Segmenter('pt', { granularity: 'grapheme' });
 
   async generateTtp(dto: TtpDTO): Promise<Buffer> {
+    const cacheKey = `ttp:${hashParams(dto)}`;
+    const cached = ttpCache.get(cacheKey);
+    if (cached) return cached;
+
     const canvas = createCanvas(WIDTH, HEIGHT);
     const ctx = canvas.getContext('2d');
     const text = this.normalizeText(dto.text);
@@ -33,10 +42,22 @@ class TtpServiceImpl implements ITtpService {
     this.fillBackground(ctx, dto.backgroundColor);
     this.drawStaticText(ctx, layout, dto);
 
-    return canvas.toBuffer('image/png');
+    const result = canvas.toBuffer('image/png');
+    ttpCache.set(cacheKey, result);
+    return result;
   }
 
   async generateAttp(dto: TtpDTO): Promise<Buffer> {
+    const cacheKey = `attp:${hashParams(dto)}`;
+    const cached = ttpCache.get(cacheKey);
+    if (cached) return cached;
+
+    const result = await attpSemaphore.run(() => this.generateAttpInternal(dto));
+    ttpCache.set(cacheKey, result);
+    return result;
+  }
+
+  private async generateAttpInternal(dto: TtpDTO): Promise<Buffer> {
     const ffmpeg = Bun.which('ffmpeg');
 
     if (!ffmpeg) {
@@ -397,7 +418,7 @@ class TtpServiceImpl implements ITtpService {
       throw new DangerError(`Falha ao gerar o GIF animado: ${stderr.trim() || 'ffmpeg falhou.'}`);
     }
 
-    return readFileSync(output);
+    return Buffer.from(await Bun.file(output).arrayBuffer());
   }
 }
 

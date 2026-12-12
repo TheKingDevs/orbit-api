@@ -1,22 +1,26 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
-import { DownloaderService } from '@services/downloader.service';
+import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
+import { pickFormat, ytDlpService } from '@services/ytdlp.service';
+import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { storageService } from '@services/storage.service';
 import { db } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
 import type { User } from '@models/User';
-import dwbr from 'devworldbr-sdk';
 
 const originalFetch = globalThis.fetch;
 const originalSaveFromUrl = storageService.saveFromUrl;
 const originalRegisterRemote = storageService.registerRemote;
+const originalRegisterLocalFile = storageService.registerLocalFile;
 const originalYtSearch = devWorldBRService.ytSearch;
 const originalYoutubeMediaSource = devWorldBRService.youtubeMediaSource;
-const originalChatgpt = dwbr.chatgpt;
-const originalTiktokImages = dwbr.tiktok_images;
+const originalYtDlpResolve = ytDlpService.resolve;
+const originalYtDlpSearchYouTube = ytDlpService.searchYouTube;
+const originalYtDlpDownloadAudioBest = ytDlpService.downloadAudioBest;
+const originalSpotifyFetchMetadata = spotifyService.fetchTrackMetadata;
 
-function asFetch(handler: () => Promise<Response>): typeof fetch {
+function asFetch(handler: (url: string | URL, init?: RequestInit) => Promise<Response>): typeof fetch {
   return handler as unknown as typeof fetch;
 }
 
@@ -40,10 +44,15 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   storageService.saveFromUrl = originalSaveFromUrl;
   storageService.registerRemote = originalRegisterRemote;
+  storageService.registerLocalFile = originalRegisterLocalFile;
   devWorldBRService.ytSearch = originalYtSearch;
   devWorldBRService.youtubeMediaSource = originalYoutubeMediaSource;
-  dwbr.chatgpt = originalChatgpt;
-  dwbr.tiktok_images = originalTiktokImages;
+  ytDlpService.resolve = originalYtDlpResolve;
+  ytDlpService.searchYouTube = originalYtDlpSearchYouTube;
+  ytDlpService.downloadAudioBest = originalYtDlpDownloadAudioBest;
+  spotifyService.fetchTrackMetadata = originalSpotifyFetchMetadata;
+  clearResolvedDownloadCache();
+  clearSpotifyDownloadCache();
 });
 
 describe('rotas rápidas sem provedores externos', () => {
@@ -78,7 +87,14 @@ describe('rotas rápidas sem provedores externos', () => {
 
   test('YouTube devolve referência de storage sem baixar o arquivo na requisição', async () => {
     globalThis.fetch = asFetch(async () => Response.json({ title: 'Vídeo de teste', author_name: 'Canal', thumbnail_url: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }));
-    devWorldBRService.youtubeMediaSource = () => 'https://api.devworldbr.site/api/downloads/youtube/video/v1?link=https%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3Dtest';
+    // O vídeo do YouTube agora resolve pela extração local (a URL do
+    // provedor antigo devolvia 401 sem chave): o teste fixa a extração
+    // para manter o contrato rápido e preguiçoso (sem baixar o arquivo).
+    ytDlpService.resolve = async () => ({
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&test=1',
+      suggestedExt: 'mp4',
+      metadata: { title: 'Vídeo de teste', duration: 0, author: 'Canal', thumbnail: 'https://i.ytimg.com/vi/test/hqdefault.jpg' }
+    });
     storageService.saveFromUrl = async () => {
       throw new Error('A rota não deve baixar o arquivo durante a resolução.');
     };
@@ -131,8 +147,10 @@ describe('rotas rápidas sem provedores externos', () => {
   test('provedor lento devolve timeout e não registra o prompt', async () => {
     const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
     process.env.PROVIDER_TIMEOUT_MS = '250';
-    dwbr.chatgpt = async () => new Promise(resolve => {
-      setTimeout(() => resolve({ response: 'ok' }), 1_000);
+    // O cliente do provedor usa fetch global: simula resposta lenta (1s).
+    globalThis.fetch = asFetch(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      return Response.json({ response: 'ok' });
     });
 
     try {
@@ -215,6 +233,217 @@ describe('cache de uso e índice de usuários', () => {
   });
 });
 
+describe('áudio rápido: referência, extração sem reconversão e cache', () => {
+  test('pickFormat prefere áudio só de áudio em m4a antes de opus com mais bitrate', () => {
+    const data = {
+      formats: [
+        { format_id: '251', ext: 'webm', acodec: 'opus', vcodec: 'none', abr: 160, url: 'https://x/251', protocol: 'https' },
+        { format_id: '140', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 128, url: 'https://x/140', protocol: 'https' },
+        { format_id: '18', ext: 'mp4', acodec: 'mp4a.40.2', vcodec: 'avc1.42001E', abr: null, url: 'https://x/18', protocol: 'https' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.url).toBe('https://x/140');
+    expect(picked?.ext).toBe('m4a');
+    expect(picked?.audioOnly).toBe(true);
+    expect(picked?.protocol).toBe('https');
+  });
+
+  test('pickFormat marca formato combinado (vídeo+áudio) como não só de áudio', () => {
+    const data = {
+      formats: [
+        { format_id: '18', ext: 'mp4', acodec: 'mp4a.40.2', vcodec: 'avc1.42001E', abr: null, url: 'https://x/18', protocol: 'https' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.url).toBe('https://x/18');
+    expect(picked?.audioOnly).toBe(false);
+  });
+
+  test('pickFormat preserva o protocolo HLS do SoundCloud', () => {
+    const data = {
+      formats: [
+        { format_id: 'hls_aac_160k', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 160, url: 'https://playback.test/aac_160k/playlist.m3u8', protocol: 'm3u8_native' }
+      ]
+    };
+    const picked = pickFormat(data, 'audio');
+    expect(picked?.audioOnly).toBe(true);
+    expect(picked?.protocol).toBe('m3u8_native');
+  });
+
+  test('áudio do YouTube com formato só de áudio devolve a referência (download paralelo descartado)', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Áudio de teste', duration: 213, author: 'Canal' },
+      audioOnly: true,
+      protocol: 'https'
+    });
+    // Resolução e download rodam em paralelo: a referência vence e o
+    // arquivo baixado é descartado; o teste fixa o arquivo devolvido
+    // pela referência, não pelo download.
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-paralelo.m4a', extension: 'm4a' as const });
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'c'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-audio-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const start = performance.now();
+    const result = await new DownloaderService().processDownload({
+      url: 'https://www.youtube.com/watch?v=audioref1',
+      platform: 'youtube',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.m4a`);
+  });
+
+  test('áudio do YouTube com formato combinado baixa e extrai sem reconversão', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1',
+      suggestedExt: 'mp4',
+      metadata: { title: 'Áudio de teste', duration: 213, author: 'Canal' },
+      audioOnly: false,
+      protocol: 'https'
+    });
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/youtube-test.m4a', extension: 'm4a' as const });
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
+      filename: `${'d'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-test.m4a',
+      extension,
+      mediaType
+    });
+
+    const result = await new DownloaderService().processDownload({
+      url: 'https://www.youtube.com/watch?v=audiocomb1',
+      platform: 'youtube',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'d'.repeat(32)}.m4a`);
+  });
+
+  test('SoundCloud HLS não usa referência: baixa o arquivo sem reconversão', async () => {
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://playback.test/aac_160k/playlist.m3u8',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Faixa de teste', duration: 214, author: 'Artista' },
+      audioOnly: true,
+      protocol: 'm3u8_native'
+    });
+    let downloaded = 0;
+    ytDlpService.downloadAudioBest = async () => {
+      downloaded += 1;
+      return { path: '/tmp/soundcloud-test.m4a', extension: 'm4a' as const };
+    };
+    storageService.registerLocalFile = async (_path, mediaType, extension) => ({
+      filename: `${'e'.repeat(32)}.${extension}`,
+      path: '/tmp/soundcloud-test.m4a',
+      extension,
+      mediaType
+    });
+
+    const result = await new DownloaderService().processDownload({
+      url: 'https://soundcloud.com/teste/faixa',
+      platform: 'soundcloud',
+      type: 'audio'
+    }, { baseUrl: 'http://localhost:3000' });
+
+    expect(result.success).toBe(true);
+    expect(result.mediaType).toBe('audio');
+    expect(downloaded).toBe(1);
+    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'e'.repeat(32)}.m4a`);
+  });
+
+  test('repetir o mesmo download devolve o arquivo em cache sem resolver de novo', async () => {
+    let resolves = 0;
+    ytDlpService.resolve = async () => {
+      resolves += 1;
+      return {
+        mediaType: 'audio',
+        directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+        suggestedExt: 'm4a',
+        metadata: { title: 'Áudio em cache', duration: 100, author: 'Canal' },
+        audioOnly: true,
+        protocol: 'https'
+      };
+    };
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'f'.repeat(32)}.${extension}`,
+      path: '/tmp/youtube-cache-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const dto = {
+      url: 'https://www.youtube.com/watch?v=cacheaudio1',
+      platform: 'youtube',
+      type: 'audio'
+    } as const;
+    const first = await new DownloaderService().processDownload(dto, { baseUrl: 'http://localhost:3000' });
+    const second = await new DownloaderService().processDownload(dto, { baseUrl: 'http://localhost:3000' });
+
+    expect(first.downloadUrl).toBe(second.downloadUrl);
+    expect(resolves).toBe(1);
+  });
+
+  test('Spotify usa o caminho rápido por referência sem o download completo', async () => {
+    spotifyService.fetchTrackMetadata = async () => ({
+      title: 'Never Gonna Give You Up',
+      artist: 'Rick Astley',
+      duration: 214,
+      thumbnail: 'https://example.test/thumb.jpg'
+    });
+    ytDlpService.searchYouTube = async () => ({
+      videoId: 'dQw4w9WgXcQ',
+      title: 'Rick Astley - Never Gonna Give You Up',
+      duration: 213
+    });
+    ytDlpService.resolve = async () => ({
+      mediaType: 'audio',
+      directUrl: 'https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1&mime=audio%2Fmp4',
+      suggestedExt: 'm4a',
+      metadata: { title: 'Rick Astley - Never Gonna Give You Up', duration: 213, author: 'Rick Astley' },
+      audioOnly: true,
+      protocol: 'https'
+    });
+    ytDlpService.downloadAudioBest = async () => ({ path: '/tmp/spotify-paralelo.m4a', extension: 'm4a' as const });
+    storageService.registerRemote = async (_url, mediaType, extension) => ({
+      filename: `${'a'.repeat(31)}1.${extension}`,
+      path: '/tmp/spotify-fast-test.m4a',
+      extension: extension || 'm4a',
+      mediaType
+    });
+
+    const start = performance.now();
+    const result = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(result.stored.filename).toContain('.m4a');
+    expect(result.metadata.title).toBe('Never Gonna Give You Up');
+    expect(result.metadata.author).toBe('Rick Astley');
+
+    // Repetição usa o cache: a resolução não roda de novo.
+    let resolves = 0;
+    ytDlpService.resolve = async () => {
+      resolves += 1;
+      throw new Error('O cache deve evitar nova resolução.');
+    };
+    const cached = await spotifyService.downloadTrack('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    expect(cached.stored.filename).toBe(result.stored.filename);
+    expect(resolves).toBe(0);
+  });
+});
+
 describe('corrida de fontes redundantes', () => {
   test('firstSuccessful devolve a primeira resposta sem esperar a tarefa lenta', async () => {
     const start = performance.now();
@@ -241,17 +470,23 @@ describe('corrida de fontes redundantes', () => {
   });
 
   test('imagens do TikTok usam o fallback TikWM sem aguardar o provedor lento', async () => {
-    dwbr.tiktok_images = async () => new Promise(resolve => {
-      setTimeout(() => resolve({ resultado: { 1: 'https://cdn.devworldbr.test/1.jpg' } }), 800);
-    });
-    globalThis.fetch = asFetch(async () => Response.json({
-      code: 0,
-      data: {
-        title: 'Fotos de teste',
-        author: { nickname: 'Autora' },
-        images: ['https://cdn.tiktok.test/1.jpg', 'https://cdn.tiktok.test/2.jpg']
+    // O cliente do provedor e o fallback usam fetch global: o mock distingue
+    // pela URL — provedor lento (800ms), fonte alternativa imediata.
+    globalThis.fetch = asFetch(async (url) => {
+      const href = String(url);
+      if (href.includes('tikwm.com')) {
+        return Response.json({
+          code: 0,
+          data: {
+            title: 'Fotos de teste',
+            author: { nickname: 'Autora' },
+            images: ['https://cdn.tiktok.test/1.jpg', 'https://cdn.tiktok.test/2.jpg']
+          }
+        });
       }
-    }));
+      await new Promise(resolve => setTimeout(resolve, 800));
+      return Response.json({ resultado: { 1: 'https://cdn.devworldbr.test/1.jpg' } });
+    });
 
     const start = performance.now();
     const result = await devWorldBRService.tiktokImages(
@@ -267,51 +502,46 @@ describe('corrida de fontes redundantes', () => {
     expect(result.autor).toBe('Autora');
   });
 
-  test('Pinterest escolhe a mídia principal e ignora avatares do provedor', () => {
-    const service = new DownloaderService() as unknown as {
-      pickPinterestUrl: (response: unknown, type: string) => string | undefined;
-    };
-    const response = {
-      resultado: {
-        imagem: 'https://i.pinimg.com/236x/aa/bb/cc.jpg',
-        avatar: 'https://i.pinimg.com/75x75/avatar.jpg',
-        video: 'https://v1.pinimg.com/videos/iht/720p/clip.mp4'
-      }
-    };
-
-    expect(service.pickPinterestUrl(response, 'image'))
-      .toBe('https://i.pinimg.com/236x/aa/bb/cc.jpg');
-    expect(service.pickPinterestUrl(response, 'video'))
-      .toBe('https://v1.pinimg.com/videos/iht/720p/clip.mp4');
-  });
-
-  test('Pinterest vence pelo provedor no hedge sem esperar o scraper lento', async () => {
+  test('Pinterest usa o scraper quando ele resolve a mídia', async () => {
     const service = new DownloaderService() as unknown as {
       resolvePinterestMedia: (url: string, type: string) => Promise<unknown>;
-      resolvePinterestViaProvider: (url: string, type: string) => Promise<unknown>;
       resolvePinterestWithFallback: (url: string, type: string) => Promise<{ directUrl: string }>;
     };
 
-    service.resolvePinterestMedia = async () => {
-      await new Promise(resolve => setTimeout(resolve, 900));
-      return undefined;
-    };
-    service.resolvePinterestViaProvider = async () => {
-      await new Promise(resolve => setTimeout(resolve, 10));
-      return {
-        mediaType: 'image',
-        directUrl: 'https://i.pinimg.com/originals/test.jpg',
-        metadata: { title: 'Pinterest', duration: 0, author: 'Pinterest' }
-      };
-    };
+    service.resolvePinterestMedia = async () => ({
+      mediaType: 'image',
+      directUrl: 'https://i.pinimg.com/736x/aa/bb/cc.jpg',
+      metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
+    });
 
-    const start = performance.now();
     const result = await service.resolvePinterestWithFallback(
       'https://www.pinterest.com/pin/123456789/',
       'image'
     );
 
-    expect(result.directUrl).toContain('pinimg.com');
-    expect(performance.now() - start).toBeLessThan(750);
+    expect(result.directUrl).toBe('https://i.pinimg.com/736x/aa/bb/cc.jpg');
+  });
+
+  test('Pinterest cai para o extrator local quando o scraper não resolve', async () => {
+    const service = new DownloaderService() as unknown as {
+      resolvePinterestMedia: (url: string, type: string) => Promise<unknown>;
+      resolvePinterestWithFallback: (url: string, type: string) => Promise<{ directUrl: string }>;
+    };
+
+    service.resolvePinterestMedia = async () => undefined;
+    const originalGalleryDlUrls = ytDlpService.galleryDlUrls;
+    ytDlpService.galleryDlUrls = async () => [
+      'https://i.pinimg.com/originals/36/f7/76/test.jpg'
+    ];
+
+    try {
+      const result = await service.resolvePinterestWithFallback(
+        'https://www.pinterest.com/pin/123456789/',
+        'image'
+      );
+      expect(result.directUrl).toContain('pinimg.com');
+    } finally {
+      ytDlpService.galleryDlUrls = originalGalleryDlUrls;
+    }
   });
 });

@@ -4,7 +4,8 @@ import { Logger } from '@utils/logger';
 import { finalizeAuthenticatedRequest } from '@services/requestTrace.service';
 import { AppError } from '@errors/index';
 import { normalizeBaseUrl } from '@utils/url.util';
-import { db } from '@utils/db.util';
+import { bindRequestSocketIp, db } from '@utils/db.util';
+import { isSecureRequest } from '@utils/cookies.util';
 import { sessionManager } from '@services/session.service';
 import { closeDatabase, connectDatabase } from '@services/mongo.service';
 import { applyCorsHeaders, handleCorsRequest } from '@middlewares/corsMiddleware';
@@ -18,6 +19,17 @@ function isBrowserNavigation(req: Request): boolean {
   return req.method === 'GET' && (req.headers.get('accept') ?? '').includes('text/html');
 }
 
+function applySecurityHeaders(req: Request, response: Response): Response {
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  response.headers.set('X-Frame-Options', 'DENY');
+  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isSecureRequest(req)) {
+    response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  return response;
+}
+
 function redirectToError(req: Request, statusCode: number): Response | null {
   if (!isBrowserNavigation(req)) return null;
 
@@ -29,8 +41,7 @@ function redirectToError(req: Request, statusCode: number): Response | null {
       ? statusCode
       : 500;
   const response = Response.redirect(`${frontendUrl}/erro/${safeStatus}`, 302);
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('Referrer-Policy', 'no-referrer');
+  applySecurityHeaders(req, response);
   finalizeAuthenticatedRequest(req, response.status);
   return response;
 }
@@ -58,15 +69,15 @@ async function start(): Promise<void> {
       const url = new URL(req.url);
       if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/storage/')) {
         const mayMergeFullVideo = url.pathname === '/api/download/play_video' || url.pathname === '/api/download/ytdl_video';
-        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/summarize|ai\/ocr|ai\/shazam|sticker\/|download\/)/.test(url.pathname);
-        server.timeout(req, mayMergeFullVideo ? 0 : heavyRoute ? 120 : 30);
+        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/summarize|ai\/ocr|ai\/shazam|ai\/image|sticker\/|download\/)/.test(url.pathname);
+        server.timeout(req, mayMergeFullVideo ? 180 : heavyRoute ? 120 : 30);
       }
+
+      bindRequestSocketIp(req, server.requestIP(req)?.address);
 
       const corsResponse = handleCorsRequest(req);
       if (corsResponse) {
-        corsResponse.headers.set('X-Content-Type-Options', 'nosniff');
-        corsResponse.headers.set('Referrer-Policy', 'no-referrer');
-        return corsResponse;
+        return applySecurityHeaders(req, corsResponse);
       }
 
       try {
@@ -74,9 +85,7 @@ async function start(): Promise<void> {
         const response = await router(req);
         finalizeAuthenticatedRequest(req, response.status);
         const corsResponse = applyCorsHeaders(req, response);
-        corsResponse.headers.set('X-Content-Type-Options', 'nosniff');
-        corsResponse.headers.set('Referrer-Policy', 'no-referrer');
-        return corsResponse;
+        return applySecurityHeaders(req, corsResponse);
       } catch (error: any) {
         const statusCode = error instanceof AppError ? error.statusCode : 500;
         const redirect = redirectToError(req, statusCode);
@@ -85,9 +94,7 @@ async function start(): Promise<void> {
         const response = handleRouteError(error, url.pathname);
         finalizeAuthenticatedRequest(req, response.status);
         const corsResponse = applyCorsHeaders(req, response);
-        corsResponse.headers.set('X-Content-Type-Options', 'nosniff');
-        corsResponse.headers.set('Referrer-Policy', 'no-referrer');
-        return corsResponse;
+        return applySecurityHeaders(req, corsResponse);
       }
     }
   });

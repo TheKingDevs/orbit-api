@@ -49,9 +49,14 @@ export function isSecureRequest(req: Request): boolean {
   if (process.env.COOKIE_SECURE === 'true') return true;
   if (process.env.COOKIE_SECURE === 'false') return false;
 
-  const forwardedProto = req.headers.get('x-forwarded-proto');
-  if (forwardedProto) {
-    return forwardedProto.split(',')[0].trim() === 'https';
+  // x-forwarded-proto só é confiável atrás de proxy conhecido (o mesmo
+  // critério usado para o IP do cliente); sem proxy confiável, um cliente
+  // poderia forjar o cabeçalho e obter cookies Secure em HTTP.
+  if (process.env.RENDER === 'true') {
+    const forwardedProto = req.headers.get('x-forwarded-proto');
+    if (forwardedProto) {
+      return forwardedProto.split(',')[0].trim() === 'https';
+    }
   }
 
   return new URL(req.url).protocol === 'https:';

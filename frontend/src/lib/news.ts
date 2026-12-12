@@ -14,10 +14,85 @@ export interface NewsEntry {
 
 export const NEWS: NewsEntry[] = [
   {
-    date: "10 de novembro de 2026",
+    date: "11 de dezembro de 2026",
     version: APP_VERSION,
+    title: "Trabalhos em fila com status real e geração de imagem sem espera",
+    summary: `A versão ${APP_VERSION} cria trabalhos em fila para a geração de imagem e para os downloads lentos: o pedido responde na hora e o andamento real é consultado por id, sem travar a conexão e sem nenhuma informação inventada. A geração de imagem também aceita uma chave registrada gratuita para sair do limite do nível gratuito, e a mesma imagem nunca é gerada duas vezes.`,
+    items: [
+      "Geração de imagem por trabalhos: o pedido responde em menos de 1 segundo e a imagem é acompanhada com status real — na fila, em execução ou pronta — com a posição real na fila e o tempo decorrido.",
+      "Downloads lentos (Spotify, SoundCloud, play áudio/vídeo e YouTube direto) também entram na fila, com até 3 rodando em paralelo e consulta de status real.",
+      "O playground de geração de imagem passa a enviar, acompanhar e cancelar o trabalho, mostrando só o que é real: posição na fila e segundos decorridos, sem barra de progresso inventada.",
+      "A consulta do andamento não consome cota do plano: só a criação do trabalho conta 1 requisição.",
+      "Geração de imagem com chave registrada: com a chave gratuita configurada, a geração sai do limite de 1 imagem a cada 45 segundos do nível gratuito; sem ela, vale o nível gratuito com fila.",
+      "Mesma imagem, mesma seed: repetir o mesmo pedido reutiliza a imagem já gerada, sem gerar de novo.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.3.0",
+    title: "Áudios muito mais rápidos e geração de imagem instantânea",
+    summary: `A versão ${APP_VERSION} deixa os downloads de áudio muito mais rápidos: o Spotify cai de mais de 1 minuto para segundos, o SoundCloud cai pela metade e repetições do mesmo link respondem na hora. A geração de imagem também muda: em vez de travar sem resposta, ela devolve a imagem pronta em segundos, sem marca.`,
+    items: [
+      "Download de áudio do Spotify muito mais rápido: de ~94s para ~16s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
+      "Download de áudio do SoundCloud mais rápido: de ~22s para ~9s na primeira vez, e repetições do mesmo link respondem em milissegundos.",
+      "Play áudio mais rápido: de ~16s para ~13s na primeira vez, e repetições do mesmo nome respondem em milissegundos.",
+      "Download direto de áudio do YouTube em ~11s, com o arquivo completo verificado.",
+      "O áudio pode vir em MP3 ou M4A, conforme a origem, com a mesma qualidade; o player e o botão de baixar já usam o formato real do arquivo.",
+      "Geração de imagem agora devolve a imagem pronta na mesma resposta, em segundos e sem marca — antes, travava sem resposta (504 após 60s).",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.2.1",
+    title: "TikTok, play áudio/vídeo e Google Drive corrigidos",
+    summary: `A versão 2.2.1 corrige de vez os downloads do TikTok, o play áudio/vídeo e o download do Google Drive: os arquivos voltam a abrir corretamente, sem depender de chave externa.`,
+    items: [
+      "Download de vídeo e áudio do TikTok funcionando, com o arquivo completo verificado.",
+      "Play vídeo e play áudio funcionando, com vídeo em segundos e áudio em MP3 verificado.",
+      "Download de vídeo do YouTube (YTDL) funcionando nas mesmas condições.",
+      "Download de áudio do Spotify mais confiável, com segunda forma de localizar a faixa.",
+      "Download do Google Drive funcionando para arquivos públicos, mesmo quando o serviço externo falha.",
+      "Download do Threads e do Twitter/X validados ao vivo.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.2.0",
+    title: "Downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut sem chave externa",
+    summary: `A versão 2.2.0 remove a dependência de chave externa dos downloads de Instagram, Facebook, SoundCloud, Pinterest, Spotify e CapCut: todos passam a funcionar direto na plataforma.`,
+    items: [
+      "Download de vídeo e foto do Instagram funcionando, com resposta em segundos.",
+      "Download de vídeo do Facebook funcionando.",
+      "Download de áudio do SoundCloud funcionando, com o arquivo hospedado pela Orbit.",
+      "Download de imagem, GIF e vídeo do Pinterest por URL do pin funcionando.",
+      "Download de áudio do Spotify funcionando, com o arquivo hospedado pela Orbit.",
+      "Download de vídeo de template do CapCut funcionando.",
+      "Documentação atualizada: exemplos reais em todos os downloads, novos controles nos playgrounds de figurinhas e docs novas para a busca do YouTube v2 e para o status da geração de imagem.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "11 de dezembro de 2026",
+    version: "2.1.0",
+    title: "Downloads mais rápidos e plataforma mais segura",
+    summary: `A versão ${APP_VERSION} deixa downloads e gerações de mídia muito mais rápidos e reforça a segurança da plataforma.`,
+    items: [
+      "Downloads de TikTok (vídeo, áudio e imagens), Threads, Google Drive e Twitter/X destravados e mais rápidos.",
+      "Busca de vídeo com cache: pesquisas repetidas respondem em milissegundos.",
+      "Cartões e figurinhas com cache: gerações repetidas respondem em milissegundos.",
+      "Geração de imagem de volta ao ar, com resposta em menos de 1s.",
+      "Mais segurança: sem chaves padrão, limite de requisições em rotas de sessão, proteção contra repetição de notificações de pagamento e cache privado em imagens autenticadas.",
+      "Detalhes em docs/TIMELINE.md."
+    ]
+  },
+  {
+    date: "10 de novembro de 2026",
+    version: "2.0.0",
     title: "Ajustes na API e no painel",
-    summary: `A versão ${APP_VERSION} traz novos recursos e melhorias para a Orbit API.`,
+    summary: "A versão 2.0.0 traz novos recursos e melhorias para a Orbit API.",
     items: [
       "Novos endpoints de IA para imagens, OCR e resumos.",
       "Mais opções de download em diferentes plataformas.",
@@ -39,7 +114,7 @@ export const NEWS: NewsEntry[] = [
       "Versão 2.0.0 com novas APIs de inteligência artificial, downloads ampliados, pesquisa no YouTube e painel de consumo de requisições.",
     items: [
       "Novos endpoints de inteligência artificial: GPT, Groq, Gemini e identificação de músicas com Shazam.",
-      "Downloads ampliados com suporte para TikTok (incluindo carrossel de imagens), Kwai, Facebook e SoundCloud.",
+      "Downloads ampliados com suporte para TikTok (incluindo carrossel de imagens), Facebook e SoundCloud.",
       "Pesquisa no YouTube integrada à API com retorno rápido de vídeos, canais e metadados.",
       "Play Áudio e Play Vídeo com busca direta pelo nome da música ou vídeo.",
       "YTDL Áudio e YTDL Vídeo para obter o link direto de download a partir do link do YouTube.",
@@ -62,7 +137,7 @@ export const NEWS: NewsEntry[] = [
       "Menu lateral aprimorado para deixar as ferramentas mais fáceis de encontrar.",
       "Página de novidades com a linha do tempo de atualizações da plataforma.",
       "Página inicial renovada com apresentação de recursos, benefícios e perguntas frequentes.",
-      "Prévias na documentação com limite diário dedicado sem consumir requisições do plano.",
+      "Prévias de imagem na documentação com limite diário dedicado, sem consumir requisições do plano.",
       "Cópia rápida da API Key diretamente pelo painel.",
       "Identidade visual oficial da Orbit atualizada."
     ]

@@ -12,10 +12,10 @@ import { downloadTikTokVideoRoute } from './api/download/tiktok_video';
 import { downloadTikTokImagesRoute } from './api/download/tiktok_images';
 import { downloadFacebookRoute } from './api/download/facebook';
 import { downloadSoundCloudRoute } from './api/download/soundcloud';
+import { downloadCapCutRoute } from './api/download/capcut';
+import { downloadSpotifyRoute } from './api/download/spotify';
 import {
-  downloadCapCutRoute,
   downloadGoogleDriveRoute,
-  downloadSpotifyRoute,
   downloadThreadsRoute,
   downloadTwitterRoute
 } from './api/download/btch';
@@ -24,7 +24,9 @@ import { shazamRoute } from './api/ai/shazam';
 import { gptRoute } from './api/ai/gpt';
 import { groqRoute } from './api/ai/groq';
 import { geminiRoute } from './api/ai/gemini';
-import { imageGenerationRoute, imageGenerationStatusRoute } from './api/ai/image';
+import { imageGenerationRoute } from './api/ai/image';
+import { submitImageJobRoute, getImageJobRoute, cancelImageJobRoute } from './api/ai/imageJobs';
+import { submitDownloadJobRoute, getDownloadJobRoute, cancelDownloadJobRoute } from './api/download/jobs';
 import { ocrRoute } from './api/ai/ocr';
 import { summarizeRoute } from './api/ai/summarize';
 
@@ -108,6 +110,11 @@ export async function router(req: Request): Promise<Response> {
   if (path === '/api/download/google-drive' || path === '/api/download/gdrive') return downloadGoogleDriveRoute(req, url);
   if (path === '/api/download/capcut') return downloadCapCutRoute(req, url);
   if (path === '/api/download/twitter' || path === '/api/download/x') return downloadTwitterRoute(req, url);
+  if (path === '/api/download/jobs') return submitDownloadJobRoute(req);
+  if (path.startsWith('/api/download/jobs/')) {
+    if (req.method === 'GET') return getDownloadJobRoute(req, url);
+    if (req.method === 'DELETE') return cancelDownloadJobRoute(req, url);
+  }
 
   // --- API AI ---
   if (path === '/api/ai/shazam' || path === '/api/shazam') return shazamRoute(req, url);
@@ -115,7 +122,11 @@ export async function router(req: Request): Promise<Response> {
   if (path === '/api/ai/groq' || path === '/api/groq') return groqRoute(req, url);
   if (path === '/api/ai/gemini' || path === '/api/gemini') return geminiRoute(req, url);
   if (path === '/api/ai/image') return imageGenerationRoute(req);
-  if (path === '/api/ai/image/status') return imageGenerationStatusRoute(req, url);
+  if (path === '/api/ai/image/jobs') return submitImageJobRoute(req);
+  if (path.startsWith('/api/ai/image/jobs/')) {
+    if (req.method === 'GET') return getImageJobRoute(req, url);
+    if (req.method === 'DELETE') return cancelImageJobRoute(req, url);
+  }
   if (path === '/api/ai/ocr') return ocrRoute(req, url);
   if (path === '/api/ai/summarize') return summarizeRoute(req);
 

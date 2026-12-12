@@ -1,7 +1,26 @@
-import { createSdkRoute } from '@routes/api/sdkHandler';
-import { devWorldBRService } from '@services/devworldbr.service';
+import { DownloaderService } from '@services/downloader.service';
+import { ValidatorUtil } from '@utils/validator.util';
+import { authMiddleware } from '@middlewares/authMiddleware';
+import { assertReadMethod, readRequestParam } from '@utils/request.util';
+import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 
-export const downloadFacebookRoute = createSdkRoute(
-  ['url', 'link', 'URL'],
-  value => devWorldBRService.facebook(value)
-);
+const downloaderService = new DownloaderService();
+
+export async function downloadFacebookRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
+  authMiddleware(req);
+
+  const mediaUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
+
+  const dto = ValidatorUtil.validateDownloadPayload({
+    url: mediaUrl,
+    platform: 'facebook',
+    type: 'video'
+  });
+
+  const result = await downloaderService.processDownload(dto, {
+    baseUrl: resolvePublicBaseUrl(req, url)
+  });
+
+  return Response.json(result, { status: 200 });
+}

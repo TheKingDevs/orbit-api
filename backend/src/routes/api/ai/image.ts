@@ -1,25 +1,119 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { jsonResponse } from '@utils/request.util';
-import { APP_VERSION } from '@utils/appVersion';
-import { hordeTimeoutMs } from '@utils/timeout.util';
+import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
+import {
+  IMAGE_MODEL_NAMES,
+  generateImage,
+  randomSeed,
+  type ImageModel
+} from '@services/imageGeneration.service';
 
-const HORDE_API = 'https://aihorde.net/api/v2';
+// Geração de imagem síncrona (fluxo legado): POST /api/ai/image devolve a
+// imagem pronta na mesma resposta. O fluxo recomendado é o assíncrono por
+// trabalhos (POST /api/ai/image/jobs + GET /api/ai/image/jobs/:id), que
+// responde 202 na hora e nunca trava a conexão enquanto a imagem é gerada.
+// O nível gratuito permite 1 geração a cada 45s por IP de saída; quando o
+// limite é atingido, a resposta é 429 com Retry-After — nunca um progresso
+// inventado. Com a chave registrada configurada (IMAGE_GEN_API_KEY), o
+// intervalo mínimo não se aplica.
 
-async function fetchHorde(url: string, init?: RequestInit): Promise<Response> {
-  try {
-    return await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(hordeTimeoutMs())
-    });
-  } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
-    throw new DangerError(
-      timedOut
-        ? 'O serviço de geração de imagem excedeu o tempo limite.'
-        : 'Não foi possível consultar o serviço de geração de imagem.',
-      timedOut ? 504 : 502
+const IMAGE_LIMITS = {
+  promptMaxLength: 2000,
+  dimensionMin: 64,
+  dimensionMax: 2048,
+  seedMin: 0,
+  seedMax: 2147483647
+} as const;
+
+// Campos do contrato antigo (job assíncrono) que não existem mais: rejeitar
+// com mensagem clara em vez de ignorar em silêncio.
+const REMOVED_FIELDS = ['negative_prompt', 'steps', 'r2', 'webhook'] as const;
+
+export interface ParsedImageGenerationBody {
+  prompt: string;
+  model: ImageModel;
+  width?: number;
+  height?: number;
+  seed: number;
+}
+
+function parseDimension(value: unknown, field: 'width' | 'height'): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < IMAGE_LIMITS.dimensionMin || parsed > IMAGE_LIMITS.dimensionMax) {
+    throw new InvalidParameterError(
+      `O campo "${field}" deve ser um número inteiro entre ${IMAGE_LIMITS.dimensionMin} e ${IMAGE_LIMITS.dimensionMax}.`
     );
+  }
+  return parsed;
+}
+
+function parseSeed(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < IMAGE_LIMITS.seedMin || parsed > IMAGE_LIMITS.seedMax) {
+    throw new InvalidParameterError(
+      `O campo "seed" deve ser um número inteiro entre ${IMAGE_LIMITS.seedMin} e ${IMAGE_LIMITS.seedMax}.`
+    );
+  }
+  return parsed;
+}
+
+function parseModel(value: unknown): ImageModel {
+  if (value === undefined) return 'flux';
+  if (typeof value !== 'string' || !(IMAGE_MODEL_NAMES as readonly string[]).includes(value)) {
+    throw new InvalidParameterError(`O campo "model" deve ser um dos valores: ${IMAGE_MODEL_NAMES.join(', ')}.`);
+  }
+  return value as ImageModel;
+}
+
+/** Valida o corpo de geração de imagem (usado pela rota síncrona e pela rota de trabalhos). */
+export function parseImageGenerationBody(body: Record<string, unknown>): ParsedImageGenerationBody {
+  for (const field of REMOVED_FIELDS) {
+    if (body[field] !== undefined) {
+      throw new InvalidParameterError(
+        `O campo "${field}" não é mais suportado: a geração de imagem agora é síncrona ou por trabalhos e não aceita esse ajuste.`
+      );
+    }
+  }
+
+  if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
+    throw new InvalidParameterError('O campo "prompt" é obrigatório.');
+  }
+  if (body.prompt.trim().length > IMAGE_LIMITS.promptMaxLength) {
+    throw new InvalidParameterError(`O campo "prompt" deve ter no máximo ${IMAGE_LIMITS.promptMaxLength} caracteres.`);
+  }
+
+  const params: Record<string, unknown> = {};
+  if (body.params !== undefined) {
+    if (!body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
+      throw new InvalidParameterError('O campo "params" deve ser um objeto JSON.');
+    }
+    Object.assign(params, body.params);
+    for (const field of REMOVED_FIELDS) {
+      if (params[field] !== undefined) {
+        throw new InvalidParameterError(
+          `O campo "params.${field}" não é mais suportado: a geração de imagem agora é síncrona ou por trabalhos e não aceita esse ajuste.`
+        );
+      }
+    }
+  }
+
+  return {
+    prompt: body.prompt.trim(),
+    model: parseModel(body.model ?? params.model),
+    width: parseDimension(body.width ?? params.width, 'width'),
+    height: parseDimension(body.height ?? params.height, 'height'),
+    seed: parseSeed(body.seed ?? params.seed) ?? randomSeed()
+  };
+}
+
+async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
+  try {
+    return (await req.json()) as Record<string, unknown>;
+  } catch {
+    throw new InvalidParameterError('Envie um corpo JSON válido.');
   }
 }
 
@@ -27,80 +121,9 @@ export async function imageGenerationRoute(req: Request): Promise<Response> {
   if (req.method !== 'POST') throw new DangerError('Método não permitido. Use POST.', 405);
   authMiddleware(req);
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    throw new InvalidParameterError('Envie um corpo JSON válido.');
-  }
-
-  if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
-    throw new InvalidParameterError('O campo "prompt" é obrigatório.');
-  }
-
-  const negativePrompt = typeof body.negative_prompt === 'string' ? body.negative_prompt.trim() : '';
-  const payload: Record<string, unknown> = {
-    prompt: negativePrompt ? `${body.prompt.trim()} ### ${negativePrompt}` : body.prompt.trim()
-  };
-  const params: Record<string, unknown> = {};
-  if (body.params !== undefined) {
-    if (!body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
-      throw new InvalidParameterError('O campo "params" deve ser um objeto JSON.');
-    }
-    Object.assign(params, body.params);
-  }
-  for (const key of ['width', 'height', 'steps'] as const) {
-    if (body[key] === undefined) continue;
-    const value = typeof body[key] === 'number' ? body[key] : Number(body[key]);
-    if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new InvalidParameterError(`O campo "${key}" deve ser um número inteiro positivo.`);
-    }
-    params[key] = value;
-  }
-  if (Object.keys(params).length) payload.params = params;
-  if (body.r2 !== undefined) payload.r2 = body.r2;
-  if (body.webhook !== undefined) payload.webhook = body.webhook;
-
-  const response = await fetchHorde(`${HORDE_API}/generate/async`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: process.env.AIHORDE_API_KEY || '0000000000',
-      'Client-Agent': `Orbit-API:${APP_VERSION}:github.com/orbit-api`
-    },
-    body: JSON.stringify(payload)
-  });
-
-  const data = await response.json().catch(() => null);
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new DangerError('O serviço de geração de imagem retornou uma resposta inválida.', 502);
-  }
-  if (!response.ok) {
-    const message = typeof data?.message === 'string' ? data.message : 'Falha ao solicitar geração ao AI Horde.';
-    throw new DangerError(message, response.status >= 500 ? 502 : response.status);
-  }
-  return jsonResponse(data, response.status);
-}
-
-export async function imageGenerationStatusRoute(req: Request, url: URL): Promise<Response> {
-  if (req.method !== 'GET') throw new DangerError('Método não permitido. Use GET.', 405);
-  authMiddleware(req, undefined, false);
-  const id = url.searchParams.get('id')?.trim();
-  if (!id || !/^[a-zA-Z0-9-]+$/.test(id)) throw new InvalidParameterError('Informe um id de geração válido.');
-
-  const response = await fetchHorde(`${HORDE_API}/generate/status/${encodeURIComponent(id)}`, {
-    headers: {
-      apikey: process.env.AIHORDE_API_KEY || '0000000000',
-      'Client-Agent': `Orbit-API:${APP_VERSION}:github.com/orbit-api`
-    }
-  });
-  const data = await response.json().catch(() => null);
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new DangerError('O serviço de geração de imagem retornou uma resposta inválida.', 502);
-  }
-  if (!response.ok) {
-    const message = typeof data?.message === 'string' ? data.message : 'Falha ao consultar o AI Horde.';
-    throw new DangerError(message, response.status >= 500 ? 502 : response.status);
-  }
-  return jsonResponse(data);
+  const body = await readJsonBody(req);
+  const params = parseImageGenerationBody(body);
+  const baseUrl = resolvePublicBaseUrl(req, new URL(req.url));
+  const result = await generateImage(params, { baseUrl });
+  return jsonResponse({ success: true, ...result });
 }
