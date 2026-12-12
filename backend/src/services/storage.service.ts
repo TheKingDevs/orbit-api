@@ -294,13 +294,21 @@ class StorageService {
     const fromContentType = EXT_BY_CONTENT_TYPE[contentType];
     if (fromContentType) return fromContentType;
 
+    // A extensão real da URL de origem vence a sugestão do chamador: um
+    // áudio AAC servido como .m4a não pode ser entregue com nome .mp3.
+    // Só vale quando a categoria combina com o tipo de mídia; áudio em
+    // contêiner .mp4 vira .m4a, que é o mesmo contêiner.
+    const fromUrl = this.extensionFromUrl(sourceUrl);
+    if (fromUrl) {
+      if (this.mediaTypeFromExtension(fromUrl, mediaType) === mediaType) return fromUrl;
+      if (mediaType === 'audio' && fromUrl === 'mp4') return 'm4a';
+      if (mediaType === 'gif' && fromUrl === 'mp4') return 'mp4';
+    }
+
     const normalizedSuggested = suggestedExt?.toLowerCase().replace(/^\./, '');
     if (normalizedSuggested && MEDIA_EXTENSIONS.has(normalizedSuggested)) {
       return normalizedSuggested === 'jpeg' ? 'jpg' : normalizedSuggested;
     }
-
-    const fromUrl = this.extensionFromUrl(sourceUrl);
-    if (fromUrl) return fromUrl;
 
     if (mediaType === 'video') return 'mp4';
     if (mediaType === 'audio') return 'mp3';
