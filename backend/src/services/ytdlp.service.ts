@@ -61,6 +61,26 @@ export interface AudioFormatChoice {
   ext?: string;
   audioOnly: boolean;
   protocol?: string;
+  /** Verdadeiro quando o arquivo escolhido já traz faixa de áudio. */
+  hasAudio?: boolean;
+  /**
+   * Verdadeiro quando só há fluxos separados (vídeo sem som + áudio
+   * à parte): entregar a URL do vídeo sozinha geraria um arquivo mudo,
+   * então o chamador precisa baixar e montar os dois fluxos.
+   */
+  needsMux?: boolean;
+}
+
+/** Menor lado do quadro (a resolução "de verdade" em vídeo vertical). */
+function shortSide(format: any): number {
+  const width = Number(format?.width) || 0;
+  const height = Number(format?.height) || 0;
+  if (width > 0 && height > 0) return Math.min(width, height);
+  return Math.max(width, height);
+}
+
+function hasKnownCodec(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value !== 'none';
 }
 
 /** Escolha de formato (exportada para testes direcionados). */
@@ -69,11 +89,61 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
   const withUrl = formats.filter((format: any) => typeof format?.url === 'string' && /^https:\/\//i.test(format.url));
 
   if (kind === 'video') {
-    const videos = withUrl.filter((format: any) => format.vcodec && format.vcodec !== 'none');
-    const mp4 = videos.filter((format: any) => format.ext === 'mp4' && (!format.height || format.height <= 1080));
-    const sorted = [...(mp4.length > 0 ? mp4 : videos)].sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
-    const best = sorted[0] ?? withUrl[0];
-    return best ? { url: best.url, ext: best.ext, audioOnly: false, protocol: best.protocol } : undefined;
+    // Vídeo precisa sair COM som. As origens entregam três famílias:
+    // 1) progressivo combinado (vídeo+áudio no mesmo arquivo);
+    // 2) progressivo sem codecs declarados (sd/hd, 1/2/3) — também
+    //    combinado, só não declara os codecs;
+    // 3) fluxos adaptativos separados: vídeo mudo + áudio à parte.
+    // A escolha antiga pegava o maior fluxo da família 3 e o arquivo
+    // saía sem áudio. Agora: combinado de boa resolução primeiro,
+    // depois o progressivo sem codecs, e só então o fluxo separado
+    // marcado para montagem com o áudio.
+    const mp4 = withUrl.filter((format: any) => format.ext === 'mp4' && (!shortSide(format) || shortSide(format) <= 1080));
+    const pool = mp4.length > 0 ? mp4 : withUrl;
+
+    const combined = pool
+      .filter((format: any) => hasKnownCodec(format.vcodec) && hasKnownCodec(format.acodec))
+      .sort((a: any, b: any) => shortSide(b) - shortSide(a));
+    // Sem qualidade declarada, a lista vem da pior para a melhor:
+    // o desempate pelo índice original escolhe a última (maior).
+    const progressiveUnknown = pool
+      .map((format: any, index: number) => ({ format, index }))
+      .filter(({ format }: any) => !hasKnownCodec(format.vcodec) && !hasKnownCodec(format.acodec)
+        && format.vcodec !== 'none' && format.acodec !== 'none')
+      .sort((a: any, b: any) => (Number(b.format.quality) || 0) - (Number(a.format.quality) || 0)
+        || (Number(b.format.tbr) || 0) - (Number(a.format.tbr) || 0)
+        || b.index - a.index)
+      .map(({ format }: any) => format);
+    const videoOnly = pool
+      .filter((format: any) => hasKnownCodec(format.vcodec) && !hasKnownCodec(format.acodec))
+      .sort((a: any, b: any) => shortSide(b) - shortSide(a));
+    const separateAudio = withUrl.some(
+      (format: any) => hasKnownCodec(format.acodec) && !hasKnownCodec(format.vcodec)
+    );
+
+    // Combinado em 720p+ (lado menor) dispensa montagem. Combinado
+    // fraco (ex.: 360p) perde para montar o fluxo adaptativo maior.
+    if (combined[0] && (shortSide(combined[0]) >= 720 || (!progressiveUnknown[0] && !videoOnly[0]))) {
+      return { url: combined[0].url, ext: combined[0].ext, audioOnly: false, protocol: combined[0].protocol, hasAudio: true };
+    }
+    if (progressiveUnknown[0]) {
+      const best = progressiveUnknown[0];
+      return { url: best.url, ext: best.ext, audioOnly: false, protocol: best.protocol, hasAudio: true };
+    }
+    if (videoOnly[0] && separateAudio) {
+      const best = videoOnly[0];
+      return {
+        url: best.url, ext: best.ext, audioOnly: false, protocol: best.protocol,
+        hasAudio: false, needsMux: true
+      };
+    }
+    const fallback = combined[0] ?? videoOnly[0] ?? pool[0] ?? withUrl[0];
+    return fallback
+      ? {
+          url: fallback.url, ext: fallback.ext, audioOnly: false, protocol: fallback.protocol,
+          hasAudio: hasKnownCodec(fallback.acodec)
+        }
+      : undefined;
   }
 
   // Áudio: prefere formatos só de áudio, e entre eles os de maior
@@ -172,7 +242,9 @@ class YtDlpService {
         suggestedExt: kind === 'video' ? 'mp4' : format.ext || 'mp3',
         metadata: toMetadata(entry),
         audioOnly: format.audioOnly,
-        protocol: format.protocol
+        protocol: format.protocol,
+        hasAudio: format.hasAudio,
+        needsMux: format.needsMux
       };
     }
   }
@@ -320,6 +392,67 @@ class YtDlpService {
   }
 
   /**
+   * Baixa o vídeo já montado com o áudio quando a origem só entrega
+   * fluxos separados (vídeo mudo + áudio à parte). Prefere o codec
+   * mais compatível e limita o lado menor a 1080 para não estourar
+   * tempo nem tamanho. Devolve o caminho do MP4 gerado.
+   */
+  async downloadVideoMuxed(url: string, outputPath: string): Promise<string> {
+    return this.semaphore.run(async () => {
+      const result = await runCommand(
+        [
+          YTDLP_BIN, ...baseArgs(url),
+          '-N', '8',
+          '-f', 'bv*+ba/b',
+          '-S', 'res:1080,vcodec:h264,acodec:aac',
+          '--merge-output-format', 'mp4',
+          '--retries', '3',
+          '-o', outputPath, url
+        ],
+        { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+      );
+
+      if (result.timedOut) {
+        throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
+      }
+
+      const produced = outputPath.endsWith('.mp4') ? outputPath : `${outputPath}.mp4`;
+      if (!existsSync(produced)) {
+        Logger.warning('Extrator local não gerou o vídeo montado.', 'YtDlp');
+        throw new WarningError('Não foi possível baixar o vídeo deste link.', 502);
+      }
+      return produced;
+    });
+  }
+
+  /**
+   * Códigos dos itens de um carrossel, na ordem da publicação. O
+   * extrator lista o álbum como coleção e tenta cada item; itens de
+   * foto não têm formato de vídeo e são identificados no registro da
+   * tentativa. Devolve [] quando não é carrossel.
+   */
+  async carouselChildCodes(url: string, ownCode?: string): Promise<string[]> {
+    return this.semaphore.run(async () => {
+      const args = baseArgs(url).filter(arg => arg !== '--no-playlist');
+      const result = await runCommand(
+        [YTDLP_BIN, ...args, '--dump-single-json', url],
+        { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
+      );
+      if (result.timedOut) return [];
+      const data = parseDumpedJson(result.stdout);
+      if (!data || data._type !== 'playlist' || !Array.isArray(data.entries) || data.entries.length < 2) {
+        return [];
+      }
+      const codes: string[] = [];
+      for (const match of result.stderr.matchAll(/\[Instagram\] ([A-Za-z0-9_-]{5,30}):/g)) {
+        const code = match[1];
+        if (code !== ownCode && !codes.includes(code)) codes.push(code);
+      }
+      return codes.slice(0, 20);
+    });
+  }
+
+  /**
    * Lista as URLs diretas de mídia de uma página (galerias/fotos).
    * Último recurso para foto do Instagram e imagem do Pinterest.
    */
@@ -329,7 +462,7 @@ class YtDlpService {
       { timeoutMs, maxOutputBytes: 512 * 1024 }
     );
 
-    if (result.timedOut || result.code !== 0) return [];
+     if (result.timedOut || result.code !== 0) return [];
 
     return result.stdout
       .split('\n')

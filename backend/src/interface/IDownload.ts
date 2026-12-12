@@ -25,6 +25,16 @@ export interface ResolvedMedia {
    * de reprodução (HLS/DASH) não são o arquivo de mídia.
    */
   protocol?: string;
+  /** Verdadeiro quando o arquivo direto já traz faixa de áudio. */
+  hasAudio?: boolean;
+  /**
+   * Verdadeiro quando a URL direta é só o fluxo de vídeo (mudo) e o
+   * áudio vem em fluxo separado: é preciso baixar e montar os dois
+   * antes de entregar, nunca entregar a URL sozinha.
+   */
+  needsMux?: boolean;
+  /** URL do fluxo de áudio separado, quando a origem o entrega à parte. */
+  separateAudioUrl?: string;
 }
 
 export interface IDownloaderService {
