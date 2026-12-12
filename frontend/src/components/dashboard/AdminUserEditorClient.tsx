@@ -144,7 +144,7 @@ export default function AdminUserEditorClient({ userId }: { userId: string }) {
   const labelClass = "block text-xs font-medium text-zinc-400";
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
+    <div className="space-y-5">
       <header className="rounded-2xl border border-white/[0.07] bg-[#151517] p-5 sm:p-7">
         <Link href="/app/admin" className="inline-flex items-center gap-2 text-xs font-medium text-zinc-400 transition hover:text-violet-200"><Icon name="chevron" className="h-3.5 w-3.5 rotate-180" />Voltar aos usuários</Link>
         <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
