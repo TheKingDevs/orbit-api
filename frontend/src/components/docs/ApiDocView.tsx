@@ -467,10 +467,10 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
         <span className="text-zinc-300">{doc.title}</span>
       </nav>
 
-      <section className="rounded-2xl border border-white/[0.07] bg-[#151517] p-5 sm:p-7">
+      <section className="rounded-2xl border border-white/[0.07] bg-[#151517] p-5 sm:p-8">
         <header>
           <h1 className="text-xl font-semibold text-white sm:text-2xl">{doc.title}</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
+          <p className="mt-2 max-w-xl text-[15px] leading-relaxed text-zinc-400">
             {doc.description}
           </p>
           <span className="mt-3 inline-flex items-center rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-zinc-400">
@@ -493,7 +493,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
         ) : (
           <>
             <div className="mt-7">
-              <h2 className="text-sm font-semibold text-zinc-200">Tipo de requisição:</h2>
+              <h2 className="text-sm font-semibold text-zinc-200">Método</h2>
               <span
                 className={`mt-2 inline-flex rounded-md border px-2 py-1 font-mono text-[11px] font-semibold ${methodClass(doc.method)}`}
               >
@@ -502,7 +502,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
             </div>
 
             <div className="mt-6">
-              <h2 className="text-sm font-semibold text-zinc-200">URL:</h2>
+              <h2 className="text-sm font-semibold text-zinc-200">URL</h2>
               <div className="mt-2 rounded-lg border border-white/[0.07] bg-[#0c0c0e] px-3 py-2.5">
                 <code className="break-all font-mono text-[13px] text-zinc-300">
                   {fullPath}
@@ -511,7 +511,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
             </div>
 
             <div className="mt-6">
-              <h2 className="text-sm font-semibold text-zinc-200">Parâmetros:</h2>
+              <h2 className="text-sm font-semibold text-zinc-200">Parâmetros</h2>
               <div className="mt-3 overflow-x-auto rounded-xl border border-white/[0.07]">
                 <table className="w-full min-w-[560px] text-left text-[13px]">
                   <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wide text-zinc-500">
@@ -549,7 +549,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
             {doc.playground && (
               <div className="mt-7">
                 <h2 className="text-sm font-semibold text-zinc-200">
-                  Personalize e veja o resultado:
+                  Personalize e veja o resultado
                 </h2>
 
                 <form
@@ -759,7 +759,7 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
             <div className="mt-7">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-sm font-semibold text-zinc-200">
-                  Exemplo de requisição em JavaScript:
+                  Exemplo em JavaScript
                 </h2>
                 <div className="flex items-center gap-1">
                   <button
