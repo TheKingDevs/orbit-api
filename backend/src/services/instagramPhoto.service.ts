@@ -2,6 +2,7 @@ import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import type { ResolvedMedia } from '@interface/IDownload';
+import { fetchSafeUrl } from '@utils/urlSecurity.util';
 
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -31,11 +32,10 @@ const EMBED_HEADERS: Record<string, string> = {
 async function fetchFixedUrl(url: string, headers: Record<string, string>): Promise<string> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchSafeUrl(url, {
       headers,
-      redirect: 'manual',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-    });
+    }, { platform: 'instagram', maxRedirects: 0 });
   } catch (error: any) {
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw new DangerError('A página do Instagram excedeu o tempo limite.', 504);
@@ -140,16 +140,22 @@ class InstagramPhotoService {
    * itens que falharem são omitidos (nunca inventados).
    */
   async resolveAlbumPhotos(codes: string[]): Promise<string[]> {
-    const results = await Promise.all(
-      codes.slice(0, 20).map(async code => {
+    // Concorrência limitada: álbum de 20 itens não dispara 40 buscas
+    // simultâneas contra a origem.
+    const limited = codes.slice(0, 20);
+    const results: Array<string | undefined> = new Array(limited.length);
+    let nextIndex = 0;
+    await Promise.all(Array.from({ length: Math.min(4, limited.length) }, async () => {
+      while (nextIndex < limited.length) {
+        const index = nextIndex++;
         try {
-          const resolved = await this.resolvePhoto(`https://www.instagram.com/p/${code}/`);
-          return resolved.directUrl;
+          const resolved = await this.resolvePhoto(`https://www.instagram.com/p/${limited[index]}/`);
+          results[index] = resolved.directUrl;
         } catch {
-          return undefined;
+          results[index] = undefined;
         }
-      })
-    );
+      }
+    }));
     return results.filter((url): url is string => Boolean(url));
   }
 

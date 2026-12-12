@@ -42,7 +42,7 @@ function isYouTubeUrl(url: string): boolean {
 }
 
 function baseArgs(url: string): string[] {
-  const args: string[] = ['--no-playlist', '--no-warnings', '--socket-timeout', '25'];
+  const args: string[] = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '25'];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
   // Só o cliente padrão: combiná-lo com o cliente de realidade virtual
   // misturava os formatos dos dois e o seletor escolhia o fluxo do
@@ -228,7 +228,7 @@ class YtDlpService {
   private async resolveOnce(url: string, kind: 'video' | 'audio'): Promise<ResolvedMedia> {
     {
       const result = await runCommand(
-        [YTDLP_BIN, ...baseArgs(url), '--dump-single-json', url],
+        [YTDLP_BIN, ...baseArgs(url), '--dump-single-json', '--', url],
         { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
       );
 
@@ -324,7 +324,7 @@ class YtDlpService {
         '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
         '-x', '--audio-format', 'm4a',
         '--retries', '3',
-        '-o', outputPath, url
+        '-o', outputPath, '--max-filesize', '200M', '--', url
       ],
       { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
     );
@@ -368,7 +368,7 @@ class YtDlpService {
           // de conversão medido numa faixa de ~4min30.
           '--postprocessor-args', 'ExtractAudio:-compression_level 9',
           '--retries', '3',
-          '-o', outputPath, url
+          '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
         { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
       );
@@ -404,7 +404,7 @@ class YtDlpService {
               '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
               '--postprocessor-args', 'ExtractAudio:-compression_level 9',
               '--retries', '3',
-              '-o', `${tmpBase}.mp3`, url
+              '-o', `${tmpBase}.mp3`, '--max-filesize', '200M', '--', url
             ],
             { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
           );
@@ -480,7 +480,7 @@ class YtDlpService {
               '-N', '8',
               '-f', selector,
               '--retries', '3',
-              '-o', outputPath, url
+              '-o', outputPath, '--max-filesize', '200M', '--', url
             ],
             { timeoutMs: 300_000, maxOutputBytes: 512 * 1024 }
           );
@@ -547,7 +547,7 @@ class YtDlpService {
           '-S', 'res:720,vcodec:h264,acodec:aac',
           '--merge-output-format', 'mp4',
           '--retries', '3',
-          '-o', outputPath, url
+          '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
         { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
       );
@@ -575,7 +575,7 @@ class YtDlpService {
     return this.semaphore.run(async () => {
       const args = baseArgs(url).filter(arg => arg !== '--no-playlist');
       const result = await runCommand(
-        [YTDLP_BIN, ...args, '--dump-single-json', url],
+        [YTDLP_BIN, ...args, '--dump-single-json', '--', url],
         { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
       );
       if (result.timedOut) return [];
@@ -598,7 +598,7 @@ class YtDlpService {
    */
   async galleryDlUrls(url: string, timeoutMs: number = 20_000): Promise<string[]> {
     const result = await runCommand(
-      [GALLERYDL_BIN, '--get-urls', url],
+      [GALLERYDL_BIN, '--ignore-config', '--get-urls', '--', url],
       { timeoutMs, maxOutputBytes: 512 * 1024 }
     );
 
