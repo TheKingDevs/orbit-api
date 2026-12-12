@@ -39,15 +39,7 @@ export function fetchQuery<T>(
 
   const request = fetcher()
     .then((data) => {
-      cache.delete(key);
-      cache.set(key, { data, updatedAt: Date.now() });
-
-      while (cache.size > MAX_ENTRIES) {
-        const oldest = cache.keys().next().value;
-        if (oldest === undefined) break;
-        cache.delete(oldest);
-      }
-
+      setQuery(key, data);
       return data;
     })
     .finally(() => {
@@ -57,6 +49,18 @@ export function fetchQuery<T>(
   inflight.set(key, request);
 
   return request;
+}
+
+/** Grava um valor já conhecido no cache (ex.: resposta de uma mutação). */
+export function setQuery<T>(key: string, data: T): void {
+  cache.delete(key);
+  cache.set(key, { data, updatedAt: Date.now() });
+
+  while (cache.size > MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
 }
 
 export function invalidateQuery(key: string): void {

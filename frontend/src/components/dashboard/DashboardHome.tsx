@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Icon } from "@components/dashboard/icons";
+import { ApiError } from "@lib/auth/http";
 import { useCurrentTimestamp } from "@lib/useCurrentTimestamp";
 
 const CHANNEL_URL = process.env.NEXT_PUBLIC_WHATSAPP_CHANNEL_URL;
@@ -24,6 +25,7 @@ interface DashboardHomeProps {
   keyError: boolean;
   revealed: boolean;
   onToggleReveal: () => void;
+  onRotateApiKey: () => Promise<string>;
   plan: string | undefined;
   role: string | undefined;
   dailyRequests: number | undefined;
@@ -52,6 +54,7 @@ export default function DashboardHome({
   keyError,
   revealed,
   onToggleReveal,
+  onRotateApiKey,
   plan,
   role,
   dailyRequests,
@@ -80,6 +83,10 @@ export default function DashboardHome({
       : 0;
   const canUseKey = Boolean(apiKey) && !keyError;
   const [copied, setCopied] = useState(false);
+  const [confirmingRotation, setConfirmingRotation] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [rotationError, setRotationError] = useState("");
+  const [rotationDone, setRotationDone] = useState(false);
 
   function copyToken() {
     if (!canUseKey || !apiKey) return;
@@ -91,6 +98,28 @@ export default function DashboardHome({
         setTimeout(() => setCopied(false), 2000);
       })
       .catch(() => undefined);
+  }
+
+  async function rotateKey() {
+    if (rotating) return;
+
+    setRotating(true);
+    setRotationError("");
+    setRotationDone(false);
+    try {
+      await onRotateApiKey();
+      setConfirmingRotation(false);
+      setRotationDone(true);
+      setCopied(false);
+    } catch (rotateError) {
+      setRotationError(
+        rotateError instanceof ApiError
+          ? rotateError.message
+          : "Não foi possível rotacionar a chave. Tente novamente."
+      );
+    } finally {
+      setRotating(false);
+    }
   }
 
   return (
@@ -213,6 +242,71 @@ export default function DashboardHome({
             >
               <Icon name={revealed ? "eyeOff" : "eye"} className="h-5 w-5" />
             </button>
+          </div>
+
+          <div className="mt-4">
+            {confirmingRotation ? (
+              <div
+                role="alertdialog"
+                aria-label="Confirmar rotação da chave"
+                className="rounded-xl border border-amber-300/20 bg-amber-300/[0.05] px-4 py-3.5"
+              >
+                <p className="text-sm leading-relaxed text-amber-100/90">
+                  Rotacionar a chave? A chave atual para de funcionar{" "}
+                  <strong className="font-semibold text-amber-50">imediatamente</strong> e
+                  todas as integrações que usam a chave antiga precisarão ser atualizadas
+                  com a nova. Use isto se a sua chave vazou ou foi compartilhada sem querer.
+                </p>
+                <div className="mt-3.5 flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={rotateKey}
+                    disabled={rotating}
+                    className="flex h-10 items-center gap-1.5 rounded-xl border border-amber-300/30 bg-amber-300/[0.12] px-4 text-sm font-semibold text-amber-50 transition hover:bg-amber-300/[0.2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Icon name="refresh" className="h-4 w-4" />
+                    {rotating ? "Rotacionando..." : "Sim, rotacionar agora"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingRotation(false);
+                      setRotationError("");
+                    }}
+                    disabled={rotating}
+                    className="flex h-10 items-center rounded-xl border border-white/[0.1] px-4 text-sm font-medium text-zinc-300 transition hover:bg-white/[0.05] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingRotation(true);
+                  setRotationDone(false);
+                  setRotationError("");
+                }}
+                disabled={!canUseKey || rotating}
+                className="flex h-10 items-center gap-1.5 rounded-xl border border-white/[0.08] px-4 text-sm font-medium text-zinc-300 transition hover:border-amber-300/30 hover:bg-amber-300/[0.06] hover:text-amber-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Icon name="refresh" className="h-4 w-4" />
+                Rotacionar chave
+              </button>
+            )}
+
+            {rotationError ? (
+              <p role="alert" className="mt-3 text-sm leading-relaxed text-red-300">
+                {rotationError}
+              </p>
+            ) : null}
+            {rotationDone ? (
+              <p aria-live="polite" className="mt-3 text-sm leading-relaxed text-emerald-300">
+                Chave rotacionada. A anterior foi revogada imediatamente; atualize suas
+                integrações com a nova chave exibida acima.
+              </p>
+            ) : null}
           </div>
 
           <div className="mt-5">
