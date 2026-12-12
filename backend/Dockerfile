@@ -9,6 +9,11 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 
+# O bundler embute NODE_ENV no binário compilado; o estágio de build
+# precisa declarar production para o artefato não rodar como
+# desenvolvimento em produção (chaves efêmeras e contas semeadas).
+ENV NODE_ENV=production
+
 COPY tsconfig.json build.config.json ./
 COPY scripts ./scripts
 COPY src ./src
