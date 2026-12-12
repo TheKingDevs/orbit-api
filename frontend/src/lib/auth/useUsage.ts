@@ -44,6 +44,8 @@ export interface UsageSummary {
   limit: number | null;
   limitPeriod: "day" | "month";
   planExpiresAt: string | null;
+  requestCredits: number;
+  creditExpiresAt: string | null;
   remainingRequests: number | null;
   isSuspended: boolean;
   lastResetDate: string;

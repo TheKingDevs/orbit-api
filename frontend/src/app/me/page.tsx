@@ -375,9 +375,21 @@ function AccountContent() {
     plan === 'basic' ? user?.monthlyRequests ?? 0 : user?.dailyRequests ?? 0
   );
   const limit = summary?.limit ?? user?.limit ?? null;
+  const credits = summary?.requestCredits ?? user?.requestCredits ?? 0;
+  const creditExpiresAt = summary?.creditExpiresAt ?? user?.creditExpiresAt ?? null;
   const remaining =
-    summary?.remainingRequests ?? (limit === null ? null : Math.max(0, limit - used));
-  const requestsLabel = limit === null ? 'Ilimitado' : `${remaining ?? 0}/${limit}`;
+    summary?.remainingRequests ?? user?.remainingRequests ??
+    (limit === null
+      ? null
+      : plan === 'basic'
+        ? credits
+        : Math.max(0, limit - used) + credits);
+  const requestsLabel =
+    limit === null
+      ? 'Ilimitado'
+      : plan === 'basic'
+        ? `${(remaining ?? 0).toLocaleString('pt-BR')} restantes`
+        : `${remaining ?? 0}/${limit + credits}`;
   const displayName = user?.name?.trim() || user?.email?.split('@')[0] || 'Usuário';
   const initial = displayName.slice(0, 1).toUpperCase();
   const daily = data?.usage.daily ?? [];
@@ -461,12 +473,18 @@ function AccountContent() {
         />
         <SummaryCard
           icon="key"
-          label="Requests hoje"
+          label={plan === 'basic' ? 'Saldo de requests' : 'Requests hoje'}
           value={requestsLabel}
           detail={
             limit === null
-              ? 'Sem limite mensal'
-              : `${used} usados de ${limit} ${plan === 'basic' ? 'no mês' : 'hoje'}`
+              ? credits > 0
+                ? `Sem limite; ${credits.toLocaleString('pt-BR')} de saldo pago preservado`
+                : 'Sem limite mensal'
+              : plan === 'basic'
+                ? `Saldo acumulativo${creditExpiresAt ? ` válido até ${new Date(creditExpiresAt).toLocaleDateString('pt-BR')}` : ''}; ${used} usados no mês`
+                : credits > 0
+                  ? `${used} usados hoje; inclui ${credits.toLocaleString('pt-BR')} de saldo pago`
+                  : `${used} usados de ${limit} hoje`
           }
         />
         <SummaryCard
