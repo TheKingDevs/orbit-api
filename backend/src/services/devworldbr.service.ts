@@ -213,7 +213,8 @@ class DevWorldBRService implements IDevWorldBRService {
     try {
       return await firstSuccessful<SdkResponse>([
         async () => {
-          const direct = await youtubeService.search(text);
+          // v2 é a mesma busca enxuta, com os campos em inglês.
+          const direct = await youtubeService.search(text, 20, 'en');
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },

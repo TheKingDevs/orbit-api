@@ -10,40 +10,43 @@ export function clearYoutubeSearchCache(): void {
   searchCache.clear();
 }
 
+/**
+ * Item de busca enxuto, num idioma só: a v1 responde em português e
+ * a v2 em inglês. Antes cada item trazia os campos nos dois idiomas
+ * e a lista vinha triplicada (resultados/data/results) — 55-88 KB
+ * por busca para a mesma informação.
+ */
 export interface YouTubeSearchItem {
-  tipo: 'video';
+  tipo?: 'video';
+  type?: 'video';
   id: string;
   url: string;
-  link: string;
-  titulo: string;
-  title: string;
-  descricao: string;
-  description: string;
-  duracao: string;
-  duration: string;
-  segundos: number;
+  titulo?: string;
+  title?: string;
+  descricao?: string;
+  description?: string;
+  duracao?: string;
+  duration?: string;
+  segundos?: number;
+  seconds?: number;
   views: number;
-  publicado: string;
-  published: string;
-  canal: string;
-  channel: string;
-  canalUrl: string;
-  channelUrl: string;
-  autor: { nome: string; url: string };
-  author: string;
+  publicado?: string;
+  published?: string;
+  canal?: string;
+  channel?: string;
+  canalUrl?: string;
+  channelUrl?: string;
   thumbnail: string;
-  imagen: string;
-  thumbnails: string[];
 }
 
 export interface YouTubeSearchResponse {
   status: number;
   query: string;
   total: number;
-  resultados: YouTubeSearchItem[];
   data: YouTubeSearchItem[];
-  results: YouTubeSearchItem[];
 }
+
+export type YouTubeSearchLanguage = 'pt' | 'en';
 
 const YT_INITIAL_DATA_RE = /var ytInitialData\s*=\s*(\{.+?\});\s*(?:var|window\[|<\/script>)/s;
 const YT_INITIAL_DATA_ALT_RE = /ytInitialData"\]\s*=\s*(\{.+?\});/s;
@@ -135,30 +138,20 @@ function extractVideoRenderer(item: unknown): YouTubeSearchItem | null {
   const { thumbnail, thumbnails } = pickThumbnail((v.thumbnail as any)?.thumbnails, videoId);
   const url = `https://www.youtube.com/watch?v=${videoId}`;
 
+  void thumbnails;
   return {
     tipo: 'video',
     id: videoId,
     url,
-    link: url,
     titulo: title,
-    title,
     descricao: description,
-    description,
     duracao: duration,
-    duration,
     segundos,
     views,
     publicado: published,
-    published,
     canal: channel,
-    channel,
     canalUrl: channelUrl,
-    channelUrl,
-    autor: { nome: channel || 'YouTube', url: channelUrl },
-    author: channel || 'YouTube',
-    thumbnail,
-    imagen: thumbnail,
-    thumbnails,
+    thumbnail
   };
 }
 
@@ -231,13 +224,35 @@ function extractYtInitialData(html: string): unknown {
   return null;
 }
 
-export async function youtubeSearchDirect(query: string, limit = 20): Promise<YouTubeSearchResponse> {
+function localizeItem(item: YouTubeSearchItem, language: YouTubeSearchLanguage): YouTubeSearchItem {
+  if (language === 'pt') return item;
+  return {
+    type: 'video',
+    id: item.id,
+    url: item.url,
+    title: item.titulo,
+    description: item.descricao,
+    duration: item.duracao,
+    seconds: item.segundos,
+    views: item.views,
+    published: item.publicado,
+    channel: item.canal,
+    channelUrl: item.canalUrl,
+    thumbnail: item.thumbnail
+  };
+}
+
+export async function youtubeSearchDirect(
+  query: string,
+  limit = 20,
+  language: YouTubeSearchLanguage = 'pt'
+): Promise<YouTubeSearchResponse> {
   const q = query.trim().slice(0, 200);
   if (!q) {
-    return { status: 200, query: q, total: 0, resultados: [], data: [], results: [] };
+    return { status: 200, query: q, total: 0, data: [] };
   }
 
-  const cacheKey = `${q.toLowerCase()}|${Math.max(1, Math.min(limit, 50))}`;
+  const cacheKey = `${language}|${q.toLowerCase()}|${Math.max(1, Math.min(limit, 50))}`;
   const cached = searchCache.get(cacheKey);
   if (cached) return cached;
 
@@ -269,15 +284,15 @@ export async function youtubeSearchDirect(query: string, limit = 20): Promise<Yo
     const out: YouTubeSearchItem[] = [];
     const seen = new Set<string>();
     collectVideoRenderers(data, out, seen);
-    const resultados = out.slice(0, Math.max(1, Math.min(limit, 50)));
+    const resultados = out
+      .slice(0, Math.max(1, Math.min(limit, 50)))
+      .map(item => localizeItem(item, language));
 
     const response: YouTubeSearchResponse = {
       status: 200,
       query: q,
       total: resultados.length,
-      resultados,
-      data: resultados,
-      results: resultados,
+      data: resultados
     };
     // Só resultados válidos entram no cache; erro nunca é cacheado.
     if (resultados.length > 0) searchCache.set(cacheKey, response);

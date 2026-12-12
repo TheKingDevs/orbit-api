@@ -152,3 +152,69 @@ describe('auditoria: threads, drive e metadados', () => {
     expect(media.title).toBe('Template dança');
   });
 });
+
+describe('auditoria: attp e transcrição', () => {
+  test('ATTP gera GIF animado leve e rápido', async () => {
+    const { TtpService } = await import('@services/ttp.service');
+    const started = Date.now();
+    const gif = await TtpService.generateAttp({
+      text: 'Olá auditoria',
+      textColor: '#ffffff',
+      backgroundColor: '#0f172a',
+      position: 'center',
+      effect: 'pulse',
+      duration: 3,
+      fps: 12
+    } as never);
+    expect(gif.subarray(0, 3).toString()).toBe('GIF');
+    // Antes: ~1,1 MB. Fundo estático + paleta menor derrubam o tamanho.
+    expect(gif.length).toBeLessThan(400_000);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe('auditoria: busca e imagem', () => {
+  test('imagem pedida 512x512 sai 512x512, não 512x448', async () => {
+    const { generateImage, resetImageGenerationPacing, clearImageGenerationCache } =
+      await import('@services/imageGeneration.service');
+    const originalFetch = globalThis.fetch;
+    const originalInterval = process.env.IMAGE_GEN_MIN_INTERVAL_MS;
+    process.env.IMAGE_GEN_MIN_INTERVAL_MS = '0';
+    resetImageGenerationPacing();
+    clearImageGenerationCache();
+    try {
+      // Origem devolve 512x512 mesmo pedindo a faixa a mais: o corte
+      // da marca + ajuste final entregam a dimensão pedida exata.
+      const proc = Bun.spawn(
+        ['ffmpeg', '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'color=c=0x3366CC:s=512x512:d=1', '-frames:v', '1',
+          '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
+        { stdout: 'pipe', stderr: 'ignore' }
+      );
+      const bytes = Buffer.from(await new Response(proc.stdout).arrayBuffer());
+      await proc.exited;
+      let requestedUrl = '';
+      globalThis.fetch = (async (url: string | URL) => {
+        requestedUrl = String(url);
+        return new Response(bytes, { headers: { 'content-type': 'image/jpeg' } });
+      }) as typeof fetch;
+      const result = await generateImage(
+        { prompt: 'quadrado de teste', model: 'flux', width: 512, height: 512, seed: 777 },
+        { baseUrl: 'http://localhost:3000' }
+      );
+      expect(requestedUrl).toContain('height=576');
+      expect(result.width).toBe(512);
+      expect(result.height).toBe(512);
+      const filename = result.imageUrl.split('/storage/')[1];
+      const { unlinkSync } = await import('fs');
+      const { join } = await import('path');
+      try { unlinkSync(join(process.cwd(), 'storage', filename)); } catch { /* limpeza */ }
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalInterval === undefined) delete process.env.IMAGE_GEN_MIN_INTERVAL_MS;
+      else process.env.IMAGE_GEN_MIN_INTERVAL_MS = originalInterval;
+      resetImageGenerationPacing();
+      clearImageGenerationCache();
+    }
+  });
+});

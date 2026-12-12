@@ -58,37 +58,47 @@ describe('youtubeSearchDirect', () => {
     globalThis.fetch = originalFetch;
   });
 
-  test('retorna resultados normalizados com campos necessários para play/ytdlp', async () => {
+  test('v1 enxuta em português, sem listas triplicadas nem campos duplicados', async () => {
     const res = await youtubeSearchDirect('test query');
     expect(res.status).toBe(200);
     expect(res.query).toBe('test query');
     expect(res.total).toBe(2);
-    expect(res.resultados.length).toBe(2);
-    expect(res.data).toBe(res.resultados);
-    expect(res.results).toBe(res.resultados);
+    expect(res.data.length).toBe(2);
+    expect('resultados' in res).toBe(false);
+    expect('results' in res).toBe(false);
 
-    const first = res.resultados[0];
+    const first = res.data[0];
     expect(first.id).toBe('abc12345678');
     expect(first.tipo).toBe('video');
     expect(first.url).toBe('https://www.youtube.com/watch?v=abc12345678');
-    expect(first.link).toBe(first.url);
     expect(first.titulo).toBe('Test Video');
-    expect(first.title).toBe('Test Video');
     expect(first.canal).toBe('Test Channel');
-    expect(first.author).toBe('Test Channel');
-    expect(first.autor.nome).toBe('Test Channel');
     expect(first.duracao).toBe('3:21');
     expect(first.segundos).toBe(201);
     expect(first.views).toBe(1234567);
     expect(first.publicado).toBe('há 2 dias');
     expect(first.thumbnail).toContain('abc12345678');
-    expect(first.imagen).toBe(first.thumbnail);
-    expect(Array.isArray(first.thumbnails)).toBe(true);
+    expect('title' in first).toBe(false);
+    expect('link' in first).toBe(false);
+    expect('imagen' in first).toBe(false);
+    expect('autor' in first).toBe(false);
+    expect('thumbnails' in first).toBe(false);
+  });
+
+  test('v2 enxuta em inglês', async () => {
+    const res = await youtubeSearchDirect('test query v2', 20, 'en');
+    const first = res.data[0];
+    expect(first.type).toBe('video');
+    expect(first.title).toBe('Test Video');
+    expect(first.channel).toBe('Test Channel');
+    expect(first.duration).toBe('3:21');
+    expect(first.seconds).toBe(201);
+    expect('titulo' in first).toBe(false);
   });
 
   test('normaliza thumbnail protocol-relative e view count abreviado', async () => {
     const res = await youtubeSearchDirect('test');
-    const second = res.resultados[1];
+    const second = res.data[1];
     expect(second.thumbnail.startsWith('https:')).toBe(true);
     expect(second.views).toBe(2000);
     expect(second.segundos).toBe(605);
@@ -98,6 +108,6 @@ describe('youtubeSearchDirect', () => {
     globalThis.fetch = (async () => { throw new Error('should not fetch'); }) as any;
     const res = await youtubeSearchDirect('   ');
     expect(res.total).toBe(0);
-    expect(res.resultados).toEqual([]);
+    expect(res.data).toEqual([]);
   });
 });
