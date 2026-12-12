@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { SummarizationService } from '@services/summarization.service';
 import { summarizeLocally } from '@services/localSummary.service';
+import { resetTextAiStateForTests } from '@services/textAi.service';
 
 const originalFetch = globalThis.fetch;
-const ENV_KEYS = ['PROVIDER_API_KEY', 'TEXT_AI_API_KEY', 'IMAGE_GEN_API_KEY'] as const;
+const ENV_KEYS = ['PROVIDER_API_KEY', 'TEXT_AI_API_KEY', 'IMAGE_GEN_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY'] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 const LONG_TEXT = [
@@ -19,7 +20,13 @@ const LONG_TEXT = [
   'A prefeitura promete publicar relatórios mensais sobre o trânsito e o tempo de viagem.'
 ].join(' ');
 
+beforeEach(() => {
+  resetTextAiStateForTests();
+  for (const key of ENV_KEYS) delete process.env[key];
+});
+
 afterEach(() => {
+  resetTextAiStateForTests();
   globalThis.fetch = originalFetch;
   for (const key of ENV_KEYS) {
     if (originalEnv[key] === undefined) delete process.env[key];
