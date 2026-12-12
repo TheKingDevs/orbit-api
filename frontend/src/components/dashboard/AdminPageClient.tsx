@@ -204,7 +204,10 @@ export default function AdminPageClient() {
                     <th className="px-3 py-3 font-semibold">Plano</th>
                     <th className="px-3 py-3 text-right font-semibold">Uso do período</th>
                     <th className="px-3 py-3 text-right font-semibold">Status</th>
-                    <th className="w-14 px-3 py-3 text-right font-semibold"><span className="sr-only">Ações</span></th>
+                    {/* relative: o sr-only é absoluto; sem um ancestral posicionado
+                        dentro da área rolável ele escapa do recorte da tabela e
+                        estica a página no celular (zoom out revela faixa vazia). */}
+                    <th className="relative w-14 px-3 py-3 text-right font-semibold"><span className="sr-only">Ações</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05]">

@@ -38,7 +38,10 @@ body {
 }
 
 .page-enter {
-  animation: page-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* backwards, não both: não reter o transform depois da animação.
+     Transform permanente vira containing block e propaga o overflow de
+     descendentes (ex.: tabela larga) para a página inteira. */
+  animation: page-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .api-key-scroll {
