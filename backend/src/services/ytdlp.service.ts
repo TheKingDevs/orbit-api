@@ -27,6 +27,10 @@ const MAX_CONCURRENT_EXTRACTIONS = 3;
  * então 720p sai no mesmo tempo que o antigo 480p por HTTPS.
  * Sem fluxo em fragmentos, cai para o mesmo teto por HTTPS.
  */
+/** Áudio AAC preferindo fragmentos paralelos (mais rápido medido). */
+export const AUDIO_SELECTOR =
+  'ba[ext=m4a][protocol*=m3u8]/ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b';
+
 export const VIDEO_720_SELECTOR =
   'bv*[ext=mp4][height<=720][vcodec^=avc1][protocol*=m3u8]'
   + '/bv*[ext=mp4][height<=720][vcodec^=avc1]'
@@ -41,18 +45,36 @@ function isYouTubeUrl(url: string): boolean {
   }
 }
 
-function baseArgs(url: string): string[] {
+function baseArgs(url: string, playerClient: string = 'default'): string[] {
   const args: string[] = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '25'];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
-  // Só o cliente padrão: combiná-lo com o cliente de realidade virtual
-  // misturava os formatos dos dois e o seletor escolhia o fluxo do
-  // segundo, cuja URL é recusada (403) na hora de baixar — o áudio
-  // falhava em todas as retentativas e o vídeo caía para o espelho
-  // lento. O cliente padrão devolve os mesmos formatos adaptativos
-  // (incluindo as listas HLS, que baixam em fragmentos paralelos) e
-  // as URLs dele baixam de verdade.
-  if (isYouTubeUrl(url)) args.push('--extractor-args', 'youtube:player_client=default');
+  // Um cliente por extração: combiná-los misturava os formatos dos
+  // dois e o seletor escolhia o fluxo cuja URL é recusada (403) na
+  // hora de baixar. O padrão devolve os formatos adaptativos
+  // (incluindo as listas HLS, que baixam em fragmentos paralelos);
+  // quando a origem recusa a extração a partir de IP de nuvem, a
+  // retentativa usa o cliente alternativo sozinho, em sequência.
+  if (isYouTubeUrl(url)) args.push('--extractor-args', `youtube:player_client=${playerClient}`);
   return args;
+}
+
+/** Clientes tentados em sequência (nunca misturados na mesma extração). */
+export const YOUTUBE_PLAYER_CLIENTS = ['default', 'android_vr'] as const;
+
+/**
+ * Causa real de uma falha de extração, para o registro interno: a
+ * última linha de erro, sem URLs assinadas nem parâmetros. Sem isso
+ * o log só dizia "falhou" e a causa (bloqueio por IP de nuvem,
+ * formato indisponível, rede) ficava invisível em produção.
+ */
+export function extractorFailureReason(stderr: string): string {
+  const lines = stderr.split('\n').map(line => line.trim()).filter(Boolean);
+  const errorLine = [...lines].reverse().find(line => /ERROR/i.test(line)) ?? lines[lines.length - 1];
+  if (!errorLine) return 'sem detalhe do extrator';
+  return errorLine
+    .replace(/https?:\/\/\S+/g, '[url]')
+    .replace(/\s+/g, ' ')
+    .slice(0, 220);
 }
 
 function parseDumpedJson(stdout: string): any {
@@ -239,7 +261,10 @@ class YtDlpService {
       const data = parseDumpedJson(result.stdout);
       const entry = data?._type === 'playlist' && Array.isArray(data.entries) ? data.entries[0] : data;
       if (!entry || typeof entry !== 'object') {
-        Logger.warning('Extrator local não devolveu mídia.', 'YtDlp');
+        Logger.warning(
+          `Extrator local não devolveu mídia: ${extractorFailureReason(result.stderr)}`,
+          'YtDlp'
+        );
         throw new WarningError('Não foi possível obter a mídia deste link.', 502);
       }
 
@@ -394,32 +419,48 @@ class YtDlpService {
   async downloadAudioMp3(url: string, tmpBase: string): Promise<string> {
     return this.semaphore.run(async () => {
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      const clients = isYouTubeUrl(url)
+        ? [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1]]
+        : ['default', 'default'];
+      for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
           const result = await runCommand(
             [
-              YTDLP_BIN, ...baseArgs(url),
+              YTDLP_BIN, ...baseArgs(url, clients[attempt]),
               '-N', '8',
-              '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
+              '-f', AUDIO_SELECTOR,
               '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
               '--postprocessor-args', 'ExtractAudio:-compression_level 9',
-              '--retries', '3',
+              // Falha rápida: o 403 da origem é por extração, então
+              // vale mais tentar de novo com URLs frescas do que
+              // insistir nos mesmos fragmentos recusados.
+              '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
               '-o', `${tmpBase}.mp3`, '--max-filesize', '200M', '--', url
             ],
-            { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+            // Teto por tentativa: duas tentativas de 180s deixavam a
+            // requisição pendurada além de qualquer proxy. Uma faixa
+            // comum baixa e converte em bem menos que isso.
+            { timeoutMs: 60_000, maxOutputBytes: 512 * 1024 }
           );
           if (result.timedOut) {
             throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
           }
           const produced = `${tmpBase}.mp3`;
           if (!existsSync(produced)) {
+            Logger.warning(
+              `Download MP3 sem arquivo (cliente ${clients[attempt]}): ${extractorFailureReason(result.stderr)}`,
+              'YtDlp'
+            );
             throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
           }
           return produced;
         } catch (error) {
           lastError = error;
-          Logger.warning(`Download MP3 falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
-          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+          Logger.warning(
+            `Download MP3 falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
+            'YtDlp'
+          );
+          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
       throw lastError;
@@ -448,7 +489,7 @@ class YtDlpService {
     try {
       await Promise.all([
         this.downloadFormat(url, VIDEO_720_SELECTOR, videoPath),
-        this.downloadFormat(url, 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b', audioPath)
+        this.downloadFormat(url, AUDIO_SELECTOR, audioPath)
       ]);
       const ffmpeg = Bun.which('ffmpeg');
       if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar o vídeo.', 502);
@@ -472,29 +513,43 @@ class YtDlpService {
   private async downloadFormat(url: string, selector: string, outputPath: string): Promise<void> {
     return this.semaphore.run(async () => {
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Padrão, alternativo e padrão de novo (o 403 da origem é
+      // intermitente). Teto por tentativa bem menor que os antigos
+      // 300s: 3 tentativas daquele tamanho deixavam a requisição
+      // sem resposta por mais de 3 minutos no serviço hospedado.
+      const clients = isYouTubeUrl(url)
+        ? [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0]]
+        : ['default', 'default', 'default'];
+      for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
           const result = await runCommand(
             [
-              YTDLP_BIN, ...baseArgs(url),
+              YTDLP_BIN, ...baseArgs(url, clients[attempt]),
               '-N', '8',
               '-f', selector,
-              '--retries', '3',
+              '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
               '-o', outputPath, '--max-filesize', '200M', '--', url
             ],
-            { timeoutMs: 300_000, maxOutputBytes: 512 * 1024 }
+            { timeoutMs: 100_000, maxOutputBytes: 512 * 1024 }
           );
           if (result.timedOut) {
             throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
           }
           if (!existsSync(outputPath)) {
+            Logger.warning(
+              `Download de fluxo sem arquivo (cliente ${clients[attempt]}): ${extractorFailureReason(result.stderr)}`,
+              'YtDlp'
+            );
             throw new WarningError('Não foi possível baixar o vídeo deste link.', 502);
           }
           return;
         } catch (error) {
           lastError = error;
-          Logger.warning(`Download de fluxo de vídeo falhou (tentativa ${attempt + 1}/3).`, 'YtDlp');
-          if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 800));
+          Logger.warning(
+            `Download de fluxo de vídeo falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
+            'YtDlp'
+          );
+          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
       throw lastError;

@@ -239,7 +239,18 @@ class DevWorldBRService implements IDevWorldBRService {
     let mismatch: unknown;
     try {
       return await firstSuccessful<SdkResponse>([
-        async () => normalizeTikTokImages(await execute('tiktok_images', () => providerRequest('downloads/tiktok/imagens/v1', { link }))),
+        async () => {
+          const normalized = normalizeTikTokImages(
+            await execute('tiktok_images', () => providerRequest('downloads/tiktok/imagens/v1', { link }))
+          );
+          // Sucesso sem nenhuma imagem não é sucesso: deixa a fonte
+          // alternativa responder (ou confirmar o tipo incompatível).
+          const imagens = (normalized as { imagens?: unknown }).imagens;
+          if (!Array.isArray(imagens) || imagens.length === 0) {
+            throw new DangerError('O provedor de imagens do TikTok não retornou mídia.', 502);
+          }
+          return normalized;
+        },
         async () => {
           try {
             const fallback = await this.tiktokImagesFromTikWM(link);
@@ -288,9 +299,22 @@ class DevWorldBRService implements IDevWorldBRService {
             imagens
           };
         }
+        Logger.warning(
+          `Fonte alternativa de imagens do TikTok respondeu código ${String(json?.code ?? '?')}.`,
+          'TikTokDownloader'
+        );
         return undefined;
       } catch (error: any) {
+        // Tipo incompatível confirmado sobe como 422 direto: engolir
+        // aqui transformava publicação de vídeo em erro genérico 502.
+        if (error instanceof Error && 'statusCode' in error && (error as { statusCode?: number }).statusCode === 422) {
+          throw error;
+        }
         if (attempt === 0 && error instanceof Error && error.name === 'TimeoutError') continue;
+        Logger.warning(
+          `Fonte alternativa de imagens do TikTok falhou: ${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}`,
+          'TikTokDownloader'
+        );
         return undefined;
       }
     }

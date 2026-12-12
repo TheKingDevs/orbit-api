@@ -13,8 +13,8 @@ export interface InvidiousStreams {
 
 const INSTANCES_URL = 'https://api.invidious.io/instances.json';
 const INSTANCES_TTL_MS = 60 * 60 * 1000;
-const VIDEO_TIMEOUT_MS = 10_000;
-const MAX_MIRROR_HOSTS = 3;
+const VIDEO_TIMEOUT_MS = 6_000;
+const MAX_MIRROR_HOSTS = 5;
 
 // Itags de vídeo progressivo separado (só vídeo, sem áudio): h264 em
 // MP4 até 720p, do maior para o menor. Áudio: AAC em MP4 (itag 140).
@@ -86,33 +86,37 @@ class InvidiousService {
       throw new DangerError('Não foi possível localizar um espelho público de vídeo.', 502);
     }
 
-    let lastError: unknown = null;
-    for (const host of hosts) {
-      try {
-        const response = await fetch(`https://${host}/api/v1/videos/${encodeURIComponent(videoId)}`, {
-          headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS)
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as any;
-        const adaptive = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
-        const video = VIDEO_ITAGS
-          .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))
-          .find(Boolean);
-        const audio = adaptive.find((f: any) => Number(f?.itag) === AUDIO_ITAG && typeof f?.url === 'string');
-        if (!video || !audio) throw new Error('Espelho sem fluxos de vídeo/áudio.');
-        return {
-          title: typeof data.title === 'string' ? data.title : undefined,
-          author: typeof data.author === 'string' ? data.author : undefined,
-          duration: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
-          thumbnail: pickThumbnail(data, videoId),
-          videoUrl: validateSafeUrl(String(video.url)),
-          audioUrl: validateSafeUrl(String(audio.url))
-        };
-      } catch (error) {
-        lastError = error;
-        Logger.warning(`Espelho público ${host} não devolveu os fluxos.`, 'YouTubeFallback');
-      }
+    // Espelhos em paralelo: em sequência, cada um lento somava o
+    // tempo limite inteiro antes do próximo ser tentado.
+    const attempts = hosts.map(async (host): Promise<InvidiousStreams> => {
+      const response = await fetch(`https://${host}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS)
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as any;
+      const adaptive = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
+      const video = VIDEO_ITAGS
+        .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))
+        .find(Boolean);
+      const audio = adaptive.find((f: any) => Number(f?.itag) === AUDIO_ITAG && typeof f?.url === 'string');
+      if (!video || !audio) throw new Error('Espelho sem fluxos de vídeo/áudio.');
+      return {
+        title: typeof data.title === 'string' ? data.title : undefined,
+        author: typeof data.author === 'string' ? data.author : undefined,
+        duration: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
+        thumbnail: pickThumbnail(data, videoId),
+        videoUrl: validateSafeUrl(String(video.url)),
+        audioUrl: validateSafeUrl(String(audio.url))
+      };
+    });
+    try {
+      return await Promise.any(attempts);
+    } catch {
+      Logger.warning(
+        `Nenhum espelho público devolveu os fluxos (${hosts.length} tentados).`,
+        'YouTubeFallback'
+      );
     }
 
     throw new WarningError(

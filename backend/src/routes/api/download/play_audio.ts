@@ -1,16 +1,17 @@
 import { DownloaderService } from '@services/downloader.service';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
+import { InvalidParameterError } from '@errors/index';
 
 const downloaderService = new DownloaderService();
 
 export async function downloadPlayAudioRoute(req: Request, url: URL): Promise<Response> {
   authMiddleware(req);
 
-  const name = url.searchParams.get('name');
+  const name = url.searchParams.get('name') || url.searchParams.get('query') || url.searchParams.get('q');
 
   if (!name?.trim()) {
-    throw new Error('Informe o nome da música.');
+    throw new InvalidParameterError("Informe o nome da música no parâmetro 'name'. Exemplo: ?name=despacito");
   }
 
   const result = await downloaderService.processDownload(

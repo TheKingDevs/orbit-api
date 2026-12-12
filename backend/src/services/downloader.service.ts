@@ -193,9 +193,13 @@ class BaseDownloaderService implements IDownloaderService {
           throw new WarningError('Não foi possível obter a mídia do Pinterest agora. Tente novamente ou use outro link público.', 502);
         }
         const resolved = pinterestMedia ?? await this.resolveWithDevWorld(url || '', type, platform);
-        const storedMedia = platform === 'youtube'
-          ? await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt || (resolved.mediaType === 'audio' ? 'mp3' : 'mp4'))
-          : await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt);
+        // Lista de reprodução (HLS) não é o arquivo: baixa e monta o
+        // MP4 antes de entregar, nunca entrega a lista como vídeo.
+        const storedMedia = resolved.protocol === 'm3u8'
+          ? await this.remuxHlsToMp4(resolved.directUrl)
+          : platform === 'youtube'
+            ? await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt || (resolved.mediaType === 'audio' ? 'mp3' : 'mp4'))
+            : await storageService.registerRemote(resolved.directUrl, resolved.mediaType, resolved.suggestedExt);
         return {
           success: true,
           message: this.successMessage(resolved.mediaType),
@@ -226,6 +230,30 @@ class BaseDownloaderService implements IDownloaderService {
         }
         if (!resolved) {
           throw new WarningError('Não foi possível obter a mídia agora. Tente novamente ou use outro link público.', 502);
+        }
+
+        // Álbum/carrossel: todas as imagens na ordem, downloadUrl na
+        // primeira (mesmo contrato do álbum do Instagram).
+        if (resolved.imageUrls && resolved.imageUrls.length > 1) {
+          const storedImages = await Promise.all(
+            resolved.imageUrls.slice(0, 20).map(imageUrl => storageService.registerRemote(imageUrl, 'image', 'jpg'))
+          );
+          const images = storedImages.map(item => `${baseUrl}/storage/${item.filename}`);
+          return {
+            success: true,
+            message: 'álbum baixado com sucesso!',
+            mediaType: 'image',
+            downloadUrl: images[0],
+            images,
+            total: images.length,
+            thumbnail: resolved.metadata.thumbnail,
+            metadata: {
+              title: resolved.metadata.title || `${platform} Media`,
+              duration: 0,
+              author: resolved.metadata.author || platform,
+              thumbnail: resolved.metadata.thumbnail
+            }
+          };
         }
 
         if (resolved.convertToGif) {
@@ -327,8 +355,11 @@ class BaseDownloaderService implements IDownloaderService {
         const produced = await ytDlpService.downloadAudioMp3(videoUrl, tmpBase);
         const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
         return this.audioResponse(baseUrl, stored, fallbackMeta);
-      } catch {
-        Logger.warning('Download MP3 falhou; usando espelho público.', 'YouTubeDownloader');
+      } catch (error) {
+        Logger.warning(
+          `Download MP3 falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
+          'YouTubeDownloader'
+        );
         return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
       }
     }
@@ -344,8 +375,11 @@ class BaseDownloaderService implements IDownloaderService {
         ]);
         const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
         return this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
-      } catch {
-        Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
+      } catch (error) {
+        Logger.warning(
+          `Áudio local falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
+          'YouTubeDownloader'
+        );
         return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
       }
     }
@@ -377,7 +411,10 @@ class BaseDownloaderService implements IDownloaderService {
         }
       };
     } catch (error) {
-      Logger.warning('Download de vídeo com som falhou; usando espelho público.', 'YouTubeDownloader');
+      Logger.warning(
+        `Vídeo com som falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
+        'YouTubeDownloader'
+      );
       return this.downloadYouTubeViaMirror(videoUrl, 'video', baseUrl, fallbackMeta);
     }
   }
@@ -428,7 +465,7 @@ class BaseDownloaderService implements IDownloaderService {
     // de vídeo/áudio lentos) deixava a requisição pendurada por 4 min
     // ou mais. Estourado o prazo, devolve 502 rápido; o trabalho em
     // andamento continua em segundo plano e limpa seus temporários.
-    const MIRROR_BUDGET_MS = 150_000;
+    const MIRROR_BUDGET_MS = 60_000;
     const startedAt = Date.now();
     const elapsed = () => `${Date.now() - startedAt}ms`;
     const timeout = new Promise<never>((_, reject) => {
@@ -466,7 +503,7 @@ class BaseDownloaderService implements IDownloaderService {
       const inputPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
       const outputPath = join(getTempDir(), `yt-mirror-${tag}.mp3`);
       try {
-        await this.downloadToTemp(streams.audioUrl, inputPath, 100 * 1024 * 1024, 60_000);
+        await this.downloadToTemp(streams.audioUrl, inputPath, 100 * 1024 * 1024, 35_000);
         Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
         await this.runFfmpeg(['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-compression_level', '9', outputPath], 60_000);
         const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
@@ -492,10 +529,11 @@ class BaseDownloaderService implements IDownloaderService {
     const audioPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
     const outputPath = join(getTempDir(), `yt-mirror-${tag}-mux.mp4`);
     try {
-      await this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 90_000);
-      Logger.info(`Espelho público baixou o vídeo em ${elapsed()}.`, 'YouTubeDownloader');
-      await this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 60_000);
-      Logger.info(`Espelho público baixou o áudio em ${elapsed()}.`, 'YouTubeDownloader');
+      await Promise.all([
+        this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 60_000),
+        this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 60_000)
+      ]);
+      Logger.info(`Espelho público baixou vídeo e áudio em ${elapsed()}.`, 'YouTubeDownloader');
       await this.runFfmpeg(['-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 60_000);
       Logger.info(`Espelho público concluiu a montagem em ${elapsed()}.`, 'YouTubeDownloader');
       const stored = await storageService.registerLocalFile(outputPath, 'video', 'mp4');
@@ -679,24 +717,79 @@ class BaseDownloaderService implements IDownloaderService {
 
   /**
    * Converte o vídeo curto de uma animação em GIF animado (paleta
-   * própria, 12 fps, largura máxima de 480 e até 20s para limitar o
-   * tamanho do arquivo). O resultado é um .gif com vários quadros,
+   * própria, 10 fps, largura máxima de 360 e até 20s: medido num
+   * vídeo de 6,5s, 5,6 MB contra 12,9 MB em 480/12fps, com a mesma
+   * leitura visual). O resultado é um .gif com vários quadros,
    * nunca a capa estática.
    */
   private async convertVideoToGif(videoUrl: string): Promise<StoredMedia> {
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const inputPath = join(getTempDir(), `anim-${tag}.mp4`);
     const outputPath = join(getTempDir(), `anim-${tag}.gif`);
+    const isHls = /\.m3u8(?:[?#]|$)/i.test(videoUrl);
     try {
-      await this.downloadToTemp(videoUrl, inputPath, 100 * 1024 * 1024, 60_000);
+      // Lista HLS não baixa como arquivo único: o conversor lê a
+      // lista e os fragmentos direto da origem validada.
+      const input = isHls ? this.validatedMediaCdnUrl(videoUrl) : inputPath;
+      if (!isHls) await this.downloadToTemp(videoUrl, inputPath, 100 * 1024 * 1024, 60_000);
       await this.runFfmpeg([
-        '-t', '20', '-i', inputPath,
-        '-vf', 'fps=12,scale=min(480\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer',
+        '-t', '20', '-i', input,
+        '-vf', 'fps=10,scale=min(360\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer',
         '-loop', '0', outputPath
       ], 90_000);
+      const frames = await this.countGifFrames(outputPath);
+      if (frames !== undefined && frames < 2) {
+        throw new WarningError('A animação desta publicação não pôde ser convertida em gif animado.', 502);
+      }
       return await storageService.registerLocalFile(outputPath, 'gif', 'gif');
     } finally {
       this.removeQuietly(inputPath);
+    }
+  }
+
+  /**
+   * Baixa uma lista de reprodução (HLS) e monta o MP4 com som, sem
+   * recodificar. Só aceita a rede de mídia da própria publicação:
+   * o conversor busca a URL direto, então o destino é restrito.
+   */
+  private async remuxHlsToMp4(hlsUrl: string): Promise<StoredMedia> {
+    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const outputPath = join(getTempDir(), `hls-${tag}.mp4`);
+    await this.runFfmpeg([
+      '-i', this.validatedMediaCdnUrl(hlsUrl),
+      '-c', 'copy', '-movflags', '+faststart', outputPath
+    ], 90_000);
+    return storageService.registerLocalFile(outputPath, 'video', 'mp4');
+  }
+
+  /** URL https da rede de mídia conhecida, para o conversor buscar. */
+  private validatedMediaCdnUrl(url: string): string {
+    const parsed = new URL(validateSafeUrl(url));
+    if (!/(?:^|\.)pinimg\.com$/i.test(parsed.hostname)) {
+      throw new WarningError('Não foi possível obter a mídia desta publicação agora.', 502);
+    }
+    return parsed.toString();
+  }
+
+  /** Quadros do gif gerado (undefined quando não dá para contar). */
+  private async countGifFrames(filePath: string): Promise<number | undefined> {
+    const ffprobe = Bun.which('ffprobe');
+    if (!ffprobe) return undefined;
+    try {
+      const proc = Bun.spawn(
+        [ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0',
+          '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', filePath],
+        { stdout: 'pipe', stderr: 'ignore' }
+      );
+      const timeout = setTimeout(() => proc.kill(), 30_000);
+      timeout.unref?.();
+      const output = await new Response(proc.stdout).text();
+      await proc.exited;
+      clearTimeout(timeout);
+      const frames = Number(output.trim());
+      return Number.isFinite(frames) && frames > 0 ? frames : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -980,8 +1073,11 @@ class BaseDownloaderService implements IDownloaderService {
         const retry = await fetchPin().catch(() => undefined);
         if (retry?.confirmed) pin = retry;
       }
-    } catch {
-      Logger.warning('Scraper do Pinterest falhou.', 'PinterestDownloader');
+    } catch (error) {
+      Logger.warning(
+        `Leitura da página do pin falhou: ${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}`,
+        'PinterestDownloader'
+      );
       return undefined;
     }
     if (!pin) return undefined;
@@ -996,7 +1092,13 @@ class BaseDownloaderService implements IDownloaderService {
 
     if (type === 'video') {
       if (pin.videoUrl) {
-        return { mediaType: 'video', directUrl: pin.videoUrl, suggestedExt: 'mp4', metadata };
+        return {
+          mediaType: 'video',
+          directUrl: pin.videoUrl,
+          suggestedExt: 'mp4',
+          protocol: pin.videoIsHls ? 'm3u8' : 'https',
+          metadata
+        };
       }
       if (pin.confirmed) throw mediaTypeMismatch(pin.gifUrl ? 'gif' : 'image');
       return undefined;
@@ -1020,8 +1122,19 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     // type=image: capa de pin animado não é a imagem da publicação.
-    if (pin.videoUrl) throw mediaTypeMismatch('video');
-    if (pin.gifUrl) throw mediaTypeMismatch('gif');
+    // Pin em páginas com várias imagens é álbum: devolve todas.
+    if (pin.videoUrl && !(pin.imageUrls && pin.imageUrls.length > 1)) {
+      throw mediaTypeMismatch('video');
+    }
+    if (pin.gifUrl && !pin.imageUrls) throw mediaTypeMismatch('gif');
+    if (pin.imageUrls && pin.imageUrls.length > 1) {
+      return {
+        mediaType: 'image',
+        directUrl: pin.imageUrls[0],
+        imageUrls: pin.imageUrls,
+        metadata
+      };
+    }
     if (pin.imageUrl) {
       return { mediaType: 'image', directUrl: pin.imageUrl, metadata };
     }
@@ -1076,9 +1189,14 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     try {
-      const urls = await ytDlpService.galleryDlUrls(url);
+      // O extrator às vezes devolve a URL da própria página do pin:
+      // isso não é mídia e não pode virar arquivo nem erro de tipo.
+      const urls = (await ytDlpService.galleryDlUrls(url))
+        .filter(candidate => !/pinterest\.[a-z.]+\/pin\//i.test(candidate));
       const gifUrl = urls.find(candidate => /\.gif(?:[?#]|$)/i.test(candidate));
-      const videoUrl = urls.find(candidate => /\.mp4(?:[?#]|$)/i.test(candidate));
+      const mp4Url = urls.find(candidate => /\.mp4(?:[?#]|$)/i.test(candidate));
+      const hlsUrl = urls.find(candidate => /\.m3u8(?:[?#]|$)/i.test(candidate));
+      const videoUrl = mp4Url ?? hlsUrl;
       const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
 
       if (type === 'video') {
@@ -1087,6 +1205,7 @@ class BaseDownloaderService implements IDownloaderService {
             mediaType: 'video',
             directUrl: videoUrl,
             suggestedExt: 'mp4',
+            protocol: mp4Url ? 'https' : 'm3u8',
             metadata: { title: 'Pinterest Media', duration: 0, author: 'Pinterest' }
           };
         }

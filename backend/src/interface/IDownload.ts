@@ -43,6 +43,8 @@ export interface ResolvedMedia {
    * antes de entregar, nunca entregue como imagem estática.
    */
   convertToGif?: boolean;
+  /** Todas as imagens de um álbum/carrossel, na ordem da publicação. */
+  imageUrls?: string[];
 }
 
 export interface IDownloaderService {

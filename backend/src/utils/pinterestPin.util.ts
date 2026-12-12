@@ -2,28 +2,39 @@
  * Leitura da página pública de um pin: extrai a mídia do pin principal
  * (não dos relacionados, que também aparecem na página).
  *
- * A página traz o objeto do pin em `"pins":{"<id>":{...}}`, com
- * `images.orig` (imagem original, que pode ser um .gif animado) e
- * `videos.video_list` (quando o pin é animado/vídeo, a animação é
- * entregue como MP4). Sem esse objeto, cai para as meta tags
- * og:image/og:video, aceitando qualquer ordem de atributos.
+ * Formatos conhecidos da página:
+ * 1. Atual: os dados do pin vêm num objeto embutido com `images_orig`,
+ *    `seoTitle`, `videos` (pin de vídeo comum) e `storyPinData.pages`
+ *    (pin em páginas: cada página tem bloco de imagem ou de vídeo; a
+ *    animação/vídeo vem em `videoDataV2`, muitas vezes só como lista
+ *    de reprodução HLS). O resumo estruturado da página também traz
+ *    o MP4 progressivo do vídeo quando ele existe.
+ * 2. Antigo: objeto `"pins":{"<id>":{...}}`, com `images.orig` (imagem
+ *    original, que pode ser um .gif animado) e `videos.video_list`.
+ * 3. Sem objeto do pin: meta tags og:image/og:video, em qualquer
+ *    ordem de atributos. Nesse caso a ausência de vídeo/gif não é
+ *    certeza (a página varia por requisição), então `confirmed`
+ *    fica falso e quem chama não responde erro de tipo.
  */
 
 export interface PinterestPinMedia {
   /** Imagem original do pin (capa, no caso de pin animado). */
   imageUrl?: string;
+  /** Todas as imagens de um pin em páginas (álbum), na ordem. */
+  imageUrls?: string[];
   /** GIF animado original, quando o pin guarda um arquivo .gif. */
   gifUrl?: string;
-  /** MP4 da animação/vídeo do pin, quando existe. */
+  /** Vídeo do pin: MP4 progressivo quando existe, senão a lista HLS. */
   videoUrl?: string;
+  /** Verdadeiro quando videoUrl é lista de reprodução (HLS), não arquivo. */
+  videoIsHls?: boolean;
   /** Duração do vídeo em segundos, quando declarada. */
   videoDuration?: number;
   title?: string;
   /**
    * Verdadeiro quando os dados vieram do objeto do pin na página (e não
    * só das meta tags): só então a ausência de vídeo/gif é certeza para
-   * responder erro de tipo incompatível. A página varia por requisição
-   * e a variante sem o objeto só traz a capa.
+   * responder erro de tipo incompatível.
    */
   confirmed: boolean;
 }
@@ -59,74 +70,209 @@ function metaContent(html: string, property: string): string | undefined {
 
 function upgradeImageUrl(url: string): string {
   return url
-    .replace(/\/(?:236x|474x|564x|736x)\//g, '/originals/')
+    .replace(/\/(?:236x|474x|564x|736x|750x|1200x)\//g, '/originals/')
     .replace(/\\/g, '');
 }
 
-function pickVideoUrl(videoList: Record<string, any>): { url?: string; duration?: number } {
-  const entries = Object.entries(videoList)
-    .filter(([, value]) => value && typeof value.url === 'string' && /^https:\/\//i.test(value.url));
-  // MP4 progressivo primeiro (é o arquivo, não lista de reprodução);
-  // entre eles, o de maior largura sem passar de 720.
-  const mp4 = entries
-    .filter(([, value]) => /\.mp4(?:[?#]|$)/i.test(value.url))
-    .sort((a, b) => {
-      const widthA = Number(a[1].width) || 0;
-      const widthB = Number(b[1].width) || 0;
-      const score = (width: number) => (width > 720 ? 720 - (width - 720) : width);
-      return score(widthB) - score(widthA);
-    });
-  const chosen = mp4[0]?.[1] ?? entries[0]?.[1];
-  if (!chosen) return {};
-  const durationMs = Number(chosen.duration);
-  return {
-    url: String(chosen.url).replace(/\\/g, ''),
-    duration: Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs / 1000) : undefined
+function cleanUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const url = value.replace(/\\/g, '').trim();
+  return /^https:\/\//i.test(url) ? url : undefined;
+}
+
+interface VideoChoice {
+  url?: string;
+  isHls?: boolean;
+  duration?: number;
+}
+
+/**
+ * Escolhe o vídeo de uma lista de variantes: MP4 progressivo primeiro
+ * (é o arquivo, não lista de reprodução), no maior tamanho sem passar
+ * de 720 no lado menor; sem MP4, a lista HLS (quem chama baixa e
+ * monta o arquivo, nunca entrega a lista como se fosse o vídeo).
+ */
+function pickVideoFromList(videoList: Record<string, any>): VideoChoice {
+  const entries = Object.values(videoList)
+    .filter((value: any) => value && cleanUrl(value.url))
+    .map((value: any) => ({
+      url: cleanUrl(value.url) as string,
+      width: Number(value.width) || 0,
+      height: Number(value.height) || 0,
+      durationMs: Number(value.duration) || 0
+    }));
+  if (entries.length === 0) return {};
+
+  const shortSide = (entry: { width: number; height: number }) =>
+    entry.width > 0 && entry.height > 0 ? Math.min(entry.width, entry.height) : Math.max(entry.width, entry.height);
+  const score = (entry: { width: number; height: number }) => {
+    const side = shortSide(entry);
+    return side > 720 ? 720 - (side - 720) : side;
   };
+
+  const mp4 = entries
+    .filter(entry => /\.mp4(?:[?#]|$)/i.test(entry.url))
+    .sort((a, b) => score(b) - score(a));
+  const chosen = mp4[0] ?? entries.sort((a, b) => score(b) - score(a))[0];
+  return {
+    url: chosen.url,
+    isHls: /\.m3u8(?:[?#]|$)/i.test(chosen.url),
+    duration: chosen.durationMs > 0 ? Math.round(chosen.durationMs / 1000) : undefined
+  };
+}
+
+/** Junta as variantes de todas as listas de um bloco de vídeo. */
+function pickVideoFromBlock(block: any): VideoChoice {
+  const lists = [
+    block?.videoDataV2?.videoList720P,
+    block?.videoDataV2?.videoList,
+    block?.videoDataV2?.videoListMobile,
+    block?.videoDataV2?.v_hlsv4_video_list,
+    block?.video_list,
+    block?.videoList
+  ].filter(list => list && typeof list === 'object');
+
+  const merged: Record<string, any> = {};
+  lists.forEach((list, listIndex) => {
+    for (const [key, value] of Object.entries(list)) {
+      merged[`${listIndex}:${key}`] = value;
+    }
+  });
+  return pickVideoFromList(merged);
+}
+
+function applyImage(result: PinterestPinMedia, url: string | undefined): void {
+  if (!url) return;
+  if (/\.gif(?:[?#]|$)/i.test(url)) {
+    result.gifUrl = result.gifUrl ?? url;
+  } else if (!result.imageUrl) {
+    result.imageUrl = url;
+  }
+}
+
+function applyVideo(result: PinterestPinMedia, choice: VideoChoice): void {
+  if (!choice.url) return;
+  // MP4 progressivo ganha de lista HLS já registrada; o contrário não.
+  if (result.videoUrl && result.videoIsHls && !choice.isHls) {
+    result.videoUrl = choice.url;
+    result.videoIsHls = false;
+  } else if (!result.videoUrl) {
+    result.videoUrl = choice.url;
+    result.videoIsHls = choice.isHls;
+  }
+  if (choice.duration && !result.videoDuration) result.videoDuration = choice.duration;
+}
+
+/** Dados do pin no formato atual (objeto embutido da página). */
+function parseCurrentPinObject(html: string, result: PinterestPinMedia): boolean {
+  const marker = '"v3GetPinQueryv2":{"__typename":"PinResponse","data":{';
+  let searchFrom = 0;
+  for (;;) {
+    const index = html.indexOf(marker, searchFrom);
+    if (index === -1) return false;
+    const objectStart = index + marker.length - 1;
+    const objectText = extractBalancedObject(html, objectStart);
+    searchFrom = index + marker.length;
+    if (!objectText) continue;
+    let pin: Record<string, any>;
+    try {
+      pin = JSON.parse(objectText) as Record<string, any>;
+    } catch {
+      continue;
+    }
+    if (!pin || typeof pin !== 'object' || !('entityId' in pin || 'images_orig' in pin || 'storyPinData' in pin)) {
+      continue;
+    }
+
+    result.confirmed = true;
+    applyImage(result, cleanUrl(pin.images_orig?.url));
+    if (typeof pin.seoTitle === 'string' && pin.seoTitle.trim()) {
+      result.title = pin.seoTitle.trim().slice(0, 200);
+    }
+
+    // Pin de vídeo comum: variantes em `videos`.
+    if (pin.videos && typeof pin.videos === 'object') {
+      applyVideo(result, pickVideoFromBlock(pin.videos));
+    }
+
+    // Pin em páginas: cada página traz bloco de imagem ou de vídeo.
+    const pages = pin.storyPinData?.pages;
+    if (Array.isArray(pages)) {
+      const pageImages: string[] = [];
+      for (const page of pages) {
+        const blocks = Array.isArray(page?.blocks) ? page.blocks : [];
+        for (const block of blocks) {
+          if (!block || typeof block !== 'object') continue;
+          const blockImage = cleanUrl(block.images_orig?.url)
+            ?? (cleanUrl(block.images_750x?.url) ? upgradeImageUrl(cleanUrl(block.images_750x.url) as string) : undefined)
+            ?? (cleanUrl(block.images_736x?.url) ? upgradeImageUrl(cleanUrl(block.images_736x.url) as string) : undefined);
+          if (blockImage && !/\.gif(?:[?#]|$)/i.test(blockImage)) pageImages.push(blockImage);
+          applyImage(result, blockImage);
+          applyVideo(result, pickVideoFromBlock(block));
+        }
+      }
+      const uniqueImages = [...new Set(pageImages)];
+      if (uniqueImages.length > 1) result.imageUrls = uniqueImages;
+    }
+    return true;
+  }
+}
+
+/** Resumo estruturado da página: MP4 progressivo do vídeo do pin. */
+function parseStructuredVideo(html: string, result: PinterestPinMedia): void {
+  const match = html.match(/"@type":"VideoObject"[\s\S]{0,4000}?"contentUrl":"(https:[^"]+\.mp4)"/);
+  const url = cleanUrl(match?.[1]);
+  if (!url) return;
+  result.confirmed = true;
+  applyVideo(result, { url, isHls: false });
+  const duration = html.match(/"@type":"VideoObject"[\s\S]{0,4000}?"duration":"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"/);
+  if (duration && !result.videoDuration) {
+    const seconds = Number(duration[1] || 0) * 3600 + Number(duration[2] || 0) * 60 + Number(duration[3] || 0);
+    if (seconds > 0) result.videoDuration = seconds;
+  }
+}
+
+/** Formato antigo: `"pins":{"<id>":{...}}`. */
+function parseLegacyPinObject(html: string, result: PinterestPinMedia): boolean {
+  const pinsMatch = html.match(/"pins":\{"\d+":\{/);
+  if (pinsMatch?.index === undefined) return false;
+  const objectStart = pinsMatch.index + pinsMatch[0].length - 1;
+  const objectText = extractBalancedObject(html, objectStart);
+  if (!objectText) return false;
+  try {
+    const pin = JSON.parse(objectText) as Record<string, any>;
+    result.confirmed = true;
+    applyImage(result, cleanUrl(pin.images?.orig?.url ?? pin.images?.originals?.url));
+    if (pin.videos?.video_list && typeof pin.videos.video_list === 'object') {
+      applyVideo(result, pickVideoFromList(pin.videos.video_list));
+    }
+    if (typeof pin.title === 'string' && pin.title.trim() && !result.title) {
+      result.title = pin.title.trim().slice(0, 200);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function parsePinterestPin(html: string): PinterestPinMedia {
   const result: PinterestPinMedia = { confirmed: false };
 
-  const pinsMatch = html.match(/"pins":\{"\d+":\{/);
-  if (pinsMatch?.index !== undefined) {
-    const objectStart = pinsMatch.index + pinsMatch[0].length - 1;
-    const objectText = extractBalancedObject(html, objectStart);
-    if (objectText) {
-      try {
-        const pin = JSON.parse(objectText) as Record<string, any>;
-        result.confirmed = true;
-        const orig = pin.images?.orig?.url ?? pin.images?.originals?.url;
-        if (typeof orig === 'string' && /^https:\/\//i.test(orig)) {
-          if (/\.gif(?:[?#]|$)/i.test(orig)) result.gifUrl = orig;
-          else result.imageUrl = orig;
-        }
-        const videoList = pin.videos?.video_list;
-        if (videoList && typeof videoList === 'object') {
-          const video = pickVideoUrl(videoList);
-          result.videoUrl = video.url;
-          result.videoDuration = video.duration;
-        }
-        if (typeof pin.title === 'string' && pin.title.trim()) {
-          result.title = pin.title.trim().slice(0, 200);
-        }
-      } catch {
-        // Objeto ilegível: as meta tags abaixo assumem.
-      }
-    }
-  }
+  parseCurrentPinObject(html, result);
+  parseStructuredVideo(html, result);
+  if (!result.confirmed) parseLegacyPinObject(html, result);
 
   if (!result.imageUrl && !result.gifUrl) {
     const ogImage = metaContent(html, 'og:image') ?? metaContent(html, 'twitter:image:src');
     if (ogImage && /^https:\/\//i.test(ogImage)) {
-      const upgraded = upgradeImageUrl(ogImage);
-      if (/\.gif(?:[?#]|$)/i.test(upgraded)) result.gifUrl = upgraded;
-      else result.imageUrl = upgraded;
+      applyImage(result, upgradeImageUrl(ogImage));
     }
   }
   if (!result.videoUrl) {
     const ogVideo = metaContent(html, 'og:video') ?? metaContent(html, 'og:video:secure_url');
-    if (ogVideo && /^https:\/\//i.test(ogVideo)) result.videoUrl = ogVideo.replace(/\\/g, '');
+    if (ogVideo && /^https:\/\//i.test(ogVideo)) {
+      applyVideo(result, { url: ogVideo.replace(/\\/g, ''), isHls: /\.m3u8(?:[?#]|$)/i.test(ogVideo) });
+    }
   }
   if (!result.title) {
     const ogTitle = metaContent(html, 'og:title');
