@@ -43,7 +43,7 @@ const APIKEY_PARAM: DocParam = {
   type: "header",
   required: true,
   description:
-    "Sua chave de API para consumir os recursos. Envie no header x-apikey ou x-api-key; não coloque a chave na URL."
+    "Sua chave de API, enviada no header x-apikey. Nunca coloque a chave na URL."
 };
 
 const TOKEN_PARAM: DocParam = APIKEY_PARAM;
@@ -75,7 +75,7 @@ function canvasCardDoc(
         type: "text",
         required: false,
         description:
-          "Título exibido no cartão, renderizado em maiúsculas. Máx. 200 caracteres; sem valor, usa o padrão do cartão."
+          "Título do cartão, em maiúsculas (máx. 200 caracteres)."
       },
       {
         name: "titulo",
@@ -88,7 +88,7 @@ function canvasCardDoc(
         type: "text",
         required: false,
         description:
-          "Subtítulo exibido no cartão. Máx. 200 caracteres; sem valor, usa o padrão do cartão."
+          "Subtítulo do cartão (máx. 200 caracteres)."
       },
       {
         name: "subtitulo",
@@ -101,14 +101,14 @@ function canvasCardDoc(
         type: "link",
         required: false,
         description:
-          "URL pública da imagem de avatar (máx. 2048 caracteres). Opcional: sem avatarUrl, o cartão usa a inicial do username como avatar padrão."
+          "URL pública do avatar. Sem ela, usa a inicial do nome."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
         description:
-          "URL pública da imagem de fundo (máx. 2048 caracteres). Opcional: sem bgUrl, o cartão usa o fundo padrão."
+          "URL pública da imagem de fundo."
       }
     ]
   };
@@ -328,7 +328,7 @@ export const DOCS: ApiDoc[] = [
     section: "Canvas",
     title: "Efeitos",
     description:
-      "Aplica efeitos em uma imagem enviada por URL, multipart ou corpo bruto.",
+      "Aplica efeitos em uma imagem enviada por URL ou upload.",
     method: "GET/POST",
     path: "/api/canvas/effects",
     cost: "1 request",
@@ -344,21 +344,21 @@ export const DOCS: ApiDoc[] = [
         type: "link",
         required: false,
         description:
-          "URL da imagem que receberá os efeitos. Opcional quando a imagem é enviada por upload (multipart, JSON com base64 ou corpo bruto)."
+          "URL da imagem. Dispense se enviar por upload."
       },
       {
         name: "file",
         type: "file",
         required: false,
         description:
-          "Imagem enviada em multipart/form-data (campos file, image, photo, imagem, sticker ou media). Dispensa o parâmetro url."
+          "Imagem enviada por upload. Dispensa a URL."
       },
       {
         name: "effect",
         type: "text",
         required: false,
         description:
-          "Efeito: invert, blur, mirror, circle, gray, pixel ou upscale. Aceita vários separados por vírgula. Aliases em português: inverter, espelhar, cinza, pixelar, ampliar."
+          "Efeito: invert, blur, mirror, circle, gray, pixel ou upscale. Aceita vários, separados por vírgula."
       },
       {
         name: "format",
@@ -376,25 +376,25 @@ export const DOCS: ApiDoc[] = [
         name: "blurRadius",
         type: "number",
         required: false,
-        description: "Raio do desfoque (0.1 a 50). Padrão: 8. Alias: sigma, intensidade."
+        description: "Raio do desfoque (0.1 a 50). Padrão: 8."
       },
       {
         name: "pixelSize",
         type: "number",
         required: false,
-        description: "Tamanho do bloco do efeito pixel (2 a 128). Padrão: 16. Alias: blockSize."
+        description: "Tamanho do bloco do pixel (2 a 128). Padrão: 16."
       },
       {
         name: "upscaleFactor",
         type: "number",
         required: false,
-        description: "Fator de ampliação do efeito upscale (1.1 a 4). Padrão: 2. Aliases: scale, escala."
+        description: "Fator de ampliação (1.1 a 4). Padrão: 2."
       },
       {
         name: "mirrorDirection",
         type: "text",
         required: false,
-        description: "Direção do espelho: horizontal, vertical ou both. Padrão: horizontal. Aliases: direction, direcao."
+        description: "Direção do espelho: horizontal, vertical ou both. Padrão: horizontal."
       }
     ]
   },
@@ -403,7 +403,7 @@ export const DOCS: ApiDoc[] = [
     section: "Audio AI",
     title: "Transcrever",
     description:
-      "Transcreve áudios usando o modelo Whisper e retorna o texto reconhecido. Também disponível em /api/audio/transcribe.",
+      "Transcreve um áudio ou vídeo e retorna o texto.",
     method: "POST",
     path: "/api/transcribe",
     cost: "1 request",
@@ -421,7 +421,7 @@ export const DOCS: ApiDoc[] = [
         type: "file",
         required: true,
         description:
-          "Arquivo de áudio/vídeo enviado em multipart/form-data (campos file, audio ou media) ou corpo bruto audio/* ou video/*. Até 50 MB e 10 minutos."
+          "Áudio ou vídeo enviado por upload (até 50 MB e 10 minutos)."
       }
     ]
   },
@@ -430,14 +430,14 @@ export const DOCS: ApiDoc[] = [
     section: "Audio AI",
     title: "Resumir áudio",
     description:
-      "Transcreve um áudio ou vídeo com o Whisper local e resume o conteúdo reconhecido usando a integração GPT.",
+      "Transcreve um áudio ou vídeo e resume o conteúdo.",
     method: "POST",
     path: "/api/audio/summarize",
     cost: "1 request",
     preview: "audio-summarize",
     params: [
       TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Áudio ou vídeo em multipart/form-data (campos file, audio ou media) ou corpo bruto audio/* ou video/*. Até 50 MB e 10 minutos; o texto transcrito precisa caber no limite de 10.000 caracteres do resumo." },
+      { name: "file", type: "file", required: true, description: "Áudio ou vídeo enviado por upload (até 50 MB e 10 minutos)." },
       { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
@@ -447,13 +447,13 @@ export const DOCS: ApiDoc[] = [
     "instagram",
     "instagram",
     "Instagram",
-    "Baixa vídeos (com som), imagens e álbuns/carrosséis públicos do Instagram. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...). Em álbum, o campo images traz todas as imagens na ordem da publicação e total a quantidade.",
+    "Baixa vídeos com som, imagens e álbuns públicos do Instagram.",
     [
       {
         name: "type",
         type: "text",
         required: true,
-        description: "Tipo de mídia: video, image ou album. image em carrossel também retorna todas as imagens em images."
+        description: "Tipo de mídia: video, image ou album."
       }
     ],
     {
@@ -469,7 +469,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "Pinterest",
     description:
-      "Baixa a mídia de um pin público do Pinterest por URL. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...). A busca de pins por termo foi descontinuada.",
+      "Baixa a imagem, o GIF ou o vídeo de um pin público do Pinterest.",
     method: "GET",
     path: "/api/download/pinterest",
     cost: "1 request",
@@ -495,7 +495,7 @@ export const DOCS: ApiDoc[] = [
     "play-audio",
     "play_audio",
     "Play Audio",
-    "Pesquisa uma música pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) só do áudio em MP3.",
+    "Pesquisa uma música pelo nome e baixa só o áudio em MP3.",
     [
       {
         name: "name",
@@ -514,7 +514,7 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo em MP4 com som.",
+    "Pesquisa um vídeo pelo nome e baixa o MP4 com som.",
     [
       {
         name: "name",
@@ -534,7 +534,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Áudio",
     description:
-      "Recebe a URL de um vídeo do YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3 ou M4A, conforme a origem).",
+      "Baixa só o áudio de um vídeo do YouTube.",
     method: "GET",
     path: "/api/download/ytdl_audio",
     cost: "1 request",
@@ -546,7 +546,7 @@ export const DOCS: ApiDoc[] = [
         name: "url",
         type: "link",
         required: true,
-        description: "URL do vídeo do YouTube para extrair o link de download do áudio (MP3 ou M4A, conforme a origem)."
+        description: "URL do vídeo do YouTube."
       }
     ]
   },
@@ -555,7 +555,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Vídeo",
     description:
-      "Recebe a URL de um vídeo do YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo (MP4).",
+      "Baixa um vídeo do YouTube em MP4.",
     method: "GET",
     path: "/api/download/ytdl_video",
     cost: "1 request",
@@ -567,7 +567,7 @@ export const DOCS: ApiDoc[] = [
         name: "url",
         type: "link",
         required: true,
-        description: "URL do vídeo do YouTube para extrair o link de download do vídeo (MP4)."
+        description: "URL do vídeo do YouTube."
       }
     ]
   },
@@ -597,7 +597,7 @@ export const DOCS: ApiDoc[] = [
     "tiktok-images",
     "tiktok_images",
     "TikTok Imagens",
-    "Retorna todas as imagens/slides de um post do TikTok. Também disponível em /api/download/tiktok_slides.",
+    "Baixa todas as imagens de um post do TikTok.",
     [],
     {
       preview: "tiktok-images",
@@ -609,7 +609,7 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa o vídeo (com som) ou a imagem de uma publicação pública do Facebook. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa o vídeo com som ou a imagem de uma publicação pública do Facebook.",
     [
       {
         name: "type",
@@ -628,7 +628,7 @@ export const DOCS: ApiDoc[] = [
     "soundcloud",
     "soundcloud",
     "SoundCloud",
-    "Baixa o áudio de uma faixa pública do SoundCloud como áudio (MP3 ou M4A, conforme a origem) hospedado pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa o áudio de uma faixa pública do SoundCloud.",
     [],
     {
       preview: "media",
@@ -640,13 +640,13 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa do Spotify hospedado pela Orbit (campo downloadUrl, /storage/...). Informe o link da faixa em url ou pesquise pelo nome da música em name — um dos dois é obrigatório.",
+    "Baixa o áudio de uma faixa do Spotify, pelo link ou pelo nome da música.",
     [
       {
         name: "name",
         type: "text",
         required: false,
-        description: "Nome da música para pesquisar (ex.: Shape of You Ed Sheeran). Use name ou url; um dos dois é obrigatório."
+        description: "Nome da música. Use name ou url — um dos dois é obrigatório."
       }
     ],
     {
@@ -659,7 +659,7 @@ export const DOCS: ApiDoc[] = [
     "threads",
     "threads",
     "Threads",
-    "Baixa a mídia de uma publicação pública do Threads: vídeo tocável ou imagens. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens).",
+    "Baixa o vídeo ou as imagens de uma publicação pública do Threads.",
     [
       {
         name: "type",
@@ -678,7 +678,7 @@ export const DOCS: ApiDoc[] = [
     "google-drive",
     "google-drive",
     "Google Drive",
-    "Resolve um arquivo público do Google Drive e retorna nome, tamanho, link de download e prévia do arquivo (previewUrl). O arquivo precisa estar acessível por link. Também disponível em /api/download/gdrive.",
+    "Baixa um arquivo público do Google Drive, com prévia.",
     [],
     {
       preview: "download",
@@ -690,7 +690,7 @@ export const DOCS: ApiDoc[] = [
     "capcut",
     "capcut",
     "CapCut",
-    "Baixa o vídeo de um template público do CapCut. Retorna a mídia hospedada pela Orbit (campo downloadUrl, /storage/...).",
+    "Baixa o vídeo de um template público do CapCut.",
     [],
     {
       preview: "media",
@@ -702,7 +702,7 @@ export const DOCS: ApiDoc[] = [
     "twitter",
     "twitter",
     "Twitter / X",
-    "Baixa as mídias de uma publicação pública do Twitter/X: todas as imagens e/ou o vídeo, com texto e autor. Retorna downloadUrl, media (lista com tipo e link de cada mídia) e images (só as imagens). Também disponível em /api/download/x.",
+    "Baixa as imagens e/ou o vídeo de uma publicação pública do Twitter/X.",
     [
       {
         name: "type",
@@ -721,7 +721,7 @@ export const DOCS: ApiDoc[] = [
     "Stickers",
     "ttp",
     "TTP",
-    "Gera um sticker estático de texto em PNG. Também disponível em /api/canvas/ttp e /api/ttp.",
+    "Gera um sticker de texto em PNG.",
     "/api/sticker/ttp",
     "ttp"
   ),
@@ -729,7 +729,7 @@ export const DOCS: ApiDoc[] = [
     "Stickers",
     "attp",
     "ATTP",
-    "Gera um sticker animado de texto em GIF. Também disponível em /api/canvas/attp e /api/attp.",
+    "Gera um sticker animado de texto em GIF.",
     "/api/sticker/attp",
     "attp"
   ),
@@ -737,7 +737,7 @@ export const DOCS: ApiDoc[] = [
     "Stickers",
     "brat",
     "Brat",
-    "Gera um sticker no estilo brat com texto sobre fundo personalizável.",
+    "Gera um sticker de texto com fundo personalizável.",
     "/api/sticker/brat",
     "brat"
   ),
@@ -753,7 +753,7 @@ export const DOCS: ApiDoc[] = [
     slug: ["utilitarios", "to-gif"],
     section: "Utilitários",
     title: "Converter para GIF",
-    description: "Converte uma imagem (WebP, PNG, JPEG e outros formatos comuns) em GIF animado. O arquivo de entrada é enviado em multipart/form-data ou como corpo bruto image/*; limite de 20 MB na entrada e na saída.",
+    description: "Converte uma imagem em GIF animado (até 20 MB).",
     method: "POST",
     path: "/api/utility/to-gif",
     cost: "1 request",
@@ -764,7 +764,7 @@ export const DOCS: ApiDoc[] = [
         name: "file",
         type: "file",
         required: true,
-        description: "Imagem enviada em multipart/form-data (campos file ou image) ou como corpo bruto image/* ou application/octet-stream."
+        description: "Imagem enviada por upload."
       }
     ]
   },
@@ -773,7 +773,7 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "Geração de imagem",
     description:
-      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera. Para gerações sem travar a conexão, use os trabalhos: POST /api/jobs com type 'image' devolve 202 na hora e o andamento real é consultado por GET /api/jobs/:id (a consulta não consome cota).",
+      "Gera uma imagem a partir de uma descrição. Para não travar a conexão, prefira os Trabalhos.",
     method: "POST",
     path: "/api/ai/image",
     cost: "1 request",
@@ -786,11 +786,11 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
-      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
-      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048). O nível gratuito pode limitar a 768." },
-      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Sem ela, uma semente é sorteada e devolvida na resposta. Com a mesma seed, a imagem é reutilizada sem gerar de novo." },
-      { name: "model", type: "text", required: false, description: "Modelo: flux (padrão, mais qualidade) ou turbo (mais rápido). O nível gratuito serve seu modelo padrão." },
-      { name: "params", type: "object", required: false, description: "Objeto {width, height, seed, model} com os mesmos ajustes; os campos no nível superior têm prioridade." }
+      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
+      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem." },
+      { name: "model", type: "text", required: false, description: "Modelo: flux (mais qualidade) ou turbo (mais rápido)." },
+      { name: "params", type: "object", required: false, description: "Ajustes agrupados: {width, height, seed, model}." }
     ]
   },
   {
@@ -798,7 +798,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Endpoint único de trabalhos assíncronos. POST /api/jobs cria um trabalho e devolve 202 na hora com o id: type 'image' gera uma imagem a partir do prompt ('image-generation' também é aceito) e type 'download' baixa uma mídia da plataforma indicada. GET /api/jobs lista os seus trabalhos, do mais recente para o mais antigo; GET /api/jobs/:id devolve o andamento real (estado queued, running, succeeded, failed, cancelled ou expired, posição real na fila e instantes reais — sem porcentagem ou tempo estimado inventado); DELETE /api/jobs/:id cancela. Gerações de imagem rodam uma por vez; até 3 downloads rodam em paralelo. Só a criação consome 1 requisição do plano — listar, consultar e cancelar não consomem cota, e parâmetro inválido (422) também não. Os trabalhos pertencem à sua conta: sessão e chave veem os mesmos trabalhos. Plataformas de download: spotify, soundcloud, play_audio, play_video, ytdl_audio e ytdl_video.",
+      "Crie um trabalho de imagem ou download e acompanhe o andamento sem travar a conexão. Só a criação consome cota.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request",
@@ -808,16 +808,16 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image (geração de imagem; image-generation também é aceito) ou download." },
-      { name: "prompt", type: "text", required: false, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres). Obrigatório quando type é image." },
-      { name: "width", type: "number", required: false, description: "Largura da imagem em pixels (64 a 2048). Só para type image." },
-      { name: "height", type: "number", required: false, description: "Altura da imagem em pixels (64 a 2048). Só para type image." },
-      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Com a mesma seed, a imagem é reutilizada sem gerar de novo. Só para type image." },
-      { name: "model", type: "text", required: false, description: "Modelo de imagem: flux (padrão, mais qualidade) ou turbo (mais rápido). Só para type image." },
-      { name: "platform", type: "text", required: false, description: "Plataforma do download: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video. Obrigatório quando type é download." },
-      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para soundcloud, ytdl_audio e ytdl_video; no spotify, use url (link da faixa) ou name (nome da música). Só para type download." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video; no spotify, alternativa ao link da faixa. Só para type download." },
-      { name: "limit", type: "number", required: false, description: "Quantidade de trabalhos na lista de GET /api/jobs (1 a 50, padrão 20). Não é enviado na criação." }
+      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image ou download." },
+      { name: "prompt", type: "text", required: false, description: "Descrição da imagem. Obrigatório para type image." },
+      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048), para type image." },
+      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048), para type image." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem, para type image." },
+      { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo, para type image." },
+      { name: "platform", type: "text", required: false, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
+      { name: "url", type: "text", required: false, description: "Link da mídia (obrigatório em soundcloud e ytdl; no spotify, alternativa ao nome)." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo (obrigatório em play_audio e play_video)." },
+      { name: "limit", type: "number", required: false, description: "Quantidade na lista de trabalhos (1 a 50). Padrão: 20." }
     ]
   },
   {
@@ -825,7 +825,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Saldo e plano",
     description:
-      "Devolve o plano atual, o uso e o saldo real de requisições da conta, sem consumir cota. O saldo pago é acumulativo: renovar ou trocar de plano soma o novo ciclo ao saldo que ainda restava (ex.: 50 restantes + 1.500 do novo ciclo = 1.550), com teto de 15.000 créditos e validade própria do saldo. No plano gratuito, a cota diária é usada primeiro e o saldo pago cobre o excedente; no plano ilimitado, o saldo fica preservado sem ser consumido.",
+      "Mostra seu plano, uso e saldo de requisições, sem consumir cota. O saldo pago acumula ao renovar.",
     method: "GET",
     path: "/api/user/balance",
     cost: "0 requests",
@@ -836,7 +836,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Rotacionar chave de API",
     description:
-      "Gera uma chave nova e revoga a anterior imediatamente, para o caso de vazamento. Exige sessão autenticada no painel (a chave de API sozinha não rotaciona, para quem obteve a chave vazada não trancar o dono para fora) e confirmação no corpo. A chave nova é devolvida uma única vez nesta resposta; guarde em local seguro e atualize suas integrações. Intervalo mínimo de 60 segundos entre rotações pelo próprio usuário. No painel, a ação fica junto da chave exibida.",
+      "Gera uma chave nova e revoga a anterior na hora. A nova chave aparece uma única vez — guarde bem.",
     method: "POST",
     path: "/api/user/key/rotate",
     cost: "0 requests",
@@ -846,7 +846,7 @@ export const DOCS: ApiDoc[] = [
         name: "confirm",
         type: "boolean",
         required: true,
-        description: "Confirmação obrigatória no corpo JSON: { \"confirm\": true }. Sem ela, a resposta é 422 e a chave atual continua válida."
+        description: "Confirmação obrigatória: { \"confirm\": true }."
       }
     ]
   },
@@ -855,14 +855,14 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "OCR de imagem",
     description:
-      "Extrai texto de imagens localmente usando Tesseract OCR. Aceita PNG, JPEG, GIF, WebP, BMP e TIFF até 15 MB.",
+      "Extrai o texto de uma imagem (até 15 MB).",
     method: "POST",
     path: "/api/ai/ocr",
     cost: "1 request",
     preview: "ocr",
     params: [
       TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Imagem em multipart/form-data (campos file ou image) ou corpo bruto image/*. Aceita os campos file ou image. Máx. 15 MB." },
+      { name: "file", type: "file", required: true, description: "Imagem enviada por upload (máx. 15 MB)." },
       { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto (português e inglês)." }
     ]
   },
@@ -871,7 +871,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "GPT",
     description:
-      "Consulta a inteligência artificial GPT e retorna a resposta em JSON. Aceita GET com query na URL ou POST com JSON/form. Também disponível em /api/gpt.",
+      "Conversa com a IA e recebe a resposta em texto.",
     method: "GET/POST",
     path: "/api/ai/gpt",
     cost: "1 request",
@@ -882,7 +882,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Pergunta ou instrução enviada para a IA. Aliases: prompt, q, text."
+        description: "Pergunta ou instrução para a IA."
       }
     ]
   },
@@ -891,7 +891,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "Resumir texto",
     description:
-      "Gera um resumo de texto usando a integração GPT já disponível na Orbit API. O texto é enviado ao provedor de IA para processamento.",
+      "Resume um texto longo em poucos parágrafos ou tópicos.",
     method: "POST",
     path: "/api/ai/summarize",
     cost: "1 request",
@@ -904,7 +904,7 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "text", type: "text", required: true, description: "Texto para resumir. Limite de 10.000 caracteres; textos longos são divididos internamente em partes menores. Corpo da requisição até 512 KB." },
+      { name: "text", type: "text", required: true, description: "Texto para resumir (máx. 10.000 caracteres)." },
       { name: "language", type: "text", required: false, description: "Idioma: auto, pt ou en. Padrão: auto (mesmo idioma do texto)." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
@@ -915,7 +915,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "Groq",
     description:
-      "Consulta a inteligência artificial Groq e retorna a resposta em JSON. Aceita GET com query na URL ou POST com JSON/form. Também disponível em /api/groq.",
+      "Conversa com a IA e recebe a resposta em texto.",
     method: "GET/POST",
     path: "/api/ai/groq",
     cost: "1 request",
@@ -926,7 +926,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Pergunta ou instrução enviada para a IA. Aliases: prompt, q, text."
+        description: "Pergunta ou instrução para a IA."
       }
     ]
   },
@@ -935,7 +935,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "Gemini",
     description:
-      "Consulta a inteligência artificial Gemini e retorna a resposta em JSON. Aceita GET com query na URL ou POST com JSON/form. Também disponível em /api/gemini.",
+      "Conversa com a IA e recebe a resposta em texto.",
     method: "GET/POST",
     path: "/api/ai/gemini",
     cost: "1 request",
@@ -946,7 +946,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Pergunta ou instrução enviada para a IA. Aliases: prompt, q, text."
+        description: "Pergunta ou instrução para a IA."
       }
     ]
   },
@@ -955,7 +955,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search",
     description:
-      "Pesquisa vídeos no YouTube e retorna título, canal, thumbnail, duração e link em JSON. Também disponível em /api/ytsearch.",
+      "Pesquisa vídeos no YouTube.",
     method: "GET/POST",
     path: "/api/search/youtube",
     cost: "1 request",
@@ -966,7 +966,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Termo de pesquisa. Aliases: q, search, term."
+        description: "Termo de pesquisa."
       }
     ]
   },
@@ -975,7 +975,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search v2",
     description:
-      "Pesquisa vídeos no YouTube (segunda versão da busca) e retorna título, canal, thumbnail, duração e link em JSON. Também disponível em /api/ytsearch_v2.",
+      "Pesquisa vídeos no YouTube (versão 2 da busca).",
     method: "GET/POST",
     path: "/api/search/youtube/v2",
     cost: "1 request",
@@ -987,7 +987,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Termo de pesquisa. Aliases: q, search, term."
+        description: "Termo de pesquisa."
       }
     ]
   },
@@ -996,7 +996,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Shazam",
     description:
-      "Identifica uma música a partir de audioUrl ou de um arquivo de áudio enviado em multipart/form-data (campo file, até 50 MB). Um dos dois é obrigatório. Também disponível em /api/shazam.",
+      "Identifica uma música a partir de um link ou arquivo de áudio.",
     method: "GET/POST",
     path: "/api/ai/shazam",
     cost: "1 request",
@@ -1007,13 +1007,13 @@ export const DOCS: ApiDoc[] = [
         name: "audioUrl",
         type: "link",
         required: false,
-        description: "URL pública do áudio (mp3, m4a etc.). Use audioUrl ou o parâmetro file; um dos dois é obrigatório."
+        description: "URL pública do áudio. Use audioUrl ou file."
       },
       {
         name: "file",
         type: "file",
         required: false,
-        description: "Arquivo de áudio para reconhecimento, enviado em multipart/form-data (até 50 MB). Use file ou audioUrl; um dos dois é obrigatório."
+        description: "Arquivo de áudio por upload (até 50 MB). Use file ou audioUrl."
       }
     ]
   },
