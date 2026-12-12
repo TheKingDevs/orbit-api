@@ -29,8 +29,9 @@ services:
       # Segredos e chaves estáveis: informe os valores no painel do
       # serviço. Sem OWNER_API_KEY/ADMIN_API_KEY/PUBLIC_API_KEY (e
       # OWNER_EMAIL para a conta proprietária), nenhuma conta é semeada
-      # em produção. Sem PROVIDER_API_KEY, a IA de texto e os resumos
-      # usam o caminho gratuito alternativo; IMAGE_GEN_API_KEY (chave
+      # em produção. Sem PROVIDER_API_KEY, a IA de texto usa o caminho
+      # gratuito alternativo e os resumos são gerados no próprio
+      # servidor, sem cota externa; IMAGE_GEN_API_KEY (chave
       # registrada gratuita do serviço de geração) também libera a IA
       # de texto autenticada e a geração de imagem sem limite por IP.
       - key: MONGO_URI
