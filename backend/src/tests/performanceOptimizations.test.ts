@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
 import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
-import { resetTextAiStateForTests } from '@services/textAi.service';
+import { askTextAi, resetTextAiStateForTests } from '@services/textAi.service';
 import { pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { youtubeService } from '@services/youtube.service';
@@ -144,36 +144,32 @@ describe('rotas rápidas sem provedores externos', () => {
     }
   });
 
-  test('provedor lento estoura o prazo e a IA alternativa responde', async () => {
-    const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
-    const previousProviderKey = process.env.PROVIDER_API_KEY;
+  test('primário no limite cai rápido para a reserva da IA de texto', async () => {
+    const previousPrimary = process.env.OPENCODE_APIKEY2;
+    const previousReserve = process.env.OPENROUTER_APIKEY;
     resetTextAiStateForTests();
-    process.env.PROVIDER_TIMEOUT_MS = '250';
-    // Com a chave do provedor configurada, a chamada tenta o provedor
-    // principal primeiro; se ele estourar o prazo, a cadeia gratuita
-    // assume em vez de devolver erro de tempo limite ao usuário.
-    process.env.PROVIDER_API_KEY = 'chave-de-teste';
-    globalThis.fetch = asFetch(async (url) => {
-      if (String(url).includes('/chat/completions')) {
-        return Response.json({ choices: [{ message: { content: 'resposta alternativa' } }] });
+    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-teste-reserva';
+    globalThis.fetch = asFetch(async (_url, init) => {
+      const model = JSON.parse(String((init as RequestInit)?.body)).model;
+      if (model === 'openrouter/free') {
+        return Response.json({ choices: [{ message: { content: 'resposta da reserva' } }] });
       }
-      await new Promise(resolve => setTimeout(resolve, 1_000));
-      return Response.json({ response: 'ok' });
+      return new Response('rate limited', { status: 429 });
     });
 
     try {
       const start = performance.now();
-      const result = await devWorldBRService.gpt('consulta sintética de teste');
-      expect(result.resposta).toBe('resposta alternativa');
+      const result = await askTextAi('consulta sintética de teste');
+      expect(result).toBe('resposta da reserva');
       expect(performance.now() - start).toBeLessThan(900);
     } finally {
-      if (previousTimeout === undefined) delete process.env.PROVIDER_TIMEOUT_MS;
-      else process.env.PROVIDER_TIMEOUT_MS = previousTimeout;
-      if (previousProviderKey === undefined) delete process.env.PROVIDER_API_KEY;
-      else process.env.PROVIDER_API_KEY = previousProviderKey;
+      if (previousPrimary === undefined) delete process.env.OPENCODE_APIKEY2;
+      else process.env.OPENCODE_APIKEY2 = previousPrimary;
+      if (previousReserve === undefined) delete process.env.OPENROUTER_APIKEY;
+      else process.env.OPENROUTER_APIKEY = previousReserve;
+      resetTextAiStateForTests();
     }
-
-    await new Promise(resolve => setTimeout(resolve, 250));
   }, 5_000);
 });
 
