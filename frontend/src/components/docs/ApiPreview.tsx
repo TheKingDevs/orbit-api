@@ -280,7 +280,14 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "url",
             label: "URL da faixa",
-            placeholder: "https://open.spotify.com/track/..."
+            placeholder: "https://open.spotify.com/track/...",
+            hint: "Use o link da faixa ou pesquise pelo nome abaixo."
+          },
+          {
+            name: "name",
+            label: "Ou pesquise pelo nome da música",
+            placeholder: "Shape of You Ed Sheeran",
+            hint: "Se o link estiver vazio, a música é pesquisada pelo nome."
           }
         ];
       }
