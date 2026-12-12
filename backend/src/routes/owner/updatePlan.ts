@@ -2,7 +2,6 @@ import { InvalidParameterError, NotFoundError } from '@errors/index';
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import type { PlanType } from '@models/User';
 import { db } from '@utils/db.util';
-import { addOneCalendarMonth } from '@utils/plan.util';
 
 const ALLOWED_PLANS = new Set<PlanType>(['free', 'basic', 'gold']);
 
@@ -34,15 +33,8 @@ export async function updatePlanRoute(req: Request, url: URL): Promise<Response>
   const user = db.findByApiKey(targetApiKeyRaw.trim());
   if (!user) throw new NotFoundError('Usuário não encontrado.');
 
-  user.plan = newPlan;
-  if (newPlan === 'free') {
-    user.planExpiresAt = undefined;
-  } else if (!user.planExpiresAt || Date.parse(user.planExpiresAt) <= Date.now()) {
-    user.planExpiresAt = addOneCalendarMonth().toISOString();
-  }
-
-  await db.saveUser(user);
-  const safeUser = db.refreshUserPlan(user);
+  const safeUser = await db.applyPlanChange(user, newPlan);
+  const balance = db.getPlanBalance(safeUser);
 
   return Response.json({
     success: true,
@@ -52,6 +44,9 @@ export async function updatePlanRoute(req: Request, url: URL): Promise<Response>
       email: safeUser.email,
       plan: safeUser.plan,
       planExpiresAt: safeUser.planExpiresAt ?? null,
+      requestCredits: balance.requestCredits,
+      creditExpiresAt: balance.creditExpiresAt,
+      remainingRequests: balance.remainingRequests,
       role: safeUser.role,
       isSuspended: Boolean(safeUser.isSuspended)
     },

@@ -39,6 +39,13 @@ export function bindRequestSocketIp(req: Request, socketIp?: string): void {
 const LEGACY_AUTOBAN_REASON = 'Banido permanentemente por 3 tentativas de ataques DDoS / RateLimit violado.';
 export const FREE_DAILY_LIMIT = 100;
 export const BASIC_MONTHLY_LIMIT = 1500;
+/** Créditos somados ao saldo a cada ciclo Basic pago/concedido. */
+export const BASIC_CREDITS_PER_CYCLE = BASIC_MONTHLY_LIMIT;
+/**
+ * Teto anti-abuso do saldo pago acumulativo (10 ciclos Basic).
+ * Compras acima do teto estendem a validade, mas não acumulam além dele.
+ */
+export const MAX_REQUEST_CREDITS = 15_000;
 
 interface RequestRecordInput {
   method: string;
@@ -81,6 +88,8 @@ interface UserDocument {
   monthlyRequests?: number;
   lastMonthlyResetMonth?: string;
   planExpiresAt?: string;
+  requestCredits?: number;
+  creditExpiresAt?: string;
   lastBillingOrderId?: string;
   violationCount: number;
   apiKeyHash?: string;
@@ -121,6 +130,8 @@ interface PersistedUserFields {
   monthlyRequests: number;
   lastMonthlyResetMonth: string;
   planExpiresAt?: string;
+  requestCredits: number;
+  creditExpiresAt?: string;
   lastBillingOrderId?: string;
   violationCount: number;
   nameEnc?: string;
@@ -171,10 +182,12 @@ function buildMutableFields(user: User): MutableUserFields {
     lastResetDate: user.lastResetDate,
     monthlyRequests: user.monthlyRequests,
     lastMonthlyResetMonth: user.lastMonthlyResetMonth,
+    requestCredits: sanitizeCredits(user.requestCredits),
     violationCount: user.violationCount ?? 0
   };
 
   if (user.planExpiresAt !== undefined) fields.planExpiresAt = user.planExpiresAt;
+  if (user.creditExpiresAt !== undefined) fields.creditExpiresAt = user.creditExpiresAt;
   if (user.lastBillingOrderId !== undefined) fields.lastBillingOrderId = user.lastBillingOrderId;
 
   if (user.isSuspended !== undefined) fields.isSuspended = user.isSuspended;
@@ -238,6 +251,8 @@ function fromUserDocument(document: UserDocument): User {
     monthlyRequests: document.monthlyRequests ?? 0,
     lastMonthlyResetMonth: document.lastMonthlyResetMonth ?? new Date().toISOString().slice(0, 7),
     ...(document.planExpiresAt ? { planExpiresAt: document.planExpiresAt } : {}),
+    ...(typeof document.requestCredits === 'number' ? { requestCredits: document.requestCredits } : {}),
+    ...(document.creditExpiresAt ? { creditExpiresAt: document.creditExpiresAt } : {}),
     ...(document.lastBillingOrderId ? { lastBillingOrderId: document.lastBillingOrderId } : {}),
     violationCount: document.violationCount ?? 0,
     ...(document.nameEnc
@@ -276,12 +291,68 @@ function needsUserMigration(document: UserDocument): boolean {
     hasLegacyField ||
     document.monthlyRequests === undefined ||
     document.lastMonthlyResetMonth === undefined ||
+    document.requestCredits === undefined ||
+    (document.requestCredits > 0 && !document.creditExpiresAt) ||
     (!document.planExpiresAt && document.plan !== 'free' && document.role !== 'owner') ||
     !document.apiKeyHash ||
     !document.apiKeyEnc ||
     !document.emailHash ||
     !document.emailEnc
   );
+}
+
+function parseTimeMs(value: string | undefined): number {
+  return value ? Date.parse(value) : NaN;
+}
+
+/** Saldo sempre inteiro entre 0 e o teto anti-abuso. */
+export function sanitizeCredits(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.min(MAX_REQUEST_CREDITS, Math.max(0, Math.floor(value)));
+}
+
+/**
+ * Migração/normalização do saldo pago.
+ *
+ * Registro antigo (sem requestCredits): quem está no Basic recebe o que
+ * restava do ciclo atual, max(0, 1.500 - monthlyRequests), válido até o
+ * fim do plano; Free e Gold começam com 0 (Gold é ilimitado e não
+ * consome saldo). Saldo presente é saneado e, se positivo sem validade
+ * válida, herda a validade do plano (ou um mês, se não houver).
+ */
+export function normalizeCreditFields(user: User): boolean {
+  const beforeCredits = user.requestCredits;
+  const beforeExpiry = user.creditExpiresAt;
+
+  if (user.requestCredits === undefined) {
+    if (user.plan === 'basic') {
+      user.requestCredits = Math.max(0, BASIC_CREDITS_PER_CYCLE - (user.monthlyRequests ?? 0));
+      user.creditExpiresAt = user.planExpiresAt ?? addOneCalendarMonth().toISOString();
+    } else {
+      user.requestCredits = 0;
+      user.creditExpiresAt = undefined;
+    }
+  } else {
+    user.requestCredits = sanitizeCredits(user.requestCredits);
+    if (user.requestCredits > 0 && !Number.isFinite(parseTimeMs(user.creditExpiresAt))) {
+      user.creditExpiresAt = Number.isFinite(parseTimeMs(user.planExpiresAt))
+        ? user.planExpiresAt
+        : addOneCalendarMonth().toISOString();
+    }
+    if (user.requestCredits === 0 && !Number.isFinite(parseTimeMs(user.creditExpiresAt))) {
+      user.creditExpiresAt = undefined;
+    }
+  }
+
+  return user.requestCredits !== beforeCredits || user.creditExpiresAt !== beforeExpiry;
+}
+
+export interface PlanBalance {
+  requestCredits: number;
+  creditExpiresAt: string | null;
+  /** Basic: saldo pago. Free: cota diária restante + saldo pago. Gold: ilimitado. */
+  remainingRequests: number | 'Ilimitado';
+  dailyRemaining: number;
 }
 
 function getDocsPreviewDailyLimit(): number {
@@ -349,6 +420,7 @@ class UserDatabase implements IUserService {
   private requestEndpointUsage: Map<string, Map<string, number>> = new Map();
   private usageCache: Map<string, UsageCacheEntry> = new Map();
   private usageInflight: Map<string, Promise<UsageStats>> = new Map();
+  private planChangeLocks: Map<string, Promise<void>> = new Map();
   private usersCollection: Collection<UserDocument> | null = null;
   private requestCollection: Collection<RequestRecordDocument> | null = null;
 
@@ -422,6 +494,7 @@ class UserDatabase implements IUserService {
   }
 
   private addUserInMemory(user: User): User {
+    normalizeCreditFields(user);
     user.violationCount = user.violationCount || 0;
     const key = user.apiKey || user.token || '';
     const existingId = key ? this.users.get(key)?.id : undefined;
@@ -583,6 +656,7 @@ class UserDatabase implements IUserService {
     const unsetFields: Record<string, ''> = { ...LEGACY_USER_FIELDS };
 
     if (user.planExpiresAt === undefined) unsetFields.planExpiresAt = '';
+    if (user.creditExpiresAt === undefined) unsetFields.creditExpiresAt = '';
     if (user.suspensionType === undefined) unsetFields.suspensionType = '';
     if (user.suspendedUntil === undefined) unsetFields.suspendedUntil = '';
 
@@ -662,20 +736,71 @@ class UserDatabase implements IUserService {
     return user;
   }
 
+  /**
+   * Aplica vencimentos: saldo pago vencido zera e plano pago vencido
+   * volta ao Free. Saldo ainda válido sobrevive ao fim do plano (ex.:
+   * downgrade manual ou fim do Gold) e continua usável até
+   * creditExpiresAt; no Basic, saldo e plano vencem juntos porque a
+   * validade do saldo acompanha a do ciclo pago.
+   */
   public refreshUserPlan(user: User): User {
     this.refreshDailyRequests(user);
+    const now = Date.now();
+    let changed = normalizeCreditFields(user);
+
+    const creditExpiry = parseTimeMs(user.creditExpiresAt);
+    if (Number.isFinite(creditExpiry) && creditExpiry <= now) {
+      if ((user.requestCredits ?? 0) > 0) changed = true;
+      user.requestCredits = 0;
+      user.creditExpiresAt = undefined;
+      changed = true;
+    }
 
     if (
       user.role !== 'owner' &&
       user.plan !== 'free' &&
       user.planExpiresAt &&
-      Date.parse(user.planExpiresAt) <= Date.now()
+      Date.parse(user.planExpiresAt) <= now
     ) {
       user.plan = 'free';
-      this.scheduleUserSave(user);
+      changed = true;
     }
 
+    if (changed) this.scheduleUserSave(user);
     return user;
+  }
+
+  /** Saldo real da conta, já com vencimentos aplicados. */
+  public getPlanBalance(user: User): PlanBalance {
+    this.refreshUserPlan(user);
+    const requestCredits = sanitizeCredits(user.requestCredits);
+    const dailyRemaining = Math.max(0, FREE_DAILY_LIMIT - user.dailyRequests);
+    return {
+      requestCredits,
+      creditExpiresAt: user.creditExpiresAt ?? null,
+      remainingRequests: user.plan === 'gold'
+        ? 'Ilimitado'
+        : user.plan === 'basic'
+          ? requestCredits
+          : dailyRemaining + requestCredits,
+      dailyRemaining
+    };
+  }
+
+  /** Serializa mudanças de plano/saldo do mesmo usuário neste processo. */
+  private async withPlanChangeLock<T>(userId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.planChangeLocks.get(userId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    const queued = previous.then(() => current);
+    this.planChangeLocks.set(userId, queued);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.planChangeLocks.get(userId) === queued) this.planChangeLocks.delete(userId);
+    }
   }
 
   public refreshUserSuspension(user: User): User {
@@ -697,28 +822,160 @@ class UserDatabase implements IUserService {
     return user;
   }
 
+  /**
+   * Ativa/renova plano pago a partir de um pedido confirmado.
+   *
+   * Basic soma 1.500 créditos ao saldo existente (50 restantes viram
+   * 1.550, nunca voltam a 1.500), respeitado o teto anti-abuso, e
+   * estende plano e saldo por um mês a partir do maior vencimento
+   * vigente — saldo antigo não expira antes do novo ciclo pago.
+   * Gold é ilimitado enquanto ativo e não consome saldo: o saldo é
+   * preservado com o relógio congelado (a validade é empurrada para
+   * depois do fim do Gold pelo tempo que ainda restava), voltando a
+   * ser usável no downgrade/expiração. Comprar Basic já estando Gold
+   * não rebaixa a conta nem estende o Gold pelo preço do Basic: soma
+   * os créditos para uso após o Gold. monthlyRequests é só estatística
+   * do mês e não é zerado pela compra.
+   *
+   * Idempotente por pedido: o mesmo orderId nunca soma duas vezes —
+   * checagem em memória, serialização por usuário neste processo e
+   * claim atômico no banco incluindo o novo saldo.
+   */
   public async activatePaidPlanFromOrder(userId: string, plan: 'basic' | 'gold', orderId: string): Promise<void> {
-    const user = this.findById(userId);
-    if (!user || user.lastBillingOrderId === orderId) return;
+    await this.withPlanChangeLock(userId, async () => {
+      const user = this.findById(userId);
+      if (!user || user.lastBillingOrderId === orderId) return;
 
-    const now = new Date();
-    const parsedExpiry = user.plan !== 'free' && user.planExpiresAt ? Date.parse(user.planExpiresAt) : NaN;
-    const currentExpiry = Number.isFinite(parsedExpiry) ? new Date(Math.max(now.getTime(), parsedExpiry)) : now;
-    const nextExpiry = addOneCalendarMonth(currentExpiry).toISOString();
+      this.refreshUserPlan(user);
+      const now = new Date();
+      const nowMs = now.getTime();
+      const credits = sanitizeCredits(user.requestCredits);
+      const creditExpiryMs = parseTimeMs(user.creditExpiresAt);
+      const planExpiryMs = user.plan !== 'free' ? parseTimeMs(user.planExpiresAt) : NaN;
+      const futurePlanExpiry = Number.isFinite(planExpiryMs) && planExpiryMs > nowMs ? planExpiryMs : NaN;
+      const futureCreditExpiry = credits > 0 && Number.isFinite(creditExpiryMs) && creditExpiryMs > nowMs
+        ? creditExpiryMs
+        : NaN;
 
-    if (this.usersCollection) {
-      const claim = await this.usersCollection.updateOne(
-        { _id: user.id, lastBillingOrderId: { $ne: orderId } },
-        { $set: { lastBillingOrderId: orderId, plan, planExpiresAt: nextExpiry, monthlyRequests: 0, lastMonthlyResetMonth: this.getCurrentMonthString(), updatedAt: now } }
-      );
-      if (claim.modifiedCount !== 1) return;
-    }
-    user.plan = plan;
-    user.planExpiresAt = nextExpiry;
-    user.lastBillingOrderId = orderId;
-    user.monthlyRequests = 0;
-    user.lastMonthlyResetMonth = this.getCurrentMonthString();
-    await this.saveUser(user);
+      let nextPlan: User['plan'] = plan;
+      let nextPlanExpiresAt: string;
+      let nextCredits = credits;
+      let nextCreditExpiresAt: string | undefined;
+
+      if (plan === 'basic' && user.plan === 'gold' && Number.isFinite(futurePlanExpiry)) {
+        nextPlan = 'gold';
+        nextPlanExpiresAt = user.planExpiresAt as string;
+        nextCredits = sanitizeCredits(credits + BASIC_CREDITS_PER_CYCLE);
+        const afterGold = addOneCalendarMonth(new Date(futurePlanExpiry)).getTime();
+        nextCreditExpiresAt = new Date(Math.max(afterGold, futureCreditExpiry || 0)).toISOString();
+      } else if (plan === 'basic') {
+        const base = Math.max(nowMs, futurePlanExpiry || 0, futureCreditExpiry || 0);
+        nextPlanExpiresAt = addOneCalendarMonth(new Date(base)).toISOString();
+        nextCredits = sanitizeCredits(credits + BASIC_CREDITS_PER_CYCLE);
+        nextCreditExpiresAt = nextPlanExpiresAt;
+      } else {
+        const base = Math.max(nowMs, futurePlanExpiry || 0);
+        nextPlanExpiresAt = addOneCalendarMonth(new Date(base)).toISOString();
+        const frozenRemainingMs = Number.isFinite(futureCreditExpiry) ? futureCreditExpiry - nowMs : 0;
+        nextCreditExpiresAt = credits > 0
+          ? new Date(Date.parse(nextPlanExpiresAt) + frozenRemainingMs).toISOString()
+          : undefined;
+      }
+
+      if (this.usersCollection) {
+        const claim = await this.usersCollection.updateOne(
+          { _id: user.id, lastBillingOrderId: { $ne: orderId } },
+          {
+            $set: {
+              lastBillingOrderId: orderId,
+              plan: nextPlan,
+              planExpiresAt: nextPlanExpiresAt,
+              requestCredits: nextCredits,
+              ...(nextCreditExpiresAt ? { creditExpiresAt: nextCreditExpiresAt } : {}),
+              updatedAt: now
+            },
+            ...(nextCreditExpiresAt ? {} : { $unset: { creditExpiresAt: '' as const } })
+          }
+        );
+        if (claim.modifiedCount !== 1) return;
+      }
+      user.plan = nextPlan;
+      user.planExpiresAt = nextPlanExpiresAt;
+      user.requestCredits = nextCredits;
+      user.creditExpiresAt = nextCreditExpiresAt;
+      user.lastBillingOrderId = orderId;
+      await this.saveUser(user);
+    });
+  }
+
+  /**
+   * Mudança manual de plano (painel administrativo/proprietário),
+   * compartilhando as regras de saldo da compra:
+   * - entrar no Basic concede +1.500 uma vez por transição; repetir
+   *   Basic já ativo não concede de novo (anti-farm);
+   * - entrar no Gold preserva o saldo com o relógio congelado;
+   * - voltar ao Free não confisca saldo pago antes da validade dele.
+   * Validade explícita no passado não concede créditos novos.
+   */
+  public async applyPlanChange(
+    user: User,
+    newPlan: User['plan'],
+    options: { planExpiresAt?: string } = {}
+  ): Promise<User> {
+    return this.withPlanChangeLock(user.id, async () => {
+      this.refreshUserPlan(user);
+      const nowMs = Date.now();
+      const previousPlan = user.plan;
+      const credits = sanitizeCredits(user.requestCredits);
+      const creditExpiryMs = parseTimeMs(user.creditExpiresAt);
+      const futureCreditExpiry = credits > 0 && Number.isFinite(creditExpiryMs) && creditExpiryMs > nowMs
+        ? creditExpiryMs
+        : NaN;
+      const explicitExpiryMs = parseTimeMs(options.planExpiresAt);
+      const hasExplicitExpiry = Number.isFinite(explicitExpiryMs);
+
+      if (newPlan === 'free') {
+        user.plan = 'free';
+        user.planExpiresAt = undefined;
+        // Saldo pago preservado até creditExpiresAt.
+      } else if (newPlan === previousPlan) {
+        // Mesmo plano já ativo: sem concessão nova. Só a validade
+        // explícita pode mudar, e o saldo acompanha se ela for maior.
+        if (hasExplicitExpiry) {
+          user.planExpiresAt = new Date(explicitExpiryMs).toISOString();
+          if (credits > 0 && explicitExpiryMs > nowMs) {
+            user.creditExpiresAt = new Date(Math.max(explicitExpiryMs, futureCreditExpiry || 0)).toISOString();
+          }
+        }
+      } else if (newPlan === 'basic') {
+        const planExpiryMs = hasExplicitExpiry
+          ? explicitExpiryMs
+          : Number.isFinite(parseTimeMs(user.planExpiresAt)) && parseTimeMs(user.planExpiresAt) > nowMs
+            ? parseTimeMs(user.planExpiresAt)
+            : addOneCalendarMonth().getTime();
+        user.plan = 'basic';
+        user.planExpiresAt = new Date(planExpiryMs).toISOString();
+        if (planExpiryMs > nowMs) {
+          user.requestCredits = sanitizeCredits(credits + BASIC_CREDITS_PER_CYCLE);
+          user.creditExpiresAt = new Date(Math.max(planExpiryMs, futureCreditExpiry || 0)).toISOString();
+        }
+      } else {
+        const planExpiryMs = hasExplicitExpiry
+          ? explicitExpiryMs
+          : Number.isFinite(parseTimeMs(user.planExpiresAt)) && parseTimeMs(user.planExpiresAt) > nowMs
+            ? parseTimeMs(user.planExpiresAt)
+            : addOneCalendarMonth().getTime();
+        user.plan = 'gold';
+        user.planExpiresAt = new Date(planExpiryMs).toISOString();
+        if (credits > 0 && planExpiryMs > nowMs) {
+          const frozenRemainingMs = Number.isFinite(futureCreditExpiry) ? futureCreditExpiry - nowMs : 0;
+          user.creditExpiresAt = new Date(planExpiryMs + frozenRemainingMs).toISOString();
+        }
+      }
+
+      await this.saveUser(user);
+      return this.refreshUserPlan(user);
+    });
   }
 
   public findByEmail(email: string): User | undefined {
@@ -1158,12 +1415,23 @@ class UserDatabase implements IUserService {
       return user;
     }
 
-    if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
-      throw new ForbiddenError('Limite diário de 100 requisições do plano Free atingido. Reseta às 00:00.');
-    }
-
-    if (user.plan === 'basic' && user.monthlyRequests >= BASIC_MONTHLY_LIMIT) {
-      throw new ForbiddenError('Limite mensal de 1.500 requisições do plano Basic atingido. O limite é renovado no início do próximo mês.');
+    // Consumo síncrono: o débito acontece antes de qualquer await, então
+    // requisições simultâneas nunca gastam o mesmo crédito duas vezes.
+    // Gold ativo é ilimitado e não consome saldo. Basic consome 1
+    // crédito por requisição, sem reset mensal de saldo
+    // (monthlyRequests é só estatística). Free usa primeiro a cota
+    // diária gratuita e, esgotada ela, o saldo pago ainda válido.
+    const credits = sanitizeCredits(user.requestCredits);
+    if (user.plan === 'basic') {
+      if (credits <= 0) {
+        throw new ForbiddenError('Saldo de requisições do plano Basic esgotado. Renove o plano para somar 1.500 requisições ao saldo.');
+      }
+      user.requestCredits = credits - 1;
+    } else if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
+      if (credits <= 0) {
+        throw new ForbiddenError('Limite diário de 100 requisições do plano Free atingido e sem saldo pago disponível. Reseta às 00:00.');
+      }
+      user.requestCredits = credits - 1;
     }
 
     user.dailyRequests += 1;

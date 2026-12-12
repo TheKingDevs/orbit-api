@@ -9,7 +9,10 @@ export async function managerKeysRoute(req: Request): Promise<Response> {
 
   const adminUser = sessionAuthMiddleware(req, ['admin', 'owner']);
 
-  const keys = db.getAllUsers().map(u => ({
+  const keys = db.getAllUsers().map(raw => {
+    const u = db.refreshUserPlan(raw);
+    const balance = db.getPlanBalance(u);
+    return {
     email: u.email,
     apiKey: u.apiKey || u.token,
     token: u.apiKey || u.token,
@@ -24,9 +27,13 @@ export async function managerKeysRoute(req: Request): Promise<Response> {
         : 'Ilimitado',
     limitPeriod: u.plan === 'free' ? 'day' : 'month',
     planExpiresAt: u.planExpiresAt ?? null,
+    requestCredits: balance.requestCredits,
+    creditExpiresAt: balance.creditExpiresAt,
+    remainingRequests: balance.remainingRequests,
     isSuspended: u.isSuspended || false,
     violations: u.violationCount || 0
-  }));
+    };
+  });
 
   return Response.json({
     success: true,

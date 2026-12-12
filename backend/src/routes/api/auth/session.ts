@@ -131,6 +131,11 @@ export async function authSessionRoute(req: Request): Promise<Response> {
         limit: user.plan === 'free' ? FREE_DAILY_LIMIT : user.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,
         limitPeriod: user.plan === 'free' ? 'day' : 'month',
         planExpiresAt: user.planExpiresAt ?? null,
+        requestCredits: db.getPlanBalance(user).requestCredits,
+        creditExpiresAt: db.getPlanBalance(user).creditExpiresAt,
+        remainingRequests: db.getPlanBalance(user).remainingRequests === 'Ilimitado'
+          ? null
+          : db.getPlanBalance(user).remainingRequests,
         isSuspended: Boolean(user.isSuspended),
         suspensionType: user.isSuspended ? 'temporary' : null,
         suspensionReason: user.isSuspended ? user.suspensionReason ?? '' : '',
