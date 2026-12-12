@@ -49,6 +49,7 @@ import { audioSummarizeRoute } from './api/audio/summarize';
 
 import { userBalanceRoute } from './api/user/balance';
 import { userKeyRoute } from './api/user/key';
+import { userKeyRotateRoute } from './api/user/keyRotate';
 import { userUsageRoute } from './api/user/usage';
 import { billingCheckoutRoute } from './api/user/billingCheckout';
 import { mercadoPagoWebhookRoute } from './api/webhooks/mercadoPago';
@@ -82,6 +83,7 @@ export async function router(req: Request): Promise<Response> {
 
   // --- API USER & BALANCE ---
   if (req.method === 'GET' && path === '/api/user/key') return userKeyRoute(req);
+  if (req.method === 'POST' && path === '/api/user/key/rotate') return userKeyRotateRoute(req);
   if (req.method === 'GET' && path === '/api/user/usage') return userUsageRoute(req, url);
   if (req.method === 'POST' && path === '/api/user/billing/checkout') return billingCheckoutRoute(req);
   if (req.method === 'POST' && path === '/api/webhooks/mercado-pago') return mercadoPagoWebhookRoute(req, url);
