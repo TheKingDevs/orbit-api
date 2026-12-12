@@ -114,9 +114,35 @@ class BillingService {
     if (orders) await orders.updateOne({ _id: record._id }, { $set: { status: record.status, updatedAt: record.updatedAt } });
 
     if (mpOrder.status !== 'processed' || paidAmount < Number(record.amount)) return;
-    await db.activatePaidPlanFromOrder(record.userId, record.plan, record._id);
-    record.activatedAt = new Date();
-    if (orders) await orders.updateOne({ _id: record._id }, { $set: { activatedAt: record.activatedAt } });
+
+    // Claim atômico por pedido: a idempotência é do pedido, não do
+    // último pedido do usuário. Sem isto, reenviar a notificação de um
+    // pedido antigo já pago (depois de uma compra mais nova) concedia
+    // o plano de novo. O claim vem antes da concessão e é desfeito se
+    // ela falhar, para a retentativa legítima continuar possível.
+    const claimedAt = new Date();
+    if (orders) {
+      const claimed = await orders.findOneAndUpdate(
+        { _id: record._id, activatedAt: { $exists: false } },
+        { $set: { activatedAt: claimedAt } }
+      );
+      if (!claimed) return;
+    } else {
+      if (record.activatedAt) return;
+      record.activatedAt = claimedAt;
+    }
+
+    try {
+      await db.activatePaidPlanFromOrder(record.userId, record.plan, record._id);
+    } catch (error) {
+      if (orders) {
+        await orders.updateOne({ _id: record._id }, { $unset: { activatedAt: '' } }).catch(() => undefined);
+      } else {
+        record.activatedAt = undefined;
+      }
+      throw error;
+    }
+    record.activatedAt = claimedAt;
   }
 }
 

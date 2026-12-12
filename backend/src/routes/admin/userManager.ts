@@ -1,4 +1,5 @@
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
+import { readJsonBodyLimited } from '@utils/request.util';
 import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT } from '@utils/db.util';
 import { ValidatorUtil } from '@utils/validator.util';
 import { User } from '@models/User';
@@ -13,11 +14,19 @@ export async function userManagerRoute(req: Request): Promise<Response> {
   }
 
   if (req.method === 'POST') {
-    const body = await req.json().catch(() => ({}));
+    const body = await readJsonBodyLimited(req, 64 * 1024).catch((e:any)=>{ if(e?.statusCode===413) throw e; return {}; });
     const dto = ValidatorUtil.validateUserCreation(body);
 
     if (dto.role === 'admin' && adminUser.role !== 'owner') {
       throw new ForbiddenError('Somente o owner pode criar contas administrativas.');
+    }
+
+    const ownerEmailReserved = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmailReserved && dto.email.trim().toLowerCase() === ownerEmailReserved && adminUser.role !== 'owner') {
+      throw new ForbiddenError('Este e-mail é reservado à conta proprietária.');
+    }
+    if (db.findByEmail(dto.email)) {
+      throw new InvalidParameterError('Este e-mail já está em uso.');
     }
 
     if (dto.role === 'owner') {
@@ -50,7 +59,14 @@ export async function userManagerRoute(req: Request): Promise<Response> {
     return Response.json({
       success: true,
       message: 'Novo usuário criado com sucesso!',
-      user: newUser
+      user: {
+        id: newUser.id,
+        email: newUser.email,
+        apiKey: newUser.apiKey,
+        plan: newUser.plan,
+        role: newUser.role,
+        planExpiresAt: newUser.planExpiresAt ?? null
+      }
     }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
   }
 

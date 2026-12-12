@@ -190,7 +190,7 @@ describe('fila de trabalhos (núcleo)', () => {
     expect(done?.result).toBeUndefined();
   });
 
-  test('erro do executor vira failed com a mensagem real', async () => {
+  test('erro do executor vira failed sem expor detalhe interno', async () => {
     const queue = makeQueue();
     const view = queue.submit('image-generation', owner('fail'), () => {
       throw new Error('origem indisponível');
@@ -198,7 +198,7 @@ describe('fila de trabalhos (núcleo)', () => {
     await sleep(50);
     const done = queue.get(view.id, owner('fail'));
     expect(done?.status).toBe('failed');
-    expect(done?.error?.message).toBe('origem indisponível');
+    expect(done?.error?.message).toBe('Falha ao executar o trabalho.');
   });
 
   test('resultado expira após o TTL e some na limpeza', async () => {

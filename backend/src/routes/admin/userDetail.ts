@@ -1,4 +1,5 @@
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
+import { readJsonBodyLimited } from '@utils/request.util';
 import { ForbiddenError, InvalidParameterError, NotFoundError } from '@errors/index';
 import type { PlanType, UserRole } from '@models/User';
 import { db, BASIC_MONTHLY_LIMIT, FREE_DAILY_LIMIT } from '@utils/db.util';
@@ -40,7 +41,12 @@ function serializeUser(user: NonNullable<ReturnType<typeof db.findById>>) {
 
 export async function adminUserDetailRoute(req: Request, url: URL): Promise<Response> {
   const actor = sessionAuthMiddleware(req, ['admin', 'owner']);
-  const id = decodeURIComponent(url.pathname.slice('/api/admin/users/'.length));
+  let id: string;
+  try {
+    id = decodeURIComponent(url.pathname.slice('/api/admin/users/'.length));
+  } catch {
+    throw new InvalidParameterError('Identificador do usuário inválido.');
+  }
   if (!id || id.includes('/')) throw new InvalidParameterError('Identificador do usuário inválido.');
 
   const existingTarget = db.findById(id);
@@ -59,13 +65,17 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
   }
 
   if (req.method !== 'PATCH') throw new InvalidParameterError('Método não suportado.');
-  const body = await req.json().catch(() => null);
+  const body:any = await readJsonBodyLimited(req, 64 * 1024).catch((e:any)=>{ if(e?.statusCode===413) throw e; return null; });
   if (!body || typeof body !== 'object') throw new InvalidParameterError('Dados do usuário inválidos.');
   const target = { ...existingTarget };
 
   if (typeof body.email === 'string') {
     const email = normalizeEmail(body.email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new InvalidParameterError('Informe um e-mail válido.');
+    const ownerEmailReserved = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmailReserved && email === ownerEmailReserved && actor.role !== 'owner') {
+      throw new ForbiddenError('Este e-mail é reservado à conta proprietária.');
+    }
     const existing = db.findByEmail(email);
     if (existing && existing.id !== target.id) throw new InvalidParameterError('Este e-mail já está em uso.');
     target.email = email;
