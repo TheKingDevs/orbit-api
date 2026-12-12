@@ -20,6 +20,18 @@ const GALLERYDL_BIN = resolveBin('GALLERYDL_BIN', '/opt/orbit-python/bin/gallery
 const NO_CHECK_CERTIFICATES = process.env.YTDLP_NO_CHECK_CERTIFICATES === 'true';
 const MAX_CONCURRENT_EXTRACTIONS = 3;
 
+/**
+ * Seletor do vídeo com som (exportado para testes): até 720p em
+ * H.264/MP4, preferindo a lista de fragmentos (HLS) — os fragmentos
+ * baixam em paralelo e escapam do estrangulamento da conexão única,
+ * então 720p sai no mesmo tempo que o antigo 480p por HTTPS.
+ * Sem fluxo em fragmentos, cai para o mesmo teto por HTTPS.
+ */
+export const VIDEO_720_SELECTOR =
+  'bv*[ext=mp4][height<=720][vcodec^=avc1][protocol*=m3u8]'
+  + '/bv*[ext=mp4][height<=720][vcodec^=avc1]'
+  + '/bv*[ext=mp4][height<=720]/b[ext=mp4]/b';
+
 function isYouTubeUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -415,13 +427,18 @@ class YtDlpService {
   }
 
   /**
-   * Baixa vídeo (até 480p) e áudio em paralelo e monta um MP4 com som.
+   * Baixa vídeo (até 720p) e áudio em paralelo e monta um MP4 com som.
    * A entrega por referência não serve para vídeo: o formato progressivo
    * com som é recusado pela origem (403) e os formatos maiores são só de
-   * vídeo (mudo). 480p equilibra qualidade e tempo — 720p levou 45-90s
-   * medidos contra ~13-26s em 480p, e baixar os dois fluxos ao mesmo
-   * tempo cortou o total para ~19s medidos. A origem recusa parte das
-   * extrações com 403 de forma intermitente; cada fluxo retenta.
+   * vídeo (mudo). 720p é o ponto de equilíbrio velocidade/qualidade:
+   * medido num vídeo de 4min42, o fluxo 720p H.264 por HTTPS levou
+   * ~49s (conexão única estrangulada pela origem), mas o mesmo 720p
+   * pela lista de fragmentos (HLS, fragmentos em paralelo) levou
+   * ~27s no total com o áudio — o mesmo tempo do antigo 480p por
+   * HTTPS (~25s), com o dobro de pixels. Por isso o seletor prefere
+   * o fluxo em fragmentos e só cai para HTTPS se ele não existir.
+   * A origem recusa parte das extrações com 403 de forma
+   * intermitente; cada fluxo retenta.
    */
   async downloadVideoWithAudio(url: string, tmpBase: string): Promise<string> {
     const videoPath = `${tmpBase}-video.mp4`;
@@ -430,8 +447,8 @@ class YtDlpService {
     const { unlinkSync } = await import('node:fs');
     try {
       await Promise.all([
-        this.downloadFormat(url, 'bv*[ext=mp4][height<=480][vcodec^=avc1]/bv*[ext=mp4][height<=480]/b[ext=mp4]/b', videoPath),
-        this.downloadFormat(url, 'ba[ext=m4a]/ba/b', audioPath)
+        this.downloadFormat(url, VIDEO_720_SELECTOR, videoPath),
+        this.downloadFormat(url, 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b', audioPath)
       ]);
       const ffmpeg = Bun.which('ffmpeg');
       if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar o vídeo.', 502);
@@ -515,8 +532,10 @@ class YtDlpService {
   /**
    * Baixa o vídeo já montado com o áudio quando a origem só entrega
    * fluxos separados (vídeo mudo + áudio à parte). Prefere o codec
-   * mais compatível e limita o lado menor a 1080 para não estourar
-   * tempo nem tamanho. Devolve o caminho do MP4 gerado.
+   * mais compatível e limita o lado menor a 720: é o ponto de
+   * equilíbrio velocidade/qualidade (o progressivo combinado, quando
+   * existe, já dispensa esta montagem e sai por referência na hora).
+   * Devolve o caminho do MP4 gerado.
    */
   async downloadVideoMuxed(url: string, outputPath: string): Promise<string> {
     return this.semaphore.run(async () => {
@@ -525,7 +544,7 @@ class YtDlpService {
           YTDLP_BIN, ...baseArgs(url),
           '-N', '8',
           '-f', 'bv*+ba/b',
-          '-S', 'res:1080,vcodec:h264,acodec:aac',
+          '-S', 'res:720,vcodec:h264,acodec:aac',
           '--merge-output-format', 'mp4',
           '--retries', '3',
           '-o', outputPath, url

@@ -48,6 +48,23 @@ export function clearResolvedDownloadCache(): void {
   resolvedDownloadCache.clear();
 }
 
+/**
+ * URL do vídeo do TikTok na melhor variante sem marca d'água
+ * (exportada para testes). A fonte devolve três variantes: a comum
+ * (medido: 576×1024, ~256k de vídeo e ~33k de áudio — qualidade
+ * ruim), a HD (1080×1920, ~1.060k de vídeo e ~78k de áudio, ainda
+ * leve: ~1,6 MB num vídeo de 11s) e a com marca d'água. A HD é o
+ * ponto de equilíbrio: qualidade boa sem custo de tempo relevante,
+ * já que a entrega é por referência. Sem HD, cai para a comum;
+ * a com marca d'água é o último recurso.
+ */
+export function pickTikTokVideoUrl(data: any): string | undefined {
+  const candidates = [data?.hdplay, data?.play, data?.wmplay];
+  return candidates.find(
+    (candidate): candidate is string => typeof candidate === 'string' && /^https:\/\//i.test(candidate)
+  );
+}
+
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
@@ -333,7 +350,7 @@ class BaseDownloaderService implements IDownloaderService {
       }
     }
 
-    // Vídeo com som: baixa e monta o MP4 (480p). Entregar por referência
+    // Vídeo com som: baixa e monta o MP4 (720p). Entregar por referência
     // não funciona — o formato progressivo com som é recusado pela
     // origem e os formatos maiores são só de vídeo, sem áudio. Os
     // metadados vêm da busca (play) ou de consulta rápida em paralelo
@@ -1144,7 +1161,7 @@ class BaseDownloaderService implements IDownloaderService {
           };
         }
 
-        const videoUrl = json.data.play || json.data.wmplay;
+        const videoUrl = pickTikTokVideoUrl(json.data);
         if (!videoUrl && Array.isArray(json.data.images) && json.data.images.length > 0) {
           throw mediaTypeMismatch('image', 'Use o endpoint de imagens do TikTok.');
         }
