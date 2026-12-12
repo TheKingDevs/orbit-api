@@ -25,6 +25,40 @@ function PathnamePageContent({ children }: { children: ReactNode }) {
   );
 }
 
+function mainClassName(wide: boolean): string {
+  return `mx-auto w-full px-4 py-6 focus:outline-none sm:px-6 lg:py-10 ${
+    wide ? "max-w-[1400px]" : "max-w-[900px]"
+  }`;
+}
+
+// A administração é um console com tabela e cartões de resumo: usa uma
+// largura maior que a coluna de leitura (900px) do dashboard e da
+// documentação, para não deixar uma faixa vazia enorme ao lado do conteúdo
+// em telas largas. As demais páginas mantêm a largura atual. O pathname é
+// lido dentro de <Suspense> (como na Sidebar) para não bloquear o
+// prerender das rotas que não declaram `instant = false`.
+function MainRegion({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const isAdminRoute =
+    pathname === "/app/admin" || (pathname?.startsWith("/app/admin/") ?? false);
+
+  return (
+    <main id="main-content" tabIndex={-1} className={mainClassName(isAdminRoute)}>
+      <Suspense fallback={<AppLoading label="Carregando página..." />}>
+        <PathnamePageContent>{children}</PathnamePageContent>
+      </Suspense>
+    </main>
+  );
+}
+
+function MainFallback() {
+  return (
+    <main id="main-content" tabIndex={-1} className={mainClassName(false)}>
+      <AppLoading label="Carregando página..." />
+    </main>
+  );
+}
+
 function SidebarFallback() {
   return (
     <aside
@@ -78,15 +112,9 @@ export default function DashboardShell({ children, hideNavigation = false }: { c
           <span className="text-base font-semibold tracking-tight">Orbit API</span>
         </header> : null}
 
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="mx-auto w-full max-w-[900px] px-4 py-6 focus:outline-none sm:px-6 lg:py-10"
-        >
-          <Suspense fallback={<AppLoading label="Carregando página..." />}>
-            <PathnamePageContent>{children}</PathnamePageContent>
-          </Suspense>
-        </main>
+        <Suspense fallback={<MainFallback />}>
+          <MainRegion>{children}</MainRegion>
+        </Suspense>
       </div>
     </div>
   );

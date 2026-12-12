@@ -363,6 +363,47 @@ function isTrustedMediaHost(url: string): boolean {
   }
 }
 
+/**
+ * Foto do X no tamanho original (exportada para testes): sem o
+ * parâmetro de tamanho, a origem entrega uma versão reduzida da
+ * foto; `name=orig` devolve a original. É entrega por referência,
+ * então não custa tempo de servidor. URLs que já trazem tamanho
+ * (a fonte primária já devolve `name=orig`) ficam como estão.
+ */
+export function upgradeTwitterPhotoUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.toLowerCase() !== 'pbs.twimg.com') return url;
+    if (!parsed.pathname.startsWith('/media/')) return url;
+    if (parsed.searchParams.has('name')) return url;
+    parsed.searchParams.set('name', 'orig');
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Variante de vídeo do X com o maior bitrate (exportada para
+ * testes), quando a fonte lista as variantes (`formats`/`variants`
+ * com `bitrate` e `url`). Sem variantes utilizáveis, devolve
+ * undefined e o chamador mantém a URL principal.
+ */
+export function pickTwitterVideoVariant(item: Record<string, unknown>): string | undefined {
+  const lists = [item.formats, item.variants].filter(Array.isArray) as unknown[][];
+  let best: { url: string; bitrate: number } | undefined;
+  for (const list of lists) {
+    for (const entry of list) {
+      const variant = asRecord(entry);
+      const url = asHttpUrl(variant.url);
+      const bitrate = Number(variant.bitrate) || 0;
+      if (!url || !isTrustedMediaHost(url) || bitrate <= 0) continue;
+      if (!best || bitrate > best.bitrate) best = { url, bitrate };
+    }
+  }
+  return best?.url;
+}
+
 async function fetchPublicJson(url: string): Promise<Record<string, unknown> | undefined> {
   try {
     const response = await fetch(url, {
@@ -402,10 +443,14 @@ async function resolveTwitterPublic(
     const items: NormalizedMediaItem[] = [];
     for (const entry of all) {
       const item = asRecord(entry);
-      const url = asHttpUrl(item.url);
-      if (!url || !isTrustedMediaHost(url)) continue;
+      const rawUrl = asHttpUrl(item.url);
+      if (!rawUrl || !isTrustedMediaHost(rawUrl)) continue;
+      const kind = mediaKindOf(item.type, rawUrl);
+      const url = kind === 'video'
+        ? pickTwitterVideoVariant(item) ?? rawUrl
+        : upgradeTwitterPhotoUrl(rawUrl);
       items.push({
-        type: mediaKindOf(item.type, url),
+        type: kind,
         url,
         thumbnail: asHttpUrl(item.thumbnail_url)
       });
@@ -428,10 +473,14 @@ async function resolveTwitterPublic(
     const items: NormalizedMediaItem[] = [];
     for (const entry of secondary.media_extended) {
       const item = asRecord(entry);
-      const url = asHttpUrl(item.url);
-      if (!url || !isTrustedMediaHost(url)) continue;
+      const rawUrl = asHttpUrl(item.url);
+      if (!rawUrl || !isTrustedMediaHost(rawUrl)) continue;
+      const kind = mediaKindOf(item.type, rawUrl);
+      const url = kind === 'video'
+        ? pickTwitterVideoVariant(item) ?? rawUrl
+        : upgradeTwitterPhotoUrl(rawUrl);
       items.push({
-        type: mediaKindOf(item.type, url),
+        type: kind,
         url,
         thumbnail: asHttpUrl(item.thumbnail_url)
       });
