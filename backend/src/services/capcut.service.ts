@@ -38,6 +38,8 @@ export function extractCapCutMedia(html: string): {
   videoUrl?: string;
   thumbnail?: string;
   title?: string;
+  duration?: number;
+  author?: string;
 } {
   const videoPatterns = [
     /"videoUrl"\s*:\s*"((?:\\.|[^"\\])*)"/,
@@ -63,10 +65,24 @@ export function extractCapCutMedia(html: string): {
     || html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i);
   const titleMatch = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i);
 
+  // Duração e autor reais do JSON embutido, quando declarados
+  // (duration em milissegundos nas páginas conhecidas).
+  const durationMatch = html.match(/"(?:duration|videoDuration|durationMs)"\s*:\s*(\d{3,})/);
+  const durationRaw = durationMatch ? Number(durationMatch[1]) : 0;
+  const duration = durationRaw > 0
+    ? Math.round(durationRaw > 10_000 ? durationRaw / 1000 : durationRaw)
+    : undefined;
+  const authorMatch = html.match(/"(?:nickname|userName|authorName|creatorName)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  const author = authorMatch?.[1]
+    ? unescapeHtmlEntities(unescapeJsonString(authorMatch[1])).trim().slice(0, 100) || undefined
+    : undefined;
+
   return {
     videoUrl,
     thumbnail: coverMatch?.[1] ? unescapeHtmlEntities(unescapeJsonString(coverMatch[1])) : undefined,
-    title: titleMatch?.[1] ? unescapeHtmlEntities(titleMatch[1]).slice(0, 200) : undefined
+    title: titleMatch?.[1] ? unescapeHtmlEntities(titleMatch[1]).slice(0, 200) : undefined,
+    duration,
+    author
   };
 }
 
@@ -97,9 +113,9 @@ class CapCutService {
       directUrl: videoUrl,
       suggestedExt: 'mp4',
       metadata: {
-        title: media.title || 'CapCut Video',
-        duration: 0,
-        author: 'CapCut',
+        title: media.title,
+        duration: media.duration,
+        author: media.author,
         thumbnail: media.thumbnail
       }
     };

@@ -34,9 +34,9 @@ export async function downloadCapCutRoute(req: Request, url: URL): Promise<Respo
     downloadUrl: `${baseUrl}/storage/${stored.filename}`,
     thumbnail: resolved.metadata.thumbnail,
     metadata: {
-      title: resolved.metadata.title || 'CapCut Video',
-      duration: resolved.metadata.duration || 0,
-      author: resolved.metadata.author || 'CapCut',
+      title: resolved.metadata.title,
+      duration: resolved.metadata.duration,
+      author: resolved.metadata.author,
       thumbnail: resolved.metadata.thumbnail
     }
   }, { status: 200 });

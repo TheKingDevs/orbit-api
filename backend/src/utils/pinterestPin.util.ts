@@ -31,6 +31,8 @@ export interface PinterestPinMedia {
   /** Duração do vídeo em segundos, quando declarada. */
   videoDuration?: number;
   title?: string;
+  /** Autor real do pin, quando declarado na página. */
+  author?: string;
   /**
    * Verdadeiro quando os dados vieram do objeto do pin na página (e não
    * só das meta tags): só então a ausência de vídeo/gif é certeza para
@@ -189,6 +191,8 @@ function parseCurrentPinObject(html: string, result: PinterestPinMedia): boolean
     if (typeof pin.seoTitle === 'string' && pin.seoTitle.trim()) {
       result.title = pin.seoTitle.trim().slice(0, 200);
     }
+    const author = pin.pinner?.username ?? pin.board?.owner?.username ?? pin.creator?.username;
+    if (typeof author === 'string' && author.trim()) result.author = author.trim().slice(0, 100);
 
     // Pin de vídeo comum: variantes em `videos`.
     if (pin.videos && typeof pin.videos === 'object') {
@@ -248,6 +252,10 @@ function parseLegacyPinObject(html: string, result: PinterestPinMedia): boolean 
     }
     if (typeof pin.title === 'string' && pin.title.trim() && !result.title) {
       result.title = pin.title.trim().slice(0, 200);
+    }
+    const legacyAuthor = pin.pinner?.username ?? pin.board?.owner?.username;
+    if (typeof legacyAuthor === 'string' && legacyAuthor.trim() && !result.author) {
+      result.author = legacyAuthor.trim().slice(0, 100);
     }
     return true;
   } catch {

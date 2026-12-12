@@ -24,9 +24,9 @@ export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Resp
     downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
     thumbnail: result.metadata.thumbnail,
     metadata: {
-      title: result.metadata.title || 'Spotify Audio',
-      duration: result.metadata.duration || 0,
-      author: result.metadata.author || 'Spotify',
+      title: result.metadata.title,
+      duration: result.metadata.duration,
+      author: result.metadata.author,
       thumbnail: result.metadata.thumbnail
     }
   }, { status: 200 });

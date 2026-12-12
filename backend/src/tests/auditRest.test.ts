@@ -76,3 +76,79 @@ describe('auditoria: rotas e trabalhos', () => {
     }
   });
 });
+
+describe('auditoria: downloads com prazo e codec compatível', () => {
+  test('pickFormat prefere H.264 mediano a VP9 maior em MP4', async () => {
+    const { pickFormat } = await import('@services/ytdlp.service');
+    const picked = pickFormat({
+      formats: [
+        { ext: 'mp4', width: 1920, height: 1080, vcodec: 'vp09.00.40.08', acodec: 'mp4a.40.2', url: 'https://cdn.example/vp9.mp4' },
+        { ext: 'mp4', width: 1280, height: 720, vcodec: 'avc1.64001f', acodec: 'mp4a.40.2', url: 'https://cdn.example/h264.mp4' }
+      ]
+    }, 'video');
+    expect(picked?.url).toBe('https://cdn.example/h264.mp4');
+    expect(picked?.hasAudio).toBe(true);
+  });
+
+  test('prazo total do Spotify é finito e menor que o teto do trabalho', async () => {
+    const { SPOTIFY_DEADLINE_MS } = await import('@services/spotify.service');
+    expect(SPOTIFY_DEADLINE_MS).toBeGreaterThan(30_000);
+    expect(SPOTIFY_DEADLINE_MS).toBeLessThan(180_000);
+  });
+});
+
+describe('auditoria: threads, drive e metadados', () => {
+  test('Threads escolhe a melhor variante com som, não a primeira', async () => {
+    const { normalizeThreadsResponse } = await import('@services/btchDownloader.service');
+    const result = normalizeThreadsResponse({
+      status: true,
+      type: 'video',
+      media: [{
+        type: 'video',
+        url: 'https://cdn.example/400x300-sem-som.mp4',
+        variants: [
+          { url: 'https://cdn.example/400x300-sem-som.mp4', width: 400, height: 300, has_audio: false },
+          { url: 'https://cdn.example/720x1280-com-som.mp4', width: 720, height: 1280, has_audio: true },
+          { url: 'https://cdn.example/1080x1920-sem-som.mp4', width: 1080, height: 1920, has_audio: false }
+        ]
+      }]
+    }, 'video');
+    expect(result.downloadUrl).toBe('https://cdn.example/720x1280-com-som.mp4');
+    expect(result.total).toBe(1);
+  });
+
+  test('Threads imagem pedida como vídeo é 422 direto', async () => {
+    const { normalizeThreadsResponse } = await import('@services/btchDownloader.service');
+    expect(() => normalizeThreadsResponse(
+      { status: true, type: 'image', image: 'https://cdn.example/foto.jpg' },
+      'video'
+    )).toThrow(expect.objectContaining({ statusCode: 422 }));
+  });
+
+  test('Drive documento nativo vira exportação real', async () => {
+    const { driveNativeExport } = await import('@services/btchDownloader.service');
+    expect(driveNativeExport('https://docs.google.com/document/d/ABC123/edit')?.exportUrl)
+      .toBe('https://docs.google.com/document/d/ABC123/export?format=pdf');
+    expect(driveNativeExport('https://docs.google.com/spreadsheets/d/XYZ789/edit')?.extension).toBe('xlsx');
+    expect(driveNativeExport('https://drive.google.com/file/d/ABC123/view')).toBeUndefined();
+  });
+
+  test('metadado genérico e duração zero são omitidos, real é mantido', async () => {
+    const { cleanMetadata } = await import('@utils/metadata.util');
+    expect(cleanMetadata({ title: 'Pinterest Media', duration: 0, author: 'Pinterest' })).toEqual({});
+    expect(cleanMetadata({ title: 'CapCut Video', duration: 0, author: 'CapCut' })).toEqual({});
+    expect(cleanMetadata({ title: 'Receita de bolo', duration: 42, author: 'maria' }))
+      .toEqual({ title: 'Receita de bolo', duration: 42, author: 'maria' });
+  });
+
+  test('CapCut extrai duração e autor reais da página', async () => {
+    const { extractCapCutMedia } = await import('@services/capcut.service');
+    const media = extractCapCutMedia(
+      '<meta property="og:title" content="Template dança">'
+      + '{"videoUrl":"https://v16-capcutcdn-us.com/video.mp4","duration":15000,"nickname":"criadora"}'
+    );
+    expect(media.duration).toBe(15);
+    expect(media.author).toBe('criadora');
+    expect(media.title).toBe('Template dança');
+  });
+});
