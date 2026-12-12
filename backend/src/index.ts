@@ -9,6 +9,7 @@ import { isSecureRequest } from '@utils/cookies.util';
 import { sessionManager } from '@services/session.service';
 import { closeDatabase, connectDatabase } from '@services/mongo.service';
 import { applyCorsHeaders, handleCorsRequest } from '@middlewares/corsMiddleware';
+import { getConfiguredCorsOrigins } from '@utils/cors.util';
 import { enforceAuthRateLimit } from '@utils/authRateLimit.util';
 import { billingService } from '@modules/billing/billing.service';
 
@@ -56,6 +57,10 @@ async function start(): Promise<void> {
     Logger.error(`Uncaught exception: ${message}`, 'Process');
   });
 
+  if (process.env.NODE_ENV === 'production' && getConfiguredCorsOrigins().size === 0) {
+    Logger.warning('Nenhuma origem web configurada: defina FRONTEND_URL, PUBLIC_BASE_URL ou CORS_ORIGIN para o navegador usar a sessão no painel.', 'Server');
+  }
+
   await connectDatabase();
   await db.init();
   await billingService.init();
@@ -69,7 +74,7 @@ async function start(): Promise<void> {
       const url = new URL(req.url);
       if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/storage/')) {
         const mayMergeFullVideo = url.pathname === '/api/download/play_video' || url.pathname === '/api/download/ytdl_video';
-        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/summarize|ai\/ocr|ai\/shazam|ai\/image|sticker\/|download\/)/.test(url.pathname);
+        const heavyRoute = /\/(transcribe|audio\/summarize|ai\/(summarize|ocr|shazam|image|gpt|groq|gemini)|sticker\/|download\/)/.test(url.pathname);
         server.timeout(req, mayMergeFullVideo ? 180 : heavyRoute ? 120 : 30);
       }
 

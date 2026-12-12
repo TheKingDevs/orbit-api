@@ -12,8 +12,8 @@ export async function downloadInstagramRoute(req: Request, url: URL): Promise<Re
   const mediaUrl = url.searchParams.get('url') || url.searchParams.get('URL');
   const typeParam = url.searchParams.get('type');
 
-  if (!typeParam || !['image', 'video'].includes(typeParam)) {
-    throw new InvalidParameterError("O parâmetro 'type' é obrigatório para o Instagram e deve ser: 'image' ou 'video'. Exemplo: ?type=video");
+  if (!typeParam || !['image', 'video', 'album'].includes(typeParam)) {
+    throw new InvalidParameterError("O parâmetro 'type' é obrigatório para o Instagram e deve ser: 'image', 'video' ou 'album'. Exemplo: ?type=video");
   }
 
   const dto = ValidatorUtil.validateDownloadPayload({

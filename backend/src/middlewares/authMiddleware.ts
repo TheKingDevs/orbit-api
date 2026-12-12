@@ -4,8 +4,7 @@ import { AccountSuspendedError, ForbiddenError, UnauthorizedError } from '@error
 import { parseCookies } from '@utils/cookies.util';
 import { CSRF_COOKIE, SESSION_COOKIE, sessionManager } from '@services/session.service';
 import { markAuthenticatedRequest } from '@services/requestTrace.service';
-import { normalizeBaseUrl } from '@utils/url.util';
-import { getConfiguredCorsOrigins } from '@utils/cors.util';
+import { isAllowedOriginForRequest } from '@utils/cors.util';
 import { recordFailedApiKeyAttempt } from '@utils/authRateLimit.util';
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -30,19 +29,13 @@ function getPreviewState(req: Request): { requested: boolean; allowed: boolean }
 }
 
 function assertTrustedOrigin(req: Request): void {
-  const origin = normalizeBaseUrl(req.headers.get('origin'));
+  const origin = req.headers.get('origin');
   if (!origin) return;
 
-  const allowed = new Set(
-    [
-      normalizeBaseUrl(process.env.FRONTEND_URL),
-      normalizeBaseUrl(process.env.BACKEND_URL),
-      ...getConfiguredCorsOrigins()
-    ]
-      .filter((value): value is string => Boolean(value))
-  );
-
-  if (!allowed.has(origin)) {
+  // Origem configurada no ambiente ou a própria origem pública da
+  // requisição (frontend que encaminha ao backend). O token CSRF,
+  // verificado em seguida, é a barreira principal das escritas.
+  if (!isAllowedOriginForRequest(req, origin)) {
     throw new ForbiddenError('Origem da requisição não permitida.');
   }
 }

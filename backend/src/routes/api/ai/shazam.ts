@@ -1,6 +1,5 @@
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { authMiddleware } from '@middlewares/authMiddleware';
-import { devWorldBRService } from '@services/devworldbr.service';
 import { ShazamUploadService } from '@services/shazam-upload.service';
 import { assertReadMethod, jsonResponse } from '@utils/request.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
@@ -43,7 +42,7 @@ export async function shazamRoute(req: Request, url: URL): Promise<Response> {
       const body = Object.fromEntries(form.entries());
       const audioUrl = getAudioUrl(url, body);
       if (!audioUrl) throw new InvalidParameterError('Envie o áudio no campo "file" ou informe "audioUrl".');
-      return jsonResponse(await devWorldBRService.shazam(audioUrl));
+      return jsonResponse(await ShazamUploadService.recognizeUrl(audioUrl));
     }
     if (file.size === 0) throw new InvalidParameterError('O arquivo de áudio está vazio.');
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -74,5 +73,5 @@ export async function shazamRoute(req: Request, url: URL): Promise<Response> {
 
   const audioUrl = getAudioUrl(url, body);
   if (!audioUrl) throw new InvalidParameterError('Informe "audioUrl" ou envie um arquivo no campo "file".');
-  return jsonResponse(await devWorldBRService.shazam(audioUrl));
+  return jsonResponse(await ShazamUploadService.recognizeUrl(audioUrl));
 }

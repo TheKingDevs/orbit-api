@@ -134,6 +134,25 @@ class InstagramPhotoService {
     };
   }
 
+  /**
+   * Imagens de um álbum/carrossel a partir dos códigos de cada item,
+   * na ordem recebida. Cada item é resolvido pela sua página pública;
+   * itens que falharem são omitidos (nunca inventados).
+   */
+  async resolveAlbumPhotos(codes: string[]): Promise<string[]> {
+    const results = await Promise.all(
+      codes.slice(0, 20).map(async code => {
+        try {
+          const resolved = await this.resolvePhoto(`https://www.instagram.com/p/${code}/`);
+          return resolved.directUrl;
+        } catch {
+          return undefined;
+        }
+      })
+    );
+    return results.filter((url): url is string => Boolean(url));
+  }
+
   private async fetchOEmbed(shortcode: string): Promise<{
     mediaId?: string;
     thumbnailUrl?: string;

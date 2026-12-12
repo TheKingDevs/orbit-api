@@ -1,5 +1,5 @@
 import {
-  getConfiguredCorsOrigins,
+  isAllowedOriginForRequest,
   isCorsHeaderAllowed,
   isCorsMethodAllowed,
   normalizeOrigin
@@ -8,11 +8,6 @@ import {
 const ALLOWED_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS';
 const ALLOWED_HEADERS = 'Accept, Content-Type, Range, X-Apikey, X-Api-Key, X-CSRF-Token';
 const EXPOSED_HEADERS = 'Accept-Ranges, Content-Disposition, Content-Length, Content-Range';
-
-function isAllowedOrigin(origin: string | null): origin is string {
-  const normalized = normalizeOrigin(origin);
-  return Boolean(normalized && getConfiguredCorsOrigins().has(normalized));
-}
 
 function corsHeaders(origin: string): Headers {
   const headers = new Headers({
@@ -24,20 +19,25 @@ function corsHeaders(origin: string): Headers {
   return headers;
 }
 
+/**
+ * CORS controla apenas o que o navegador pode ler entre origens; não é
+ * autenticação. Requisições reais (não-OPTIONS) nunca são recusadas só
+ * pelo Origin: quem decide o acesso é a autenticação da rota (chave de
+ * API no cabeçalho, ou sessão com validação de origem + CSRF nas
+ * escritas). Recusar POSTs pelo Origin quebrava todos os recursos de
+ * escrita chamados pelo navegador (que sempre envia Origin em POST,
+ * mesmo na mesma origem) quando a lista de origens do ambiente estava
+ * vazia ou divergia do domínio público, sem ganho de segurança.
+ *
+ * O preflight (OPTIONS) continua restrito às origens permitidas: é ele
+ * que impede um site de terceiros de ler respostas com credenciais ou
+ * com cabeçalhos personalizados no navegador da vítima.
+ */
 export function handleCorsRequest(req: Request): Response | null {
+  if (req.method.toUpperCase() !== 'OPTIONS') return null;
+
   const origin = req.headers.get('origin');
-
-  if (req.method.toUpperCase() !== 'OPTIONS') {
-    if (origin && !isAllowedOrigin(origin)) {
-      return Response.json(
-        { success: false, message: 'Origem não permitida.' },
-        { status: 403, headers: { Vary: 'Origin' } }
-      );
-    }
-    return null;
-  }
-
-  if (!origin || !isAllowedOrigin(origin)) {
+  if (!origin || !isAllowedOriginForRequest(req, origin)) {
     return Response.json(
       { success: false, message: 'Origem não permitida.' },
       { status: 403, headers: { Vary: 'Origin' } }
@@ -72,7 +72,7 @@ export function handleCorsRequest(req: Request): Response | null {
 
 export function applyCorsHeaders(req: Request, response: Response): Response {
   const origin = req.headers.get('origin');
-  if (!origin || !isAllowedOrigin(origin)) return response;
+  if (!origin || !isAllowedOriginForRequest(req, origin)) return response;
 
   const headers = new Headers(response.headers);
   corsHeaders(normalizeOrigin(origin)!).forEach((value, name) => {
