@@ -7,7 +7,6 @@ import { firstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { youtubeService } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
-import { askTextAi, type TextAiFlavor } from '@services/textAi.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -190,47 +189,6 @@ class DevWorldBRService implements IDevWorldBRService {
   shazam(audioUrl: string | undefined | null): Promise<SdkResponse> {
     const url = requireUrl(audioUrl, 'audioUrl');
     return execute('shazam', () => providerRequest('ferramentas/shazam/v1', { url }));
-  }
-
-  /**
-   * IA de texto: com a chave do provedor configurada, usa o provedor;
-   * sem chave — ou se o provedor falhar — usa a cadeia de fontes
-   * gratuitas da IA de texto alternativa, para o recurso responder em
-   * vez de falhar por configuração ou limite. Causa real em log.
-   */
-  private async textAi(
-    label: TextAiFlavor,
-    endpoint: string,
-    query: string | undefined | null
-  ): Promise<SdkResponse> {
-    const text = requireText(query, 'query');
-
-    if (!providerApiKey()) {
-      return { success: true, resposta: await askTextAi(text, label) };
-    }
-
-    try {
-      return await execute(label, () => providerRequest(endpoint, { query: text }));
-    } catch (error) {
-      if (error instanceof InvalidParameterError) throw error;
-      // Qualquer falha do provedor (chave recusada, limite, tempo ou
-      // indisponibilidade) cai para a cadeia de fontes gratuitas em vez
-      // de virar erro para o usuário. A causa real fica em log.
-      Logger.warning(`Provedor de IA indisponível em ${label}; usando a IA de texto alternativa.`, 'Provedor');
-      return { success: true, resposta: await askTextAi(text, label) };
-    }
-  }
-
-  gpt(query: string | undefined | null): Promise<SdkResponse> {
-    return this.textAi('gpt', 'inteligencias-artificiais/chatgpt/v1', query);
-  }
-
-  groq(query: string | undefined | null): Promise<SdkResponse> {
-    return this.textAi('groq', 'inteligencias-artificiais/groq/v1', query);
-  }
-
-  gemini(query: string | undefined | null): Promise<SdkResponse> {
-    return this.textAi('gemini', 'inteligencias-artificiais/gemini/v1', query);
   }
 
   async ytSearch(query: string | undefined | null): Promise<SdkResponse> {

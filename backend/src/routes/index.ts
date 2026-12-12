@@ -21,9 +21,7 @@ import {
 } from './api/download/btch';
 
 import { shazamRoute } from './api/ai/shazam';
-import { gptRoute } from './api/ai/gpt';
-import { groqRoute } from './api/ai/groq';
-import { geminiRoute } from './api/ai/gemini';
+import { textoRoute, legacyTextAiRoute } from './api/ai/texto';
 import { imageGenerationRoute } from './api/ai/image';
 import { submitJobRoute, listJobsRoute, getJobRoute, cancelJobRoute, legacyJobsRoute } from './api/jobs';
 import { ocrRoute } from './api/ai/ocr';
@@ -135,9 +133,15 @@ export async function router(req: Request): Promise<Response> {
 
   // --- API AI ---
   if (path === '/api/ai/shazam' || path === '/api/shazam') return shazamRoute(req, url);
-  if (path === '/api/ai/gpt' || path === '/api/gpt') return gptRoute(req, url);
-  if (path === '/api/ai/groq' || path === '/api/groq') return groqRoute(req, url);
-  if (path === '/api/ai/gemini' || path === '/api/gemini') return geminiRoute(req, url);
+  if (path === '/api/ai/texto') return textoRoute(req, url);
+  // Endereços antigos por modelo: removidos (410 apontando para /api/ai/texto).
+  if (
+    path === '/api/ai/gpt' || path === '/api/gpt' ||
+    path === '/api/ai/groq' || path === '/api/groq' ||
+    path === '/api/ai/gemini' || path === '/api/gemini'
+  ) {
+    return legacyTextAiRoute();
+  }
   if (path === '/api/ai/image') return imageGenerationRoute(req);
   if (path === '/api/ai/ocr') return ocrRoute(req, url);
   if (path === '/api/ai/summarize') return summarizeRoute(req);

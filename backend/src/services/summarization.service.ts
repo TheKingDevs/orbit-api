@@ -1,40 +1,19 @@
-import { DangerError, InvalidParameterError } from '@errors/index';
+import { InvalidParameterError } from '@errors/index';
 import type { ISummarizationService } from '@interface/ISummarization';
-import { devWorldBRService } from '@services/devworldbr.service';
 import type { SummarizeOptions } from '@apptypes/ai.type';
 import { Semaphore } from '@utils/semaphore.util';
 import { summarizeLocally } from '@services/localSummary.service';
-import { hasTextAiKey } from '@services/textAi.service';
+import { askTextAi, hasTextAiKey } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
 
 const CHUNK_CONCURRENCY = 3;
 const chunkSemaphore = new Semaphore(CHUNK_CONCURRENCY);
 
 const MAX_SOURCE_CHARS = 10_000;
-const MAX_UPSTREAM_QUERY_CHARS = 6_000;
-const TARGET_CHUNK_CHARS = 1_500;
-
-function extractText(value: unknown): string | undefined {
-  if (typeof value === 'string' && value.trim()) return value.trim();
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const text = extractText(item);
-      if (text) return text;
-    }
-    return undefined;
-  }
-  if (!value || typeof value !== 'object') return undefined;
-
-  const result = value as Record<string, unknown>;
-  for (const key of [
-    'resposta', 'response', 'answer', 'text', 'content', 'message',
-    'resultado', 'result', 'output', 'choices', 'data'
-  ]) {
-    const text = extractText(result[key]);
-    if (text) return text;
-  }
-  return undefined;
-}
+// Trechos grandes o bastante para o resumo enxergar o contexto, sem
+// estourar o prazo de uma chamada; textos de até 10.000 caracteres
+// viram no máximo 2 trechos.
+const TARGET_CHUNK_CHARS = 6_000;
 
 function buildPrompt(
   text: string,
@@ -73,44 +52,18 @@ function buildPrompt(
   ].join('\n\n');
 }
 
-function encodedQueryLength(prompt: string): number {
-  return new URLSearchParams({ query: prompt }).toString().length;
-}
-
-function splitForProvider(
-  text: string,
-  options: SummarizeOptions,
-  sourceLanguage?: string
-): string[] {
+function splitForProvider(text: string): string[] {
   const characters = Array.from(text);
   const chunks: string[] = [];
   let start = 0;
 
   while (start < characters.length) {
     let end = Math.min(start + TARGET_CHUNK_CHARS, characters.length);
-    let chunk = characters.slice(start, end).join('');
-
-    while (
-      end > start + 1 &&
-      encodedQueryLength(buildPrompt(chunk, options, sourceLanguage, true)) > MAX_UPSTREAM_QUERY_CHARS
-    ) {
-      end = start + Math.max(1, Math.floor((end - start) / 2));
-      chunk = characters.slice(start, end).join('');
-    }
-
-    if (encodedQueryLength(buildPrompt(chunk, options, sourceLanguage, true)) > MAX_UPSTREAM_QUERY_CHARS) {
-      throw new InvalidParameterError('Não foi possível dividir o texto em partes compatíveis com o serviço de IA.');
-    }
-
     if (end < characters.length) {
       const breakAt = characters.slice(start, end).lastIndexOf(' ');
-      if (breakAt > Math.floor((end - start) * 0.65)) {
-        end = start + breakAt + 1;
-        chunk = characters.slice(start, end).join('');
-      }
+      if (breakAt > Math.floor((end - start) * 0.65)) end = start + breakAt + 1;
     }
-
-    chunks.push(chunk.trim());
+    chunks.push(characters.slice(start, end).join('').trim());
     start = end;
   }
 
@@ -118,14 +71,9 @@ function splitForProvider(
 }
 
 async function ask(prompt: string): Promise<string> {
-  if (encodedQueryLength(prompt) > MAX_UPSTREAM_QUERY_CHARS) {
-    throw new InvalidParameterError('O prompt excede o limite aceito pelo serviço de IA.');
-  }
-
-  const response = await devWorldBRService.gpt(prompt);
-  const text = extractText(response);
-  if (!text) throw new DangerError('O serviço de IA não retornou um resumo em texto.', 502);
-  return text;
+  // Perfil leve da IA de texto (modelo simples primeiro, reserva depois);
+  // qualquer falha é tratada por quem chama, com o resumo local.
+  return askTextAi(prompt, 'resumo');
 }
 
 class SummarizationServiceImpl implements ISummarizationService {
@@ -143,15 +91,15 @@ class SummarizationServiceImpl implements ISummarizationService {
 
     // Sem chave configurada, o resumo é gerado no próprio servidor:
     // sem serviço externo, sem cota e sem custo por requisição. Com
-    // chave, a IA gera o resumo e qualquer falha dela (limite, rede ou
-    // autenticação) cai para o resumo local em vez de virar erro.
-    const hasConfiguredKey = Boolean(process.env.PROVIDER_API_KEY?.trim()) || hasTextAiKey();
-    if (!hasConfiguredKey) {
+    // chave, o modelo leve gera o resumo (com a reserva atrás dele) e
+    // qualquer falha (limite, rede ou autenticação) cai para o resumo
+    // local em vez de virar erro: resumir nunca falha por cota.
+    if (!hasTextAiKey()) {
       return summarizeLocally(text, options);
     }
 
     try {
-      const chunks = splitForProvider(text, options, sourceLanguage);
+      const chunks = splitForProvider(text);
       if (chunks.length === 1) {
         return await ask(buildPrompt(chunks[0], options, sourceLanguage));
       }
