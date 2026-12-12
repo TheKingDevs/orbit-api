@@ -153,7 +153,6 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
       operationPromise,
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
-          releaseSlot();
           reject(deadlineError);
         }, providerTimeoutMs());
       })

@@ -331,10 +331,14 @@ export class JobQueue {
       } else if (error && typeof error === 'object' && 'statusCode' in error && 'message' in error) {
         const appError = error as { statusCode: number; message: string };
         record.status = 'failed';
-        record.error = { message: appError.message, status: appError.statusCode };
+        // Mesma regra das respostas HTTP: erro 5xx não expõe detalhe
+        // interno (URL de origem, mensagem do provedor, caminho).
+        record.error = appError.statusCode >= 500
+          ? { message: 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.', status: appError.statusCode }
+          : { message: String(appError.message).slice(0, 500), status: appError.statusCode };
       } else {
         record.status = 'failed';
-        record.error = { message: error instanceof Error ? error.message : 'Falha ao executar o trabalho.' };
+        record.error = { message: 'Falha ao executar o trabalho.' };
       }
     } finally {
       if (timeout) clearTimeout(timeout);

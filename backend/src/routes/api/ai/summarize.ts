@@ -2,7 +2,7 @@ import { DangerError, InvalidParameterError } from '@errors/index';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { SummarizationService } from '@services/summarization.service';
 import { ValidatorUtil } from '@utils/validator.util';
-import { jsonResponse } from '@utils/request.util';
+import { jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 
 const MAX_BODY_BYTES = 512 * 1024;
 
@@ -19,7 +19,7 @@ export async function summarizeRoute(req: Request): Promise<Response> {
   try {
     const contentType = (req.headers.get('content-type') || '').toLowerCase();
     if (contentType.startsWith('application/json')) {
-      body = await req.json();
+      body = await readJsonBodyLimited(req, MAX_BODY_BYTES) as Record<string, unknown>;
     } else if (contentType.startsWith('multipart/form-data') || contentType.startsWith('application/x-www-form-urlencoded')) {
       const form = await req.formData();
       body = Object.fromEntries(form.entries());
@@ -27,6 +27,7 @@ export async function summarizeRoute(req: Request): Promise<Response> {
       throw new InvalidParameterError('Envie os parâmetros em JSON ou form-data.');
     }
   } catch (error) {
+    if (error instanceof DangerError && error.statusCode === 413) throw error;
     if (error instanceof InvalidParameterError) throw error;
     throw new InvalidParameterError('Envie um corpo de requisição válido.');
   }

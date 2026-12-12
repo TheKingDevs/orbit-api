@@ -1,7 +1,7 @@
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { ShazamUploadService } from '@services/shazam-upload.service';
-import { assertReadMethod, jsonResponse } from '@utils/request.util';
+import { assertReadMethod, jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -56,11 +56,12 @@ export async function shazamRoute(req: Request, url: URL): Promise<Response> {
   let body: Record<string, unknown> = {};
   if (req.method === 'POST' && contentType.startsWith('application/json')) {
     try {
-      const parsed: unknown = await req.json();
+      const parsed: unknown = await readJsonBodyLimited(req, 64 * 1024);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         body = parsed as Record<string, unknown>;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof DangerError && error.statusCode === 413) throw error;
       throw new InvalidParameterError('Envie um JSON válido.');
     }
   } else if (req.method === 'POST' && contentType.startsWith('application/x-www-form-urlencoded')) {

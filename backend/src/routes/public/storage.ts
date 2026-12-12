@@ -79,7 +79,9 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     }
 
     const headers = new Headers({
-      'Content-Type': upstream.headers.get('content-type') || storageService.getContentType(filename),
+      // Tipo forçado pela extensão validada: a origem não decide o
+      // Content-Type, senão mídia remota viraria HTML na nossa origem.
+      'Content-Type': storageService.getContentType(filename),
       'Content-Disposition': `inline; filename="${filename}"`,
       'Cache-Control': 'private, no-store',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes'

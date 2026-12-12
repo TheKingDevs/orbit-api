@@ -9,7 +9,10 @@ export async function managerKeysRoute(req: Request): Promise<Response> {
 
   const adminUser = sessionAuthMiddleware(req, ['admin', 'owner']);
 
-  const keys = db.getAllUsers().map(raw => {
+  // Menor privilégio: admin só enxerga chaves de contas públicas;
+  // chaves de admin/owner nunca são listadas para outro admin.
+  const visible = db.getAllUsers().filter(u => adminUser.role === 'owner' || u.role === 'public');
+  const keys = visible.map(raw => {
     const u = db.refreshUserPlan(raw);
     const balance = db.getPlanBalance(u);
     return {

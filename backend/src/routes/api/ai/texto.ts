@@ -1,7 +1,7 @@
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { askTextAi, type TextAiProfile } from '@services/textAi.service';
-import { assertReadMethod, jsonResponse } from '@utils/request.util';
+import { assertReadMethod, jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 
 const MAX_QUERY_CHARS = 8_000;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -39,14 +39,15 @@ export async function textoRoute(req: Request, url: URL): Promise<Response> {
     let body: Record<string, unknown> = {};
     try {
       if (contentType.startsWith('application/json')) {
-        body = (await req.json()) as Record<string, unknown>;
+        body = (await readJsonBodyLimited(req, MAX_BODY_BYTES)) as Record<string, unknown>;
       } else if (
         contentType.startsWith('application/x-www-form-urlencoded') ||
         contentType.startsWith('multipart/form-data')
       ) {
         body = Object.fromEntries((await req.formData()).entries());
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof DangerError && error.statusCode === 413) throw error;
       throw new InvalidParameterError('Envie um corpo de requisição válido.');
     }
     if (body && typeof body === 'object' && !Array.isArray(body)) {

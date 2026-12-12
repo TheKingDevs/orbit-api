@@ -4,6 +4,7 @@ import { ImageSource } from '@services/ffmpeg.service';
 import { StickerDTO, StickerFormat } from '@apptypes/sticker.type';
 import { ValidatorUtil } from '@utils/validator.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
+import { readJsonBodyLimited } from '@utils/request.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const FILE_FIELDS = ['file', 'image', 'photo', 'imagem', 'sticker', 'media'];
@@ -76,8 +77,9 @@ export async function processImageRoute(
       let body: any;
 
       try {
-        body = await req.json();
-      } catch {
+        body = await readJsonBodyLimited(req, 28 * 1024 * 1024);
+      } catch (error) {
+        if (error instanceof DangerError && error.statusCode === 413) throw error;
         throw new InvalidParameterError('JSON inválido.');
       }
 

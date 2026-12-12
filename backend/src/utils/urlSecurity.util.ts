@@ -53,7 +53,7 @@ export const PLATFORM_RULES: Record<TrustedPlatform, PlatformRule> = {
   },
   pinterest: {
     name: 'Pinterest',
-    regex: /^(?:[a-zA-Z0-9-]+\.)*(?:pinterest\.[a-z.]{2,6}|pin\.it)$/i,
+    regex: /^(?:[a-zA-Z0-9-]+\.)*(?:pinterest\.(?:com\.br|com\.au|co\.uk|co\.nz|com\.mx|com|de|fr|es|it|ca|cl|co|pe|pt|nl|be|ch|at|se|no|dk|fi|ie|pl|jp|kr|in|ph|id|my|sg|th|vn|za|tr|gr|cz|hu|ro|bg|hr|sk|si|lt|lv|ee|is|lu|mt|cy)|pin\.it)$/i,
     example: 'https://br.pinterest.com/pin/... ou https://pin.it/...'
   },
   spotify: {
@@ -304,6 +304,12 @@ export function validateSafeUrl(
     throw new InvalidParameterError(`O parâmetro '${field}' deve utilizar HTTPS seguro.`);
   }
 
+  // Porta explícita não padrão é recusada: mídia pública vive em
+  // 80/443; outras portas viram varredura/SSRF contra serviços do host.
+  if (parsed.port) {
+    throw new InvalidParameterError(`Porta não permitida em '${field}'. Use a porta padrão do protocolo.`);
+  }
+
   if (parsed.username || parsed.password) {
     throw new InvalidParameterError(`Credenciais embutidas em URL não são permitidas em '${field}'.`);
   }
@@ -379,7 +385,7 @@ export async function fetchSafeUrl(
       : await fetchPinnedPublicUrl(currentUrl, { ...init, method });
     const isRedirect = [301, 302, 303, 307, 308].includes(response.status);
     const location = isRedirect ? response.headers.get('location') : null;
-    if (!location) return response;
+    if (!location || maxRedirects === 0) return response;
 
     await response.body?.cancel();
     if (redirects >= maxRedirects) {

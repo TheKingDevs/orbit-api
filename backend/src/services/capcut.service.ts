@@ -1,7 +1,7 @@
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
-import { validateSafeUrl } from '@utils/urlSecurity.util';
+import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import type { ResolvedMedia } from '@interface/IDownload';
 
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
@@ -111,11 +111,12 @@ class CapCutService {
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
       let response: Response;
       try {
-        response = await fetch(currentUrl, {
+        // Busca segura com DNS fixado: fetch direto seguiria DNS
+        // rebinding para endereço interno mesmo com host validado.
+        response = await fetchSafeUrl(currentUrl, {
           headers: PAGE_HEADERS,
-          redirect: 'manual',
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-        });
+        }, { platform: 'capcut', maxRedirects: 0 });
       } catch (error: any) {
         if (error instanceof Error && error.name === 'TimeoutError') {
           throw new DangerError('A página do CapCut excedeu o tempo limite.', 504);
