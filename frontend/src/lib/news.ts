@@ -22,7 +22,9 @@ export const NEWS: NewsEntry[] = [
       "Só criar o trabalho consome requisição. Acompanhar e cancelar são gratuitos.",
       "Chave vazada? Gere uma nova no painel: a anterior para de funcionar na hora e a nova aparece uma única vez.",
       "Saldo que acumula: ao renovar ou trocar de plano, o saldo que restava soma ao novo ciclo em vez de ser perdido.",
-      "Cartão de boas-vindas sem foto mostra a inicial do nome como avatar, em qualquer ambiente."
+      "Cartão de boas-vindas sem foto mostra a inicial do nome como avatar, em qualquer ambiente.",
+      "IA de texto em um endereço só: GET ou POST /api/ai/texto?query=..., com model=rapido (padrão) ou model=equilibrado. Os endereços antigos por modelo foram removidos e respondem 410 orientando a migração. Se uma fonte gratuita atingir o limite, a próxima assume automaticamente; no limite de todas, a resposta é 429 com o tempo de espera real.",
+      "Resumo de texto e de áudio mais profissional: a IA gera o resumo e, se ela estiver no limite ou indisponível, o resumo do próprio servidor assume na hora — resumir não vira erro por cota."
     ]
   },
   {
@@ -158,7 +160,7 @@ export const NEWS: NewsEntry[] = [
     ],
     link: {
       label: "Explorar recursos da versão 2.0.0",
-      href: "/app/doc/text-ai/gpt"
+      href: "/app/doc/text-ai/texto"
     }
   },
   {

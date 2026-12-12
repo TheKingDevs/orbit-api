@@ -23,7 +23,7 @@ O frontend encaminha `/api`, `/storage`, `/preview/ttp` e os assets necessários
 ## Funcionalidades
 
 - Downloads de Instagram, TikTok (vídeo, áudio e imagens/slides), Pinterest (URL ou pesquisa), YouTube, Facebook, SoundCloud, Spotify, Threads, Google Drive, CapCut e Twitter/X.
-- Inteligência artificial com GPT, Groq, Gemini, OCR local de imagens, resumo de texto e resumo de áudio com transcrição Whisper.
+- Inteligência artificial com IA de texto (GET/POST /api/ai/texto), OCR local de imagens, resumo de texto e resumo de áudio com transcrição.
 - Pesquisas de YouTube (`v1` e `v2`) e wallpapers.
 - Geração de cards e imagens com Canvas (`welcome`, `goodbye`, `ttp`, `attp` e efeitos).
 - Criação de stickers (`ttp`, `attp`, `brat`, `abrat`) e conversão para GIF.

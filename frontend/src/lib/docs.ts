@@ -867,13 +867,13 @@ export const DOCS: ApiDoc[] = [
     ]
   },
   {
-    slug: ["text-ai", "gpt"],
+    slug: ["text-ai", "texto"],
     section: "Text AI",
-    title: "GPT",
+    title: "IA de texto",
     description:
-      "Conversa com a IA e recebe a resposta em texto.",
+      "Conversa com a IA e recebe a resposta em texto. Escolha o perfil rápido ou o equilibrado.",
     method: "GET/POST",
-    path: "/api/ai/gpt",
+    path: "/api/ai/texto",
     cost: "1 request",
     preview: "ai",
     params: [
@@ -882,7 +882,13 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Pergunta ou instrução para a IA."
+        description: "Pergunta ou instrução para a IA (máx. 8.000 caracteres)."
+      },
+      {
+        name: "model",
+        type: "text",
+        required: false,
+        description: "Perfil da resposta: rapido (padrão) ou equilibrado."
       }
     ]
   },
@@ -908,46 +914,6 @@ export const DOCS: ApiDoc[] = [
       { name: "language", type: "text", required: false, description: "Idioma: auto, pt ou en. Padrão: auto (mesmo idioma do texto)." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
-    ]
-  },
-  {
-    slug: ["text-ai", "groq"],
-    section: "Text AI",
-    title: "Groq",
-    description:
-      "Conversa com a IA e recebe a resposta em texto.",
-    method: "GET/POST",
-    path: "/api/ai/groq",
-    cost: "1 request",
-    preview: "ai",
-    params: [
-      TOKEN_PARAM,
-      {
-        name: "query",
-        type: "text",
-        required: true,
-        description: "Pergunta ou instrução para a IA."
-      }
-    ]
-  },
-  {
-    slug: ["text-ai", "gemini"],
-    section: "Text AI",
-    title: "Gemini",
-    description:
-      "Conversa com a IA e recebe a resposta em texto.",
-    method: "GET/POST",
-    path: "/api/ai/gemini",
-    cost: "1 request",
-    preview: "ai",
-    params: [
-      TOKEN_PARAM,
-      {
-        name: "query",
-        type: "text",
-        required: true,
-        description: "Pergunta ou instrução para a IA."
-      }
     ]
   },
   {

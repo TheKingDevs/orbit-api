@@ -43,8 +43,8 @@ const FEATURES: Feature[] = [
     icon: "mic",
     title: "Inteligência artificial",
     description:
-      "GPT, Groq, Gemini, Shazam e transcrição com Whisper para chat, identificação musical e legendas.",
-    href: "/app/doc/text-ai/gpt",
+      "IA de texto, Shazam e transcrição para chat, identificação musical e legendas.",
+    href: "/app/doc/text-ai/texto",
     tone: "border-violet-400/20 bg-violet-400/10 text-violet-300",
   },
   {
@@ -154,7 +154,7 @@ const FAQ = [
   {
     question: "Quais serviços estão disponíveis hoje?",
     answer:
-      "Downloads de Instagram, Pinterest, TikTok, Facebook, SoundCloud e Play, IA com GPT, Groq, Gemini e Shazam, pesquisa de YouTube, transcrição de áudio, Canvas, stickers TTP, ATTP, Brat e Abrat, além da conversão para GIF.",
+      "Downloads de Instagram, Pinterest, TikTok, Facebook, SoundCloud e Play, IA de texto e Shazam, pesquisa de YouTube, transcrição de áudio, Canvas, stickers TTP, ATTP, Brat e Abrat, além da conversão para GIF.",
   },
   {
     question: "A documentação tem exemplos prontos?",
@@ -204,7 +204,7 @@ const structuredData = {
       },
       featureList: [
         "Downloads de Instagram, Pinterest, TikTok, Facebook e SoundCloud",
-        "Inteligência artificial com GPT, Groq, Gemini e Shazam",
+        "Inteligência artificial com IA de texto e Shazam",
         "Pesquisa de YouTube (v1 e v2)",
         "Canvas, stickers e utilitários",
         "Uma única API Key para todos os recursos"
