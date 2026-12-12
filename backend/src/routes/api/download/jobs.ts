@@ -42,6 +42,7 @@ interface ParsedDownloadJob {
   platform: JobPlatform;
   dto: DownloadRequestDTO | null;
   url: string;
+  name?: string;
 }
 
 function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob {
@@ -52,10 +53,13 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
   const jobPlatform = platform as JobPlatform;
 
   if (jobPlatform === 'spotify') {
-    if (typeof body.url !== 'string' || !body.url.trim()) {
-      throw new InvalidParameterError('O campo "url" é obrigatório para a plataforma spotify.');
+    // Link da faixa ou pesquisa pelo nome da música.
+    const spotifyUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const spotifyName = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!spotifyUrl && !spotifyName) {
+      throw new InvalidParameterError('Informe "url" (link da faixa) ou "name" (nome da música) para a plataforma spotify.');
     }
-    return { platform: jobPlatform, dto: null, url: body.url.trim() };
+    return { platform: jobPlatform, dto: null, url: spotifyUrl, name: spotifyName };
   }
 
   if (jobPlatform === 'play_audio' || jobPlatform === 'play_video') {
@@ -83,7 +87,9 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
 
 async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string): Promise<unknown> {
   if (parsed.platform === 'spotify') {
-    const result = await spotifyService.downloadTrack(parsed.url);
+    const result = parsed.url
+      ? await spotifyService.downloadTrack(parsed.url)
+      : await spotifyService.downloadByName(parsed.name ?? '');
     return {
       success: true,
       message: 'link do áudio pronto para baixar!',
