@@ -1,5 +1,5 @@
 import { createCanvas, SKRSContext2D } from '@napi-rs/canvas';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { DangerError } from '@errors/index';
 import { ITtpService } from '@interface/ITtp';
@@ -75,22 +75,24 @@ class TtpServiceImpl implements ITtpService {
     );
 
     try {
+      const frames: Buffer[] = [];
       for (let frame = 0; frame < frameCount; frame += 1) {
         const canvas = createCanvas(WIDTH, HEIGHT);
         const ctx = canvas.getContext('2d');
         const progress = frame / frameCount;
 
         this.fillBackground(ctx, dto.backgroundColor);
-        this.drawAnimatedGlow(ctx, progress);
+        // Brilho fixo: o fundo não muda entre quadros, então a
+        // codificação só grava a área do texto que se move. Com o
+        // brilho animado, cada quadro mudava a imagem inteira e o
+        // GIF passava de 1 MB.
+        this.drawAnimatedGlow(ctx, 0);
         this.drawAnimatedText(ctx, layout, dto, progress);
 
-        writeFileSync(
-          join(directory, `frame-${String(frame).padStart(3, '0')}.png`),
-          canvas.toBuffer('image/png')
-        );
+        frames.push(canvas.data());
       }
 
-      return await this.encodeGif(directory, ffmpeg, dto.fps);
+      return await this.encodeGif(directory, ffmpeg, dto.fps, frames);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -379,21 +381,28 @@ class TtpServiceImpl implements ITtpService {
     return Array.from(this.segmenter.segment(value), part => part.segment);
   }
 
-  private async encodeGif(directory: string, ffmpeg: string, fps: number): Promise<Buffer> {
+  private async encodeGif(directory: string, ffmpeg: string, fps: number, frames: Buffer[]): Promise<Buffer> {
     const output = join(directory, 'output.gif');
+    // Quadros crus por pipe: sem codificar/decodificar PNG de cada
+    // quadro (era a maior parte do tempo) e com paleta de 128 cores,
+    // suficiente para texto sobre fundo sólido.
     const proc = Bun.spawn(
       [
         ffmpeg,
         '-y',
         '-hide_banner',
         '-loglevel', 'error',
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgba',
+        '-s', `${WIDTH}x${HEIGHT}`,
         '-framerate', String(fps),
-        '-i', join(directory, 'frame-%03d.png'),
-        '-vf', 'split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
+        '-i', 'pipe:0',
+        '-vf', 'split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
         '-loop', '0',
         output
       ],
       {
+        stdin: 'pipe',
         stdout: 'ignore',
         stderr: 'pipe'
       }
@@ -406,7 +415,12 @@ class TtpServiceImpl implements ITtpService {
     }, localProcessTimeoutMs());
     timeout.unref?.();
 
-    const stderr = await new Response(proc.stderr).text();
+    const stderrPromise = new Response(proc.stderr).text();
+    for (const frame of frames) {
+      proc.stdin.write(frame);
+    }
+    await proc.stdin.end();
+    const stderr = await stderrPromise;
     const exitCode = await proc.exited;
     clearTimeout(timeout);
 
