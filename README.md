@@ -252,7 +252,8 @@ O código e os metadados oficiais dos comandos estão em [Render CLI](https://re
 - Blueprint: `backend/render.yaml`.
 - Dockerfile: `backend/Dockerfile` (contexto `backend`).
 - A imagem instala `ffmpeg`, fontes e os modelos Whisper usados pela transcrição; os downloads de mídia usam o SDK DevWorld.
-- Configure as variáveis de ambiente no painel do Render, principalmente `PUBLIC_BASE_URL`, `CORS_ORIGIN`, `FRONTEND_URL`, `BACKEND_URL`, `MONGO_URI`, `DATA_ENCRYPTION_KEY` e as credenciais OAuth.
+- Configure as variáveis de ambiente no painel do Render (o blueprint declara todas com `sync: false` para os segredos): `PUBLIC_BASE_URL`, `CORS_ORIGIN` e `FRONTEND_URL` com o domínio público do frontend, `MONGO_URI`, `DATA_ENCRYPTION_KEY`, as chaves estáveis das contas semeadas (`OWNER_EMAIL`, `OWNER_API_KEY`, `ADMIN_API_KEY`, `PUBLIC_API_KEY` — sem elas nenhuma conta é semeada em produção), as credenciais OAuth e de pagamento e, para a IA de texto principal, `PROVIDER_API_KEY` (sem ela, chat e resumos usam a IA de texto gratuita alternativa; `IMAGE_GEN_API_KEY` registrada também a libera sem limite por IP).
+- O binário compilado embute `NODE_ENV=production` no build: em produção não são geradas chaves de desenvolvimento nem contas sem chave estável, e `MONGO_URI` é obrigatória.
 - Usuários, sessões e histórico de uso ficam persistidos no MongoDB configurado por `MONGO_URI`.
 - O build filter usa `backend/**`, evitando redeploys causados por mudanças no frontend.
 - Se configurar manualmente pelo painel, use Dockerfile Path `backend/Dockerfile` e Docker Context `backend`.
