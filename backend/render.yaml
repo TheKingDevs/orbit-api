@@ -29,7 +29,7 @@ services:
       - key: DATA_ENCRYPTION_KEY
         sync: false
       # Descomente após subir a instância própria de resolução de mídia
-      # (segundo web service, imagem ghcr.io/imputnet/cobalt:11, porta 9000,
+      # (segundo web service, imagem ghcr.io/imputnet/cobalt:11.7.1, porta 9000,
       # variável API_URL com a URL pública da própria instância).
       # - key: COBALT_API_URL
       #   value: https://cobalt.seudominio.com
@@ -43,7 +43,7 @@ services:
 #    name: orbit-cobalt
 #    runtime: image
 #    image:
-#      url: ghcr.io/imputnet/cobalt:11
+#      url: ghcr.io/imputnet/cobalt:11.7.1
 #    plan: free
 #    envVars:
 #      - key: API_URL
