@@ -100,13 +100,15 @@ function canvasCardDoc(
         name: "avatarUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de avatar (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de avatar (máx. 2048 caracteres). Opcional: sem avatarUrl, o cartão usa a inicial do username como avatar padrão."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de fundo (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de fundo (máx. 2048 caracteres). Opcional: sem bgUrl, o cartão usa o fundo padrão."
       }
     ]
   };
