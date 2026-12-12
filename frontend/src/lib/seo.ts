@@ -25,7 +25,7 @@ export const SITE_NAME = envUrl("NEXT_PUBLIC_APP_NAME") ?? "Orbit API";
 export const SITE_TITLE = "Orbit API — Recursos para bots e automações";
 
 export const SITE_DESCRIPTION =
-  "Mídia, inteligência artificial, criação visual, stickers e utilitários em uma única API para bots e automações.";
+  "Downloads, IA, canvas, stickers e utilitários em uma API para bots e automações.";
 
 export const SITE_OG_IMAGE = "/orbit-og.png";
 

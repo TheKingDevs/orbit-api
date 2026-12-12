@@ -104,19 +104,19 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
     case "summarize":
       return [
         { name: "text", label: "Texto para resumir", placeholder: "Cole aqui o texto que deseja resumir.", multiline: true },
-        { name: "language", label: "Idioma", placeholder: "auto, pt ou en", hint: "Padrão: auto (mantém o idioma do texto)." },
+        { name: "language", label: "Idioma", placeholder: "auto, pt ou en", hint: "Padrão: auto." },
         { name: "style", label: "Formato", placeholder: "paragraph ou bullets" },
         { name: "length", label: "Tamanho", placeholder: "short, medium ou detailed" }
       ];
     case "audio-summarize":
       return [
-        { name: "language", label: "Idioma do áudio", placeholder: "auto, pt ou en", hint: "Padrão: auto. Selecione um arquivo abaixo ou use o áudio de exemplo." },
+        { name: "language", label: "Idioma do áudio", placeholder: "auto, pt ou en", hint: "Padrão: auto." },
         { name: "style", label: "Formato do resumo", placeholder: "paragraph ou bullets" },
         { name: "length", label: "Tamanho do resumo", placeholder: "short, medium ou detailed" }
       ];
     case "ocr":
       return [
-        { name: "language", label: "Idioma do texto", placeholder: "auto, pt ou en", hint: "Padrão: auto (português e inglês). Escolha uma imagem abaixo." }
+        { name: "language", label: "Idioma do texto", placeholder: "auto, pt ou en", hint: "Padrão: auto." }
       ];
     case "ai":
       return [
@@ -186,7 +186,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "url",
           label: "URL pública",
           placeholder: examples[platform] ?? "https://...",
-          hint: "Use um link público da plataforma selecionada."
+          hint: "Link público."
         }
       ];
       if (platform === "threads" || platform === "twitter") {
@@ -194,7 +194,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "type",
           label: "Tipo de mídia",
           placeholder: "auto, video ou image",
-          hint: "auto traz a mídia da publicação; image traz só as imagens."
+          hint: "Padrão: auto."
         });
       }
       return fields;
@@ -229,7 +229,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
             name: "type",
             label: "Tipo de mídia",
             placeholder: "video, image ou album",
-            hint: "album (ou image em carrossel) retorna todas as imagens"
+            hint: "Use album para todas as imagens."
           }
         ];
       }
@@ -253,7 +253,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
             name: "type",
             label: "Tipo de mídia",
             placeholder: "video ou image",
-            hint: "Padrão: video. Use image para foto."
+            hint: "Padrão: video."
           }
         ];
       }
@@ -271,14 +271,12 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "url",
             label: "URL da faixa",
-            placeholder: "https://open.spotify.com/track/...",
-            hint: "Use o link da faixa ou pesquise pelo nome abaixo."
+            placeholder: "https://open.spotify.com/track/..."
           },
           {
             name: "name",
             label: "Ou pesquise pelo nome da música",
-            placeholder: "Shape of You Ed Sheeran",
-            hint: "Se o link estiver vazio, a música é pesquisada pelo nome."
+            placeholder: "Shape of You Ed Sheeran"
           }
         ];
       }
@@ -309,7 +307,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "effect",
           label: "Efeito",
           placeholder: "circle, invert, blur, pixel, mirror...",
-          hint: "Opções: invert, blur, mirror, circle, gray, pixel, upscale"
+          hint: "invert, blur, mirror, circle, gray, pixel, upscale"
         },
         {
           name: "format",
@@ -319,8 +317,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         {
           name: "size",
           label: "Tamanho máximo",
-          placeholder: "16 a 2048",
-          hint: "Opcional."
+          placeholder: "16 a 2048"
         }
       ];
     case "transcribe":
@@ -329,7 +326,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "language",
           label: "Idioma do áudio",
           placeholder: "auto, pt ou en",
-          hint: "Padrão: auto. Selecione um arquivo abaixo ou use o áudio de exemplo."
+          hint: "Padrão: auto."
         }
       ];
     case "to-gif":
