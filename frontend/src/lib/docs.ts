@@ -514,13 +514,13 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome e baixa o MP4 com som.",
+    "Pesquisa um vídeo pelo nome e baixa o MP4 com som em 720p.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome do vídeo para pesquisar e baixar como MP4 com som (máx. 500 caracteres)."
+        description: "Nome do vídeo para pesquisar e baixar como MP4 com som em 720p (máx. 500 caracteres)."
       }
     ],
     {
@@ -555,7 +555,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Vídeo",
     description:
-      "Baixa um vídeo do YouTube em MP4.",
+      "Baixa um vídeo do YouTube em MP4 com som em 720p.",
     method: "GET",
     path: "/api/download/ytdl_video",
     cost: "1 request",
@@ -586,7 +586,7 @@ export const DOCS: ApiDoc[] = [
     "tiktok-video",
     "tiktok_video",
     "TikTok Video",
-    "Baixa um vídeo público do TikTok.",
+    "Baixa um vídeo público do TikTok na variante HD, sem marca d'água.",
     [],
     {
       preview: "media",

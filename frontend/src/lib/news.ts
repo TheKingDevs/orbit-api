@@ -24,7 +24,8 @@ export const NEWS: NewsEntry[] = [
       "Saldo que acumula: ao renovar ou trocar de plano, o saldo que restava soma ao novo ciclo em vez de ser perdido.",
       "Cartão de boas-vindas sem foto mostra a inicial do nome como avatar, em qualquer ambiente.",
       "IA de texto em um endereço só: GET ou POST /api/ai/texto?query=..., com model=rapido (padrão) ou model=equilibrado. Os endereços antigos por modelo foram removidos e respondem 410 orientando a migração. Se uma fonte gratuita atingir o limite, a próxima assume automaticamente; no limite de todas, a resposta é 429 com o tempo de espera real.",
-      "Resumo de texto e de áudio mais profissional: a IA gera o resumo e, se ela estiver no limite ou indisponível, o resumo do próprio servidor assume na hora — resumir não vira erro por cota."
+      "Resumo de texto e de áudio mais profissional: a IA gera o resumo e, se ela estiver no limite ou indisponível, o resumo do próprio servidor assume na hora — resumir não vira erro por cota.",
+      "Vídeo com qualidade melhor sem ficar mais lento: play_video e o download direto de vídeo agora entregam 720p com som (antes 480p) no mesmo tempo, e o vídeo do TikTok vem na variante HD sem marca d'água (1080×1920 no vídeo validado, contra 576×1024 de antes)."
     ]
   },
   {
