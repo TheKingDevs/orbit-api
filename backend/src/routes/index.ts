@@ -25,8 +25,7 @@ import { gptRoute } from './api/ai/gpt';
 import { groqRoute } from './api/ai/groq';
 import { geminiRoute } from './api/ai/gemini';
 import { imageGenerationRoute } from './api/ai/image';
-import { submitImageJobRoute, getImageJobRoute, cancelImageJobRoute } from './api/ai/imageJobs';
-import { submitDownloadJobRoute, getDownloadJobRoute, cancelDownloadJobRoute } from './api/download/jobs';
+import { submitJobRoute, listJobsRoute, getJobRoute, cancelJobRoute, legacyJobsRoute } from './api/jobs';
 import { ocrRoute } from './api/ai/ocr';
 import { summarizeRoute } from './api/ai/summarize';
 
@@ -93,6 +92,27 @@ export async function router(req: Request): Promise<Response> {
   if (req.method === 'GET' && path === '/api/auth/session') return authSessionRoute(req);
   if (req.method === 'POST' && path === '/api/auth/logout') return authLogoutRoute(req);
 
+  // --- API JOBS (trabalhos assíncronos, endpoint único) ---
+  if (path === '/api/jobs') {
+    if (req.method === 'POST') return submitJobRoute(req);
+    if (req.method === 'GET') return listJobsRoute(req, url);
+    return submitJobRoute(req);
+  }
+  if (path.startsWith('/api/jobs/')) {
+    if (req.method === 'GET') return getJobRoute(req, url);
+    if (req.method === 'DELETE') return cancelJobRoute(req, url);
+    return getJobRoute(req, url);
+  }
+  // Endereços antigos por recurso: removidos (410 apontando para /api/jobs).
+  if (
+    path === '/api/ai/image/jobs' ||
+    path.startsWith('/api/ai/image/jobs/') ||
+    path === '/api/download/jobs' ||
+    path.startsWith('/api/download/jobs/')
+  ) {
+    return legacyJobsRoute();
+  }
+
   // --- API DOWNLOADS ---
   if (path === '/api/download/play_audio') return downloadPlayAudioRoute(req, url);
   if (path === '/api/download/play_video') return downloadPlayVideoRoute(req, url);
@@ -110,11 +130,6 @@ export async function router(req: Request): Promise<Response> {
   if (path === '/api/download/google-drive' || path === '/api/download/gdrive') return downloadGoogleDriveRoute(req, url);
   if (path === '/api/download/capcut') return downloadCapCutRoute(req, url);
   if (path === '/api/download/twitter' || path === '/api/download/x') return downloadTwitterRoute(req, url);
-  if (path === '/api/download/jobs') return submitDownloadJobRoute(req);
-  if (path.startsWith('/api/download/jobs/')) {
-    if (req.method === 'GET') return getDownloadJobRoute(req, url);
-    if (req.method === 'DELETE') return cancelDownloadJobRoute(req, url);
-  }
 
   // --- API AI ---
   if (path === '/api/ai/shazam' || path === '/api/shazam') return shazamRoute(req, url);
@@ -122,11 +137,6 @@ export async function router(req: Request): Promise<Response> {
   if (path === '/api/ai/groq' || path === '/api/groq') return groqRoute(req, url);
   if (path === '/api/ai/gemini' || path === '/api/gemini') return geminiRoute(req, url);
   if (path === '/api/ai/image') return imageGenerationRoute(req);
-  if (path === '/api/ai/image/jobs') return submitImageJobRoute(req);
-  if (path.startsWith('/api/ai/image/jobs/')) {
-    if (req.method === 'GET') return getImageJobRoute(req, url);
-    if (req.method === 'DELETE') return cancelImageJobRoute(req, url);
-  }
   if (path === '/api/ai/ocr') return ocrRoute(req, url);
   if (path === '/api/ai/summarize') return summarizeRoute(req);
 

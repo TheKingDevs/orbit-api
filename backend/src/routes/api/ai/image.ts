@@ -11,7 +11,7 @@ import {
 
 // Geração de imagem síncrona (fluxo legado): POST /api/ai/image devolve a
 // imagem pronta na mesma resposta. O fluxo recomendado é o assíncrono por
-// trabalhos (POST /api/ai/image/jobs + GET /api/ai/image/jobs/:id), que
+// trabalhos (POST /api/jobs com type "image" + GET /api/jobs/:id), que
 // responde 202 na hora e nunca trava a conexão enquanto a imagem é gerada.
 // O nível gratuito permite 1 geração a cada 45s por IP de saída; quando o
 // limite é atingido, a resposta é 429 com Retry-After — nunca um progresso

@@ -773,7 +773,7 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "Geração de imagem",
     description:
-      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera. Para gerações sem travar a conexão, use os trabalhos de imagem: POST /api/ai/image/jobs devolve 202 na hora e o andamento real é consultado por GET /api/ai/image/jobs/:id (a consulta não consome cota).",
+      "Gera uma imagem a partir de um prompt e devolve a imagem pronta na mesma resposta. A marca do serviço é removida da imagem entregue. O nível gratuito permite 1 geração a cada 45 segundos; se o limite for atingido, a resposta é 429 com o tempo de espera. Para gerações sem travar a conexão, use os trabalhos: POST /api/jobs com type 'image' devolve 202 na hora e o andamento real é consultado por GET /api/jobs/:id (a consulta não consome cota).",
     method: "POST",
     path: "/api/ai/image",
     cost: "1 request",
@@ -794,46 +794,30 @@ export const DOCS: ApiDoc[] = [
     ]
   },
   {
-    slug: ["image-ai", "image-jobs"],
-    section: "Image AI",
-    title: "Trabalhos de geração de imagem",
+    slug: ["ferramentas", "jobs"],
+    section: "Ferramentas",
+    title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de geração de imagem e devolve 202 na hora com o id do trabalho. As gerações rodam uma por vez, em fila; o andamento real é consultado por GET /api/ai/image/jobs/:id, que devolve o estado (queued, running, succeeded, failed, cancelled ou expired), a posição real na fila e os instantes reais — sem porcentagem ou tempo estimado inventado. DELETE cancela o trabalho. A consulta de status e o cancelamento não consomem cota do plano; só a criação do trabalho consome 1 requisição.",
+      "Endpoint único de trabalhos assíncronos. POST /api/jobs cria um trabalho e devolve 202 na hora com o id: type 'image' gera uma imagem a partir do prompt ('image-generation' também é aceito) e type 'download' baixa uma mídia da plataforma indicada. GET /api/jobs lista os seus trabalhos, do mais recente para o mais antigo; GET /api/jobs/:id devolve o andamento real (estado queued, running, succeeded, failed, cancelled ou expired, posição real na fila e instantes reais — sem porcentagem ou tempo estimado inventado); DELETE /api/jobs/:id cancela. Gerações de imagem rodam uma por vez; até 3 downloads rodam em paralelo. Só a criação consome 1 requisição do plano — listar, consultar e cancelar não consomem cota, e parâmetro inválido (422) também não. Os trabalhos pertencem à sua conta: sessão e chave veem os mesmos trabalhos. Plataformas de download: spotify, soundcloud, play_audio, play_video, ytdl_audio e ytdl_video.",
     method: "POST",
-    path: "/api/ai/image/jobs",
+    path: "/api/jobs",
     cost: "1 request",
     example: {
-      prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
-      width: "1024",
-      height: "1024"
+      type: "image",
+      prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital"
     },
     params: [
       TOKEN_PARAM,
-      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
-      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
-      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
-      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Com a mesma seed, a imagem é reutilizada sem gerar de novo." },
-      { name: "model", type: "text", required: false, description: "Modelo: flux (padrão, mais qualidade) ou turbo (mais rápido)." }
-    ]
-  },
-  {
-    slug: ["downloads", "download-jobs"],
-    section: "Downloads",
-    title: "Trabalhos de download",
-    description:
-      "Cria um trabalho de download e devolve 202 na hora com o id do trabalho. Até 3 downloads rodam em paralelo, em fila; o andamento real é consultado por GET /api/download/jobs/:id, que devolve o estado, a posição real na fila e os instantes reais — sem porcentagem ou tempo estimado inventado. DELETE cancela o trabalho. A consulta de status e o cancelamento não consomem cota do plano; só a criação do trabalho consome 1 requisição. Plataformas: spotify, soundcloud, play_audio, play_video, ytdl_audio e ytdl_video.",
-    method: "POST",
-    path: "/api/download/jobs",
-    cost: "1 request",
-    example: {
-      platform: "spotify",
-      url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
-    },
-    params: [
-      TOKEN_PARAM,
-      { name: "platform", type: "text", required: true, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
-      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para soundcloud, ytdl_audio e ytdl_video; no spotify, use url (link da faixa) ou name (nome da música)." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video; no spotify, alternativa ao link da faixa." }
+      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image (geração de imagem; image-generation também é aceito) ou download." },
+      { name: "prompt", type: "text", required: false, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres). Obrigatório quando type é image." },
+      { name: "width", type: "number", required: false, description: "Largura da imagem em pixels (64 a 2048). Só para type image." },
+      { name: "height", type: "number", required: false, description: "Altura da imagem em pixels (64 a 2048). Só para type image." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem (0 a 2147483647). Com a mesma seed, a imagem é reutilizada sem gerar de novo. Só para type image." },
+      { name: "model", type: "text", required: false, description: "Modelo de imagem: flux (padrão, mais qualidade) ou turbo (mais rápido). Só para type image." },
+      { name: "platform", type: "text", required: false, description: "Plataforma do download: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video. Obrigatório quando type é download." },
+      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para soundcloud, ytdl_audio e ytdl_video; no spotify, use url (link da faixa) ou name (nome da música). Só para type download." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video; no spotify, alternativa ao link da faixa. Só para type download." },
+      { name: "limit", type: "number", required: false, description: "Quantidade de trabalhos na lista de GET /api/jobs (1 a 50, padrão 20). Não é enviado na criação." }
     ]
   },
   {
