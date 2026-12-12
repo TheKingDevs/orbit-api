@@ -76,11 +76,11 @@ export function splitSentences(text: string): string[] {
 
   // Transcrições de áudio podem vir sem pontuação: divide em trechos por
   // palavras para ainda assim selecionar as partes mais representativas.
-  if (parts.length <= 1 && clean.length > 600) {
+  if (parts.length <= 1 && clean.length > 300) {
     const words = clean.split(' ');
     const chunks: string[] = [];
-    for (let i = 0; i < words.length; i += 28) {
-      chunks.push(words.slice(i, i + 28).join(' '));
+    for (let i = 0; i < words.length; i += 20) {
+      chunks.push(words.slice(i, i + 20).join(' '));
     }
     return chunks;
   }
