@@ -22,11 +22,42 @@ services:
         value: https://0rbit-api.vercel.app
       - key: CORS_ORIGIN
         value: https://0rbit-api.vercel.app
+      - key: COOKIE_SECURE
+        value: "true"
       - key: MONGO_DB_NAME
         value: orbit
+      # Segredos e chaves estáveis: informe os valores no painel do
+      # serviço. Sem OWNER_API_KEY/ADMIN_API_KEY/PUBLIC_API_KEY (e
+      # OWNER_EMAIL para a conta proprietária), nenhuma conta é semeada
+      # em produção. Sem PROVIDER_API_KEY, a IA de texto e os resumos
+      # usam o caminho gratuito alternativo; IMAGE_GEN_API_KEY (chave
+      # registrada gratuita do serviço de geração) também libera a IA
+      # de texto autenticada e a geração de imagem sem limite por IP.
       - key: MONGO_URI
         sync: false
       - key: DATA_ENCRYPTION_KEY
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: OWNER_API_KEY
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: PUBLIC_API_KEY
+        sync: false
+      - key: PROVIDER_API_KEY
+        sync: false
+      - key: IMAGE_GEN_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: MERCADO_PAGO_ACCESS_TOKEN
+        sync: false
+      - key: MERCADO_PAGO_WEBHOOK_SECRET
         sync: false
       # Descomente após subir a instância própria de resolução de mídia
       # (segundo web service, imagem ghcr.io/imputnet/cobalt:11.7.1, porta 9000,
