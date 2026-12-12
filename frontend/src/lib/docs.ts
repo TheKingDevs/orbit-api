@@ -447,7 +447,7 @@ export const DOCS: ApiDoc[] = [
     "instagram",
     "instagram",
     "Instagram",
-    "Baixa vídeos com som, imagens e álbuns públicos do Instagram.",
+    "Baixa vídeos com som, imagens e álbuns públicos do Instagram. Se o tipo não combina, a resposta diz o tipo certo.",
     [
       {
         name: "type",
@@ -469,7 +469,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "Pinterest",
     description:
-      "Baixa a imagem, o GIF ou o vídeo de um pin público do Pinterest.",
+      "Baixa a imagem, o GIF animado ou o vídeo de um pin público do Pinterest. Se o tipo não combina, a resposta diz o tipo certo.",
     method: "GET",
     path: "/api/download/pinterest",
     cost: "1 request",
@@ -609,7 +609,7 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa o vídeo com som ou a imagem de uma publicação pública do Facebook.",
+    "Baixa o vídeo com som ou a imagem de uma publicação pública do Facebook. Se o tipo não combina, a resposta diz o tipo certo.",
     [
       {
         name: "type",
