@@ -12,6 +12,24 @@ export interface NewsEntry {
 
 export const NEWS: NewsEntry[] = [
   {
+    date: "12 de dezembro de 2026",
+    version: "2.5.0",
+    title: "Vídeo com som, álbum e preview com mídia real",
+    summary:
+      "A versão 2.5.0 corrige o que a versão hospedada mostrou na prática: vídeo de Instagram e Facebook saía sem áudio, o preview de Threads, Drive e X mostrava metadados em vez da mídia, e os recursos de envio recusavam o navegador com \"Origem não permitida\".",
+    items: [
+      "Vídeo do Instagram com som: 200 em ~5,1s, H.264 720×1280 + AAC, arquivo completo verificado. Antes, o arquivo vinha só com vídeo, sem faixa de áudio.",
+      "Álbum do Instagram: type=album (e type=image em carrossel) retorna images[] com todas as imagens na ordem e total; carrossel de 9 slides validado com 9 imagens 1080×1350. O preview mostra a grade completa.",
+      "Facebook com som e com imagem: vídeo 200 em ~2,8s com faixa AAC verificada; novo type=image devolve a imagem do post (JPEG 1280×1280 validado).",
+      "Threads, Google Drive e X com preview de mídia real: vídeo tocável, grade de imagens e prévia do arquivo, em vez do JSON de metadados. Threads ganha type=auto|video|image; X ganha type=auto|video|image e o álbum de 9 fotos que antes voltava vazio agora retorna as 9 imagens com autor e texto reais.",
+      "Play pela busca: play_audio devolve só o MP3 do vídeo encontrado (200 em ~16,9s, faixa de 213s) e play_video devolve o MP4 com som em 480p (200 em ~13,5s, 854×480). Antes, o play falhava ou entregava vídeo mudo.",
+      "Spotify por link ou pelo nome da música: por link 200 em ~8,7s; por nome (name, query, search ou q) 200 em ~16,1s, com a faixa certa escolhida por duração, título e artista. Antes, demorava e terminava em \"Falha na requisição.\"",
+      "Reconhecimento de música por link e por arquivo: 200 em ~2,7s pelo link e ~1,1s pelo arquivo enviado, com título, artista, álbum e capa. Antes, devolvia erro temporário.",
+      "\"Origem não permitida\" corrigido em geração de imagem, OCR, conversão para GIF, transcrição e resumo: eram os recursos de envio recusados pelo navegador; geração de imagem 200 em ~4,1s, GIF 200 em ~0,34s, transcrição 200 em ~2,3s e chat de texto 200 em menos de 1s, validados ao vivo.",
+      "Cartão de boas-vindas sem foto: avatar padrão com a inicial do nome, sem precisar informar avatarUrl. A rota raiz passa a anunciar também os trabalhos de imagem e de download (POST/GET/DELETE .../jobs)."
+    ]
+  },
+  {
     date: "11 de dezembro de 2026",
     version: "2.4.0",
     title: "Trabalhos em fila com status real",
