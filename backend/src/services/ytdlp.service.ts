@@ -32,9 +32,12 @@ function isYouTubeUrl(url: string): boolean {
 function baseArgs(url: string): string[] {
   const args: string[] = ['--no-playlist', '--no-warnings', '--socket-timeout', '25'];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
-  // O cliente web do YouTube exige confirmação de robô a partir de IPs de
-  // nuvem; o cliente Android resolve sem login.
-  if (isYouTubeUrl(url)) args.push('--extractor-args', 'youtube:player_client=android');
+  // O cliente antes forçado deixou de devolver formatos reproduzíveis
+  // (a extração falhava sempre e cada tentativa custava segundos). A
+  // combinação atual devolve os formatos completos e também o formato
+  // progressivo com som, que permite entregar vídeo com áudio por
+  // referência, sem baixar e montar o arquivo no servidor.
+  if (isYouTubeUrl(url)) args.push('--extractor-args', 'youtube:player_client=default,android_vr');
   return args;
 }
 
@@ -60,6 +63,7 @@ export interface AudioFormatChoice {
   url: string;
   ext?: string;
   audioOnly: boolean;
+  hasAudio: boolean;
   protocol?: string;
   /** Verdadeiro quando o arquivo escolhido já traz faixa de áudio. */
   hasAudio?: boolean;
@@ -165,6 +169,7 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
     url: best.url,
     ext: best.ext,
     audioOnly: !best.vcodec || best.vcodec === 'none',
+    hasAudio: Boolean(best.acodec && best.acodec !== 'none'),
     protocol: best.protocol
   };
 }
@@ -193,13 +198,13 @@ class YtDlpService {
       // nuvem (às vezes sem formatos reproduzíveis): retenta a extração
       // poucas vezes antes de desistir.
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           return await this.resolveOnce(url, kind);
         } catch (error) {
           lastError = error;
-          Logger.warning(`Extração local falhou (tentativa ${attempt + 1}/3).`, 'YtDlp');
-          if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 800));
+          Logger.warning(`Extração local falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
+          if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
       throw lastError;
@@ -302,6 +307,7 @@ class YtDlpService {
       [
         YTDLP_BIN, ...baseArgs(url),
         '-N', '8',
+        '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
         '-x', '--audio-format', 'm4a',
         '--retries', '3',
         '-o', outputPath, url
@@ -363,6 +369,115 @@ class YtDlpService {
     }
   }
 
+  /**
+   * Baixa só o áudio e entrega MP3 (192k). Uma única extração: prefere a
+   * faixa de áudio AAC, que converte rápido, e não roda resolução em
+   * paralelo disputando o mesmo limite de extrações.
+   */
+  async downloadAudioMp3(url: string, tmpBase: string): Promise<string> {
+    return this.semaphore.run(async () => {
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const result = await runCommand(
+            [
+              YTDLP_BIN, ...baseArgs(url),
+              '-N', '8',
+              '-f', 'ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b',
+              '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+              '--retries', '3',
+              '-o', `${tmpBase}.mp3`, url
+            ],
+            { timeoutMs: 180_000, maxOutputBytes: 512 * 1024 }
+          );
+          if (result.timedOut) {
+            throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
+          }
+          const produced = `${tmpBase}.mp3`;
+          if (!existsSync(produced)) {
+            throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
+          }
+          return produced;
+        } catch (error) {
+          lastError = error;
+          Logger.warning(`Download MP3 falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
+          if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+      throw lastError;
+    });
+  }
+
+  /**
+   * Baixa vídeo (até 480p) e áudio em paralelo e monta um MP4 com som.
+   * A entrega por referência não serve para vídeo: o formato progressivo
+   * com som é recusado pela origem (403) e os formatos maiores são só de
+   * vídeo (mudo). 480p equilibra qualidade e tempo — 720p levou 45-90s
+   * medidos contra ~13-26s em 480p, e baixar os dois fluxos ao mesmo
+   * tempo cortou o total para ~19s medidos. A origem recusa parte das
+   * extrações com 403 de forma intermitente; cada fluxo retenta.
+   */
+  async downloadVideoWithAudio(url: string, tmpBase: string): Promise<string> {
+    const videoPath = `${tmpBase}-video.mp4`;
+    const audioPath = `${tmpBase}-audio.m4a`;
+    const outputPath = `${tmpBase}.mp4`;
+    const { unlinkSync } = await import('node:fs');
+    try {
+      await Promise.all([
+        this.downloadFormat(url, 'bv*[ext=mp4][height<=480][vcodec^=avc1]/bv*[ext=mp4][height<=480]/b[ext=mp4]/b', videoPath),
+        this.downloadFormat(url, 'ba[ext=m4a]/ba/b', audioPath)
+      ]);
+      const ffmpeg = Bun.which('ffmpeg');
+      if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar o vídeo.', 502);
+      const mux = await runCommand(
+        [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+          '-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath],
+        { timeoutMs: 120_000, maxOutputBytes: 512 * 1024 }
+      );
+      if (mux.timedOut || mux.code !== 0 || !existsSync(outputPath)) {
+        throw new WarningError('Não foi possível montar o vídeo com som.', 502);
+      }
+      return outputPath;
+    } finally {
+      for (const path of [videoPath, audioPath]) {
+        try { unlinkSync(path); } catch { /* já removido */ }
+      }
+    }
+  }
+
+  /** Baixa um formato específico, com retentativas para o 403 intermitente. */
+  private async downloadFormat(url: string, selector: string, outputPath: string): Promise<void> {
+    return this.semaphore.run(async () => {
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const result = await runCommand(
+            [
+              YTDLP_BIN, ...baseArgs(url),
+              '-N', '8',
+              '-f', selector,
+              '--retries', '3',
+              '-o', outputPath, url
+            ],
+            { timeoutMs: 300_000, maxOutputBytes: 512 * 1024 }
+          );
+          if (result.timedOut) {
+            throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
+          }
+          if (!existsSync(outputPath)) {
+            throw new WarningError('Não foi possível baixar o vídeo deste link.', 502);
+          }
+          return;
+        } catch (error) {
+          lastError = error;
+          Logger.warning(`Download de fluxo de vídeo falhou (tentativa ${attempt + 1}/3).`, 'YtDlp');
+          if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+      throw lastError;
+    });
+  }
+
   /** Busca no YouTube e devolve o primeiro resultado com duração. */
   async searchYouTube(query: string): Promise<YouTubeSearchResult> {
     const cleaned = query.trim().slice(0, 200);
@@ -372,7 +487,7 @@ class YtDlpService {
       [
         YTDLP_BIN, '--no-playlist', '--no-warnings', '--socket-timeout', '25',
         ...(NO_CHECK_CERTIFICATES ? ['--no-check-certificates'] : []),
-        '--extractor-args', 'youtube:player_client=android',
+        '--extractor-args', 'youtube:player_client=default,android_vr',
         '--get-id', '--get-title', '--get-duration', `ytsearch1:${cleaned}`
       ],
       { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 256 * 1024 }

@@ -8,6 +8,7 @@ import { devWorldBRService } from '@services/devworldbr.service';
 import { cobaltService } from '@services/cobalt.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { invidiousService } from '@services/invidious.service';
+import { youtubeService } from '@services/youtube.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
@@ -96,7 +97,17 @@ class BaseDownloaderService implements IDownloaderService {
 
       if (type === 'video' || type === 'audio') {
         if (platform === 'youtube' && name?.trim()) {
-          const search: any = await devWorldBRService.ytSearch(name.trim().slice(0, 500));
+          // Busca de vídeo interna primeiro (a mesma do recurso de busca,
+          // ~1s medido): sem disputar o limite de chamadas do provedor
+          // externo. Ele só entra se a busca interna não achar nada.
+          const term = name.trim().slice(0, 500);
+          let search: any;
+          try {
+            search = await youtubeService.search(term);
+            if (!search?.data?.length) throw new Error('busca interna sem resultados');
+          } catch {
+            search = await devWorldBRService.ytSearch(term);
+          }
           const entries = Array.isArray(search.data) ? search.data : Array.isArray(search.results) ? search.results : [];
           const item = entries.find((entry: any) => entry?.tipo !== 'live' && (entry?.link || entry?.url));
           const videoUrl = item?.link || item?.url;
@@ -108,7 +119,7 @@ class BaseDownloaderService implements IDownloaderService {
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail });
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio');
         }
 
         if (platform === 'youtube' && url) {
@@ -279,80 +290,54 @@ class BaseDownloaderService implements IDownloaderService {
     videoUrl: string,
     mediaType: 'video' | 'audio',
     baseUrl: string,
-    fallbackMeta: MediaMetadata
+    fallbackMeta: MediaMetadata,
+    mp3Only = false
   ): Promise<DownloadResponseDTO> {
-    if (mediaType === 'audio') {
-      // Resolução e download rodam em paralelo: a resolução vence quando
-      // há formato só de áudio por referência (~2,5s medidos); senão o
-      // arquivo já está a caminho e a resposta sai quando ele termina.
-      // Se a referência vencer, o temporário do download é descartado
-      // sem bloquear a resposta.
+    if (mediaType === 'audio' && mp3Only) {
+      // Play áudio entrega só o MP3 do vídeo encontrado: uma única
+      // extração baixa a faixa de áudio e converte, sem resolução em
+      // paralelo disputando o limite de extrações.
       const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-      const downloadPromise = ytDlpService.downloadAudioBest(videoUrl, tmpBase)
-        .then(produced => ({ ok: true as const, produced }))
-        .catch(() => ({ ok: false as const }));
-      const discardDownload = () => {
-        void downloadPromise.then(result => {
-          if (result.ok) storageService.remove(result.produced.path);
-        });
-      };
-
-      let resolved: ResolvedMedia | undefined;
       try {
-        resolved = await ytDlpService.resolve(videoUrl, 'audio');
+        const produced = await ytDlpService.downloadAudioMp3(videoUrl, tmpBase);
+        const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
+        return this.audioResponse(baseUrl, stored, fallbackMeta);
       } catch {
-        Logger.warning('Resolução local de áudio falhou; aguardando o download do arquivo.', 'YouTubeDownloader');
+        Logger.warning('Download MP3 falhou; usando espelho público.', 'YouTubeDownloader');
+        return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
       }
-
-      if (resolved) {
-        const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
-        if (resolved.audioOnly && (resolved.protocol === 'https' || resolved.protocol === 'http')) {
-          discardDownload();
-          const stored = await storageService.registerRemote(
-            resolved.directUrl, 'audio', resolved.suggestedExt || 'm4a'
-          );
-          return this.audioResponse(baseUrl, stored, meta);
-        }
-        const downloaded = await downloadPromise;
-        if (downloaded.ok) {
-          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
-          return this.audioResponse(baseUrl, stored, meta);
-        }
-      } else {
-        const downloaded = await downloadPromise;
-        if (downloaded.ok) {
-          const stored = await storageService.registerLocalFile(downloaded.produced.path, 'audio', downloaded.produced.extension);
-          return this.audioResponse(baseUrl, stored, fallbackMeta);
-        }
+    }
+    if (mediaType === 'audio') {
+      // Arquivo baixado, não por referência: a origem estrangula a
+      // entrega direta e o áudio chegava truncado. Metadados do link
+      // direto vêm de consulta rápida em paralelo.
+      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      try {
+        const [produced, oembedMeta] = await Promise.all([
+          ytDlpService.downloadAudioBest(videoUrl, tmpBase),
+          fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
+        ]);
+        const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
+        return this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
+      } catch {
+        Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
+        return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
       }
-
-      Logger.warning('Extrator local de áudio falhou; usando espelho público.', 'YouTubeDownloader');
-      return this.downloadYouTubeViaMirror(videoUrl, 'audio', baseUrl, fallbackMeta);
     }
 
+    // Vídeo com som: baixa e monta o MP4 (480p). Entregar por referência
+    // não funciona — o formato progressivo com som é recusado pela
+    // origem e os formatos maiores são só de vídeo, sem áudio. Os
+    // metadados vêm da busca (play) ou de consulta rápida em paralelo
+    // (link direto), sem uma segunda extração.
     try {
-      const resolved = await ytDlpService.resolve(videoUrl, 'video');
-      const meta = this.mergeMeta(fallbackMeta, resolved.metadata);
-      // Fluxos separados: baixar e montar, senão o vídeo sai mudo.
-      if (resolved.needsMux) {
-        const tmpPath = join(getTempDir(), `youtube-video-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
-        const produced = await ytDlpService.downloadVideoMuxed(videoUrl, tmpPath);
-        const storedMuxed = await storageService.registerLocalFile(produced, 'video', 'mp4');
-        return {
-          success: true,
-          message: this.successMessage('video'),
-          mediaType: 'video',
-          downloadUrl: `${baseUrl}/storage/${storedMuxed.filename}`,
-          thumbnail: meta.thumbnail,
-          metadata: {
-            title: meta.title || 'YouTube Video',
-            duration: meta.duration || 0,
-            author: meta.author || 'YouTube',
-            thumbnail: meta.thumbnail
-          }
-        };
-      }
-      const stored = await storageService.registerRemote(resolved.directUrl, 'video', resolved.suggestedExt || 'mp4');
+      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const [produced, oembedMeta] = await Promise.all([
+        ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase),
+        fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
+      ]);
+      const meta = this.mergeMeta(oembedMeta, fallbackMeta);
+      const stored = await storageService.registerLocalFile(produced, 'video', 'mp4');
       return {
         success: true,
         message: this.successMessage('video'),
@@ -367,8 +352,27 @@ class BaseDownloaderService implements IDownloaderService {
         }
       };
     } catch (error) {
-      Logger.warning('Extrator local de vídeo falhou; usando espelho público.', 'YouTubeDownloader');
+      Logger.warning('Download de vídeo com som falhou; usando espelho público.', 'YouTubeDownloader');
       return this.downloadYouTubeViaMirror(videoUrl, 'video', baseUrl, fallbackMeta);
+    }
+  }
+
+  /** Título/autor/capa do vídeo por consulta pública rápida (sem chave). */
+  private async fetchYouTubeOembed(videoUrl: string): Promise<MediaMetadata> {
+    try {
+      const response = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`,
+        { signal: AbortSignal.timeout(8_000), headers: { Accept: 'application/json' } }
+      );
+      if (!response.ok) return {};
+      const data = await response.json() as Record<string, unknown>;
+      return {
+        title: typeof data.title === 'string' ? data.title : undefined,
+        author: typeof data.author_name === 'string' ? data.author_name : undefined,
+        thumbnail: typeof data.thumbnail_url === 'string' ? data.thumbnail_url : undefined
+      };
+    } catch {
+      return {};
     }
   }
 

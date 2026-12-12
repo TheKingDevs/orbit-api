@@ -3,10 +3,12 @@ import { DangerError } from '@errors/index';
 import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
+import { youtubeService } from '@services/youtube.service';
 
 const originalPublicBaseUrl = process.env.PUBLIC_BASE_URL;
 const originalFrontendUrl = process.env.FRONTEND_URL;
 const originalYtSearch = devWorldBRService.ytSearch;
+const originalYoutubeSearch = youtubeService.search;
 
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
@@ -17,6 +19,7 @@ afterEach(() => {
   restoreEnv('PUBLIC_BASE_URL', originalPublicBaseUrl);
   restoreEnv('FRONTEND_URL', originalFrontendUrl);
   devWorldBRService.ytSearch = originalYtSearch;
+  youtubeService.search = originalYoutubeSearch;
 });
 
 describe('origem pública dos links de storage', () => {
@@ -73,6 +76,11 @@ describe('status de erros do provedor', () => {
     // O cache de downloads não pode mascarar o erro: garante que a
     // chamada alcance o serviço e propague o status real.
     clearResolvedDownloadCache();
+    // Busca interna primeiro, provedor como alternativa: os dois falham
+    // e o status real do provedor é preservado.
+    youtubeService.search = async () => {
+      throw new Error('busca interna indisponível');
+    };
     devWorldBRService.ytSearch = async () => {
       throw new DangerError('O serviço externo excedeu o tempo limite.', 504);
     };

@@ -19,6 +19,8 @@ export interface ResolvedMedia {
    * combinados (ex.: mp4 progressivo) precisam de extração do áudio.
    */
   audioOnly?: boolean;
+  /** Verdadeiro quando o formato direto já traz faixa de áudio (vídeo com som). */
+  hasAudio?: boolean;
   /**
    * Protocolo do formato direto (ex.: https, m3u8_native). Só URLs
    * progressivas (http/https) podem ser entregues por referência; listas
