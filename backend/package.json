@@ -1,6 +1,6 @@
 {
   "name": "@orbit/backend",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Backend REST API da Orbit",
   "main": "src/index.ts",
   "type": "module",
