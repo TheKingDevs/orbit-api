@@ -111,11 +111,17 @@ async function start(): Promise<void> {
 
   Logger.success(`Orbit API rodando em http://0.0.0.0:${server.port}`, 'Server');
 
-  // Aquece a transcrição em segundo plano (carga do modelo fora da
-  // primeira requisição); falha aqui não impede o serviço de subir.
-  void TranscriptionService.warmUp().catch(() => {
-    Logger.warning('Aquecimento da transcrição falhou; o motor carrega na primeira chamada.', 'Server');
-  });
+  // Aquece a transcrição em segundo plano, mas só depois que a
+  // instância nova já passou na verificação de saúde do deploy:
+  // carregar o modelo logo na subida satura a CPU do plano atual e
+  // a instância nova nunca fica pronta. Falha aqui não impede o
+  // serviço de subir; o motor carrega na primeira chamada.
+  const warmUpTimer = setTimeout(() => {
+    void TranscriptionService.warmUp().catch(() => {
+      Logger.warning('Aquecimento da transcrição falhou; o motor carrega na primeira chamada.', 'Server');
+    });
+  }, 120_000);
+  warmUpTimer.unref?.();
 
   const shutdown = async () => {
     server.stop();
