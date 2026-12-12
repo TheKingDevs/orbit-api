@@ -100,11 +100,16 @@ export class CobaltService {
     throw new DangerError('O serviço de resolução devolveu uma resposta inválida.', 502);
   }
 
-  /** Escolhe o primeiro item do tipo pedido no picker (carrossel). */
+  /**
+   * Escolhe o primeiro item do tipo pedido no picker (carrossel).
+   * Vídeo e gif se substituem (o gif animado costuma vir como vídeo
+   * curto), mas foto nunca substitui vídeo/gif nem o contrário: sem
+   * item do tipo pedido, devolve undefined para o chamador responder
+   * o erro de tipo incompatível em vez de entregar a mídia errada.
+   */
   pickItem(picker: CobaltPickerItem[], wanted: 'photo' | 'video' | 'gif'): CobaltPickerItem | undefined {
     return picker.find(item => item.type === wanted)
-      ?? picker.find(item => wanted === 'video' ? item.type === 'gif' : item.type === 'video')
-      ?? picker[0];
+      ?? picker.find(item => wanted === 'video' ? item.type === 'gif' : wanted === 'gif' ? item.type === 'video' : false);
   }
 }
 

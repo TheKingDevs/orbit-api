@@ -37,6 +37,12 @@ export interface ResolvedMedia {
   needsMux?: boolean;
   /** URL do fluxo de áudio separado, quando a origem o entrega à parte. */
   separateAudioUrl?: string;
+  /**
+   * Verdadeiro quando a URL direta é o MP4 de uma animação pedida como
+   * GIF: o arquivo precisa ser baixado e convertido para GIF animado
+   * antes de entregar, nunca entregue como imagem estática.
+   */
+  convertToGif?: boolean;
 }
 
 export interface IDownloaderService {
