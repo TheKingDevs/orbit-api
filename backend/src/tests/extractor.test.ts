@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { extractCapCutMedia, capCutService } from '@services/capcut.service';
 import { extractShortcode, pickPhotoUrl } from '@services/instagramPhoto.service';
-import { extractSpotifyTrackId, spotifyService } from '@services/spotify.service';
+import { extractSpotifyTrackId, rankSpotifyCandidates, spotifyService } from '@services/spotify.service';
+import { pickFormat } from '@services/ytdlp.service';
 import { cobaltService } from '@services/cobalt.service';
 import { storageService } from '@services/storage.service';
 import { downloadCapCutRoute } from '@routes/api/download/capcut';
@@ -11,11 +12,13 @@ import { db } from '@utils/db.util';
 const apiKey = db.getAllUsers().find(u => u.role === 'public')?.apiKey || process.env.PUBLIC_API_KEY || 'public-token';
 const originalCapCutResolve = capCutService.resolveTemplate;
 const originalSpotifyDownload = spotifyService.downloadTrack;
+const originalSpotifyByName = spotifyService.downloadByName;
 const originalRegisterRemote = storageService.registerRemote;
 
 afterEach(() => {
   capCutService.resolveTemplate = originalCapCutResolve;
   spotifyService.downloadTrack = originalSpotifyDownload;
+  spotifyService.downloadByName = originalSpotifyByName;
   storageService.registerRemote = originalRegisterRemote;
 });
 
@@ -134,5 +137,56 @@ describe('Rotas dos novos extratores (serviços mockados)', () => {
     expect(body.success).toBe(true);
     expect(body.mediaType).toBe('audio');
     expect(body.downloadUrl).toBe('http://localhost:3000/storage/spotify-test.mp3');
+  });
+});
+describe('Correspondência de faixa do Spotify', () => {
+  test('prefere o áudio oficial com duração da faixa ao clipe mais longo', () => {
+    const ranked = rankSpotifyCandidates([
+      { videoId: 'clipe', title: 'Ed Sheeran - Shape of You (Official Music Video)', duration: 264, channel: 'Ed Sheeran' },
+      { videoId: 'audio', title: 'Ed Sheeran - Shape of You (Official Audio)', duration: 234, channel: 'Ed Sheeran' },
+      { videoId: 'cover', title: 'Shape of You (Cover)', duration: 233, channel: 'Outro' }
+    ], { title: 'Shape of You', artist: 'Ed Sheeran', duration: 233 });
+    expect(ranked.map(candidate => candidate.videoId)).toEqual(['audio', 'cover']);
+  });
+
+  test('descarta candidatos com duração muito diferente da faixa', () => {
+    const ranked = rankSpotifyCandidates([
+      { videoId: 'longo', title: 'Shape of You (Official Audio)', duration: 400, channel: 'Ed Sheeran' }
+    ], { title: 'Shape of You', artist: 'Ed Sheeran', duration: 233 });
+    expect(ranked).toEqual([]);
+  });
+});
+
+describe('Formato de vídeo com som', () => {
+  test('prefere o formato progressivo com áudio ao maior formato mudo', () => {
+    const picked = pickFormat({
+      formats: [
+        { format_id: '137', ext: 'mp4', height: 1080, vcodec: 'avc1', acodec: 'none', protocol: 'https', url: 'https://example.com/mudo.mp4' },
+        { format_id: '18', ext: 'mp4', height: 360, vcodec: 'avc1', acodec: 'mp4a', protocol: 'https', url: 'https://example.com/com-som.mp4' }
+      ]
+    }, 'video');
+    expect(picked?.url).toBe('https://example.com/com-som.mp4');
+    expect(picked?.hasAudio).toBe(true);
+  });
+});
+
+describe('Spotify por nome da música', () => {
+  test('aceita name sem url e responde com /storage/', async () => {
+    let receivedName = '';
+    spotifyService.downloadByName = async (name: string) => {
+      receivedName = name;
+      return {
+        stored: { filename: 'spotify-nome.mp3', path: '/tmp/spotify-nome.mp3', extension: 'mp3', mediaType: 'audio' as const },
+        metadata: { title: 'Shape of You', duration: 233, author: 'Ed Sheeran' }
+      };
+    };
+    const req = new Request('http://localhost:3000/api/download/spotify?name=shape%20of%20you', {
+      headers: { 'x-apikey': apiKey }
+    });
+    const res = await downloadSpotifyRoute(req, new URL(req.url));
+    expect(res.status).toBe(200);
+    expect(receivedName).toBe('shape of you');
+    const body = await res.json() as { downloadUrl: string };
+    expect(body.downloadUrl).toBe('http://localhost:3000/storage/spotify-nome.mp3');
   });
 });
