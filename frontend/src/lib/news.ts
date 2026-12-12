@@ -25,7 +25,10 @@ export const NEWS: NewsEntry[] = [
       "Cartão de boas-vindas sem foto usa a inicial do nome como avatar.",
       "IA de texto em um endereço só: /api/ai/texto, com model=rapido ou equilibrado.",
       "Resumo de texto e de áudio mais confiável, mesmo no limite de uso.",
-      "Vídeo em 720p no play e no download direto; TikTok em HD, sem marca d'água."
+      "Vídeo em 720p no play e no download direto; TikTok em HD, sem marca d'água.",
+      "Pinterest em todos os formatos: vídeo, gif animado, imagem e álbum.",
+      "Imagens do TikTok devolvem todas as fotos do post, na ordem.",
+      "Play mais firme, com novas tentativas quando a origem recusa."
     ]
   },
   {
