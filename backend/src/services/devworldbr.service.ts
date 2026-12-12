@@ -6,6 +6,7 @@ import { validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { firstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { youtubeService } from '@services/youtube.service';
+import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { askTextAi } from '@services/textAi.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
@@ -269,16 +270,32 @@ class DevWorldBRService implements IDevWorldBRService {
 
   async tiktokImages(url: string | undefined | null): Promise<SdkResponse> {
     const link = requireUrl(url, 'url', 'tiktok');
-    const response = await firstSuccessful<SdkResponse>([
-      async () => normalizeTikTokImages(await execute('tiktok_images', () => providerRequest('downloads/tiktok/imagens/v1', { link }))),
-      async () => {
-        const fallback = await this.tiktokImagesFromTikWM(link);
-        if (!fallback) throw new DangerError('O fallback de imagens do TikTok não retornou mídia.', 502);
-        return fallback;
-      }
-    ]);
-
-    return response;
+    // Link de vídeo não é publicação de fotos: erro direto de tipo,
+    // sem devolver a capa como se fosse a imagem da publicação.
+    if (/tiktok\.com\/@[^/]+\/video\//i.test(link)) {
+      throw mediaTypeMismatch('video', 'Use o endpoint de vídeo do TikTok.');
+    }
+    let mismatch: unknown;
+    try {
+      return await firstSuccessful<SdkResponse>([
+        async () => normalizeTikTokImages(await execute('tiktok_images', () => providerRequest('downloads/tiktok/imagens/v1', { link }))),
+        async () => {
+          try {
+            const fallback = await this.tiktokImagesFromTikWM(link);
+            if (!fallback) throw new DangerError('O fallback de imagens do TikTok não retornou mídia.', 502);
+            return fallback;
+          } catch (error) {
+            // Tipo incompatível confirmado não vira erro genérico.
+            if (error instanceof Error && 'statusCode' in error && (error as { statusCode?: number }).statusCode === 422) {
+              mismatch = error;
+            }
+            throw error;
+          }
+        }
+      ]);
+    } catch (error) {
+      throw mismatch ?? error;
+    }
   }
 
   private async tiktokImagesFromTikWM(link: string): Promise<SdkResponse | undefined> {
@@ -293,9 +310,15 @@ class DevWorldBRService implements IDevWorldBRService {
         });
         const json = (await res.json()) as any;
         if (json.code === 0 && json.data) {
-          const imagens = Array.isArray(json.data.images) && json.data.images.length > 0
-            ? json.data.images
-            : json.data.cover ? [json.data.cover] : [];
+          const imagens = Array.isArray(json.data.images) ? json.data.images : [];
+          if (imagens.length === 0) {
+            // Sem fotos: se há vídeo, é tipo incompatível; a capa do
+            // vídeo não é imagem da publicação.
+            if (json.data.play || json.data.wmplay) {
+              throw mediaTypeMismatch('video', 'Use o endpoint de vídeo do TikTok.');
+            }
+            return undefined;
+          }
 
           return {
             status: 200,

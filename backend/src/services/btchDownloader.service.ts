@@ -6,6 +6,7 @@ import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import type { TrustedPlatform } from '@utils/urlSecurity.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
+import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 
 type DownloaderName = 'threads' | 'gdrive' | 'twitter';
 type DownloaderDefinition = { label: string; platform: TrustedPlatform; method: DownloaderName; endpoint: string };
@@ -231,12 +232,13 @@ export function filterMediaKind(
   if (type === 'auto') return items;
   const filtered = items.filter(item => item.type === type || (type === 'image' && item.type === 'gif'));
   if (filtered.length === 0) {
-    throw new WarningError(
-      type === 'image'
-        ? `Esta publicação do ${label} não contém imagem.`
-        : `Esta publicação do ${label} não contém vídeo.`,
-      502
-    );
+    if (items.length === 0) {
+      throw new WarningError('Esta publicação não contém mídia.', 422);
+    }
+    // A publicação existe, só não é do tipo pedido: erro direto (422)
+    // dizendo o que ela é, em vez de falha genérica de serviço.
+    const actual = items[0]?.type ?? (type === 'image' ? 'video' : 'image');
+    throw mediaTypeMismatch(actual);
   }
   return filtered;
 }
