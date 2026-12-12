@@ -8,7 +8,8 @@ export async function publicWelcomeRoute(): Promise<Response> {
     authentication: 'Send your API key in the x-apikey or x-api-key request header.',
     storage_authentication: 'URLs under /storage/ also require the same authentication header.',
     endpoints: {
-      balance: '/api/user/balance',
+      balance: 'GET /api/user/balance — plano, uso e saldo acumulativo de requisições (requestCredits, creditExpiresAt, remainingRequests), sem consumir cota',
+      key_rotate: 'POST /api/user/key/rotate — rotaciona a sua chave de API com sessão autenticada e JSON { confirm: true }; a chave anterior é revogada imediatamente e a nova é devolvida uma única vez',
       instagram: '/api/download/instagram?url=...&type=video',
       tiktok_audio: '/api/download/tiktok_audio?url=...',
       tiktok_video: '/api/download/tiktok_video?url=...',
