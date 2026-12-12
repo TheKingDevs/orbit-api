@@ -28,4 +28,6 @@ export interface User {
   violationCount?: number;
   docsPreviewDate?: string;
   docsPreviewCount?: number;
+  apiKeyRotatedAt?: string;
+  apiKeyRotationCount?: number;
 }

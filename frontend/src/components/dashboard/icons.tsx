@@ -27,6 +27,7 @@ export type IconName =
   | "key"
   | "logout"
   | "menu"
+  | "refresh"
   | "message"
   | "mic"
   | "search"
@@ -162,6 +163,12 @@ const ICONS: Record<CustomIconName, ReactNode> = {
       <path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4" />
       <path d="m16 17 5-5-5-5" />
       <path d="M21 12H9" />
+    </>
+  ),
+  refresh: (
+    <>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
     </>
   ),
   menu: (

@@ -32,6 +32,8 @@ function serializeUser(user: NonNullable<ReturnType<typeof db.findById>>) {
     monthlyRequests: current.monthlyRequests,
     requestsUsed: current.plan === 'free' ? current.dailyRequests : current.monthlyRequests,
     limit: current.plan === 'free' ? FREE_DAILY_LIMIT : current.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,
+    apiKeyRotatedAt: current.apiKeyRotatedAt ?? null,
+    apiKeyRotationCount: current.apiKeyRotationCount ?? 0,
     apiKey: current.apiKey
   };
 }
@@ -118,11 +120,6 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
       target.suspensionReason = undefined;
     }
   }
-  if (body.rotateApiKey === true) {
-    const nextKey = db.generateApiKey();
-    target.apiKey = nextKey;
-    target.token = nextKey;
-  }
   for (const field of ['dailyRequests', 'monthlyRequests'] as const) {
     if (body[field] !== undefined) {
       const value = Number(body[field]);
@@ -147,5 +144,16 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
   } else {
     await db.saveUser(target);
   }
-  return Response.json({ success: true, user: serializeUser(target) }, { headers: { 'Cache-Control': 'no-store' } });
+
+  if (body.rotateApiKey === true) {
+    // Mesmo método/auditoria da rotação do próprio usuário, sem cooldown:
+    // rotação administrativa é ação de emergência. canManage e a proibição
+    // de gerenciar a si mesmo já foram verificados acima. A rotação vem
+    // depois de salvar os demais campos para a cópia antiga nunca
+    // ressuscitar a chave revogada.
+    await db.rotateApiKey(target.id, actor.id, { bypassCooldown: true });
+  }
+
+  const current = db.findById(target.id) ?? target;
+  return Response.json({ success: true, user: serializeUser(current) }, { headers: { 'Cache-Control': 'no-store' } });
 }

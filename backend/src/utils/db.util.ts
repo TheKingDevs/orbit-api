@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Collection } from 'mongodb';
 import { User } from '@models/User';
 import { IUserService } from '@interface/IUser';
-import { AccountSuspendedError, UnauthorizedError, ForbiddenError, RateLimitError } from '@errors/index';
+import { AccountSuspendedError, UnauthorizedError, ForbiddenError, NotFoundError, RateLimitError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { sessionManager } from '@services/session.service';
 import { getDatabase } from '@services/mongo.service';
@@ -46,6 +46,22 @@ export const BASIC_CREDITS_PER_CYCLE = BASIC_MONTHLY_LIMIT;
  * Compras acima do teto estendem a validade, mas não acumulam além dele.
  */
 export const MAX_REQUEST_CREDITS = 15_000;
+/** Intervalo mínimo entre rotações de chave feitas pelo próprio usuário. */
+export const API_KEY_ROTATION_COOLDOWN_MS = 60_000;
+
+export interface RotateApiKeyOptions {
+  /**
+   * Ignora o cooldown anti-abuso. Reservado à rotação administrativa de
+   * emergência; nunca deve vir de entrada do usuário final.
+   */
+  bypassCooldown?: boolean;
+}
+
+export interface RotateApiKeyResult {
+  apiKey: string;
+  rotatedAt: string;
+  rotationCount: number;
+}
 
 interface RequestRecordInput {
   method: string;
@@ -107,6 +123,8 @@ interface UserDocument {
   suspensionReasonEnc?: string;
   docsPreviewDate?: string;
   docsPreviewCount?: number;
+  apiKeyRotatedAt?: string;
+  apiKeyRotationCount?: number;
   createdAt?: Date;
   updatedAt?: Date;
   apiKey?: string;
@@ -143,6 +161,8 @@ interface PersistedUserFields {
   suspensionReasonEnc?: string;
   docsPreviewDate?: string;
   docsPreviewCount?: number;
+  apiKeyRotatedAt?: string;
+  apiKeyRotationCount?: number;
 }
 
 type MutableUserFields = Omit<
@@ -198,6 +218,8 @@ function buildMutableFields(user: User): MutableUserFields {
   }
   if (user.docsPreviewDate !== undefined) fields.docsPreviewDate = user.docsPreviewDate;
   if (user.docsPreviewCount !== undefined) fields.docsPreviewCount = user.docsPreviewCount;
+  if (user.apiKeyRotatedAt !== undefined) fields.apiKeyRotatedAt = user.apiKeyRotatedAt;
+  if (user.apiKeyRotationCount !== undefined) fields.apiKeyRotationCount = user.apiKeyRotationCount;
 
   return fields;
 }
@@ -279,7 +301,9 @@ function fromUserDocument(document: UserDocument): User {
         ? { suspensionReason: document.suspensionReason }
         : {}),
     ...(document.docsPreviewDate != null ? { docsPreviewDate: document.docsPreviewDate } : {}),
-    ...(document.docsPreviewCount != null ? { docsPreviewCount: document.docsPreviewCount } : {})
+    ...(document.docsPreviewCount != null ? { docsPreviewCount: document.docsPreviewCount } : {}),
+    ...(document.apiKeyRotatedAt != null ? { apiKeyRotatedAt: document.apiKeyRotatedAt } : {}),
+    ...(document.apiKeyRotationCount != null ? { apiKeyRotationCount: document.apiKeyRotationCount } : {})
   };
 }
 
@@ -421,6 +445,7 @@ class UserDatabase implements IUserService {
   private usageCache: Map<string, UsageCacheEntry> = new Map();
   private usageInflight: Map<string, Promise<UsageStats>> = new Map();
   private planChangeLocks: Map<string, Promise<void>> = new Map();
+  private apiKeyRotationsInFlight: Set<string> = new Set();
   private usersCollection: Collection<UserDocument> | null = null;
   private requestCollection: Collection<RequestRecordDocument> | null = null;
 
@@ -1004,6 +1029,85 @@ class UserDatabase implements IUserService {
 
   public generateId(): string {
     return `usr-${randomUUID()}`;
+  }
+
+  /**
+   * Rotaciona a chave de API de um usuário revogando a anterior de imediato.
+   *
+   * Não há janela de graça: o caso de uso é vazamento, e manter a chave
+   * antiga válida — mesmo por minutos — manteria o acesso de quem a obteve.
+   * A nova chave (256 bits) é persistida antes da troca em memória; se a
+   * persistência falhar, a chave antiga continua sendo a válida e nada muda.
+   * A auditoria registra apenas identificadores, instante e contagem — nunca
+   * o valor de qualquer chave.
+   */
+  public async rotateApiKey(
+    userId: string,
+    actorId: string,
+    options: RotateApiKeyOptions = {}
+  ): Promise<RotateApiKeyResult> {
+    const user = this.findById(userId);
+    if (!user) throw new NotFoundError('Usuário não encontrado.');
+
+    if (this.apiKeyRotationsInFlight.has(userId)) {
+      throw new RateLimitError('Uma rotação de chave já está em andamento para esta conta. Aguarde e tente novamente.', 1);
+    }
+
+    const now = Date.now();
+    if (!options.bypassCooldown && user.apiKeyRotatedAt) {
+      const lastRotationAt = Date.parse(user.apiKeyRotatedAt);
+      if (Number.isFinite(lastRotationAt)) {
+        const elapsedMs = now - lastRotationAt;
+        if (elapsedMs < API_KEY_ROTATION_COOLDOWN_MS) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((API_KEY_ROTATION_COOLDOWN_MS - elapsedMs) / 1000));
+          Logger.warning(
+            `Rotação de chave recusada por cooldown: usuário ${userId}, ator ${actorId}, tente novamente em ${retryAfterSeconds}s.`,
+            'ApiKeyRotation'
+          );
+          throw new RateLimitError(
+            'A chave foi rotacionada há pouco. Aguarde um minuto antes de rotacionar novamente.',
+            retryAfterSeconds
+          );
+        }
+      }
+    }
+
+    this.apiKeyRotationsInFlight.add(userId);
+    try {
+      const nextKey = this.generateApiKey();
+      const rotatedAt = new Date(now).toISOString();
+      const rotationCount = (user.apiKeyRotationCount ?? 0) + 1;
+      const candidate: User = {
+        ...user,
+        apiKey: nextKey,
+        token: nextKey,
+        apiKeyRotatedAt: rotatedAt,
+        apiKeyRotationCount: rotationCount
+      };
+
+      // Persiste primeiro: em caso de falha, memória e chave antiga ficam intactas.
+      await this.persistUser(candidate);
+
+      // Troca em memória e revogação imediata de qualquer chave anterior da conta.
+      for (const [existingKey, existingUser] of this.users) {
+        if (existingUser.id === userId && existingKey !== nextKey) this.users.delete(existingKey);
+      }
+      user.apiKey = nextKey;
+      user.token = nextKey;
+      user.apiKeyRotatedAt = rotatedAt;
+      user.apiKeyRotationCount = rotationCount;
+      this.users.set(nextKey, user);
+      this.usersById.set(userId, user);
+
+      Logger.info(
+        `Chave de API rotacionada: usuário ${userId}, ator ${actorId}, em ${rotatedAt}, total de rotações ${rotationCount}. Chave anterior revogada imediatamente.`,
+        'ApiKeyRotation'
+      );
+
+      return { apiKey: nextKey, rotatedAt, rotationCount };
+    } finally {
+      this.apiKeyRotationsInFlight.delete(userId);
+    }
   }
 
   public getAllUsers(): User[] {
