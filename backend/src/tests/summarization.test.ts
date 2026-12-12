@@ -4,7 +4,7 @@ import { summarizeLocally } from '@services/localSummary.service';
 import { resetTextAiStateForTests } from '@services/textAi.service';
 
 const originalFetch = globalThis.fetch;
-const ENV_KEYS = ['PROVIDER_API_KEY', 'TEXT_AI_API_KEY', 'IMAGE_GEN_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY'] as const;
+const ENV_KEYS = ['OPENCODE_APIKEY2', 'OPENCODE_API_KEY', 'OPENCODE_ZEN_API_KEY', 'OPENROUTER_APIKEY', 'OPENROUTER_API_KEY'] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 const LONG_TEXT = [
@@ -82,11 +82,10 @@ describe('resumo sem chave configurada', () => {
 
 describe('resumo com chave configurada', () => {
   test('falha/limite da IA cai para o resumo local, sem erro', async () => {
-    delete process.env.PROVIDER_API_KEY;
-    process.env.TEXT_AI_API_KEY = 'chave-de-teste';
-    delete process.env.IMAGE_GEN_API_KEY;
+    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-teste-reserva';
     globalThis.fetch = (async () =>
-      new Response('limite', { status: 402 })) as unknown as typeof fetch;
+      new Response('limite', { status: 429 })) as unknown as typeof fetch;
 
     const summary = await SummarizationService.summarize(LONG_TEXT, {
       language: 'pt', style: 'paragraph', length: 'medium'
@@ -95,15 +94,18 @@ describe('resumo com chave configurada', () => {
   });
 
   test('IA respondendo mantém o resumo gerado por ela', async () => {
-    delete process.env.PROVIDER_API_KEY;
-    process.env.TEXT_AI_API_KEY = 'chave-de-teste';
-    delete process.env.IMAGE_GEN_API_KEY;
-    globalThis.fetch = (async () =>
-      Response.json({ choices: [{ message: { content: 'Resumo gerado pela IA.' } }] })) as unknown as typeof fetch;
+    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+    const models: string[] = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      models.push(JSON.parse(String(init?.body)).model);
+      return Response.json({ choices: [{ message: { content: 'Resumo gerado pela IA.' } }] });
+    }) as unknown as typeof fetch;
 
     const summary = await SummarizationService.summarize(LONG_TEXT, {
       language: 'pt', style: 'paragraph', length: 'medium'
     });
     expect(summary).toBe('Resumo gerado pela IA.');
+    // Resumo usa o modelo leve primeiro.
+    expect(models[0]).toBe('deepseek-v4.1-flash-free');
   });
 });
