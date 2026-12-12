@@ -100,13 +100,15 @@ function canvasCardDoc(
         name: "avatarUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de avatar (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de avatar (máx. 2048 caracteres). Opcional: sem avatarUrl, o cartão usa a inicial do username como avatar padrão."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
-        description: "URL pública da imagem de fundo (máx. 2048 caracteres)."
+        description:
+          "URL pública da imagem de fundo (máx. 2048 caracteres). Opcional: sem bgUrl, o cartão usa o fundo padrão."
       }
     ]
   };
@@ -493,13 +495,13 @@ export const DOCS: ApiDoc[] = [
     "play-audio",
     "play_audio",
     "Play Audio",
-    "Pesquisa uma música pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do áudio (MP3 ou M4A, conforme a origem).",
+    "Pesquisa uma música pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) só do áudio em MP3.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome da música para buscar no YouTube e baixar o áudio (máx. 500 caracteres)."
+        description: "Nome da música para pesquisar e baixar só o áudio em MP3 (máx. 500 caracteres)."
       }
     ],
     {
@@ -512,13 +514,13 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome no YouTube e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo (MP4).",
+    "Pesquisa um vídeo pelo nome e retorna a URL de download hospedada pela Orbit (campo downloadUrl, /storage/...) do vídeo em MP4 com som.",
     [
       {
         name: "name",
         type: "text",
         required: true,
-        description: "Nome do vídeo para buscar no YouTube e baixar como MP4 (máx. 500 caracteres)."
+        description: "Nome do vídeo para pesquisar e baixar como MP4 com som (máx. 500 caracteres)."
       }
     ],
     {
@@ -638,8 +640,15 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa pública do Spotify como áudio (MP3 ou M4A, conforme a origem) hospedado pela Orbit (campo downloadUrl, /storage/...).",
-    [],
+    "Baixa o áudio de uma faixa do Spotify hospedado pela Orbit (campo downloadUrl, /storage/...). Informe o link da faixa em url ou pesquise pelo nome da música em name — um dos dois é obrigatório.",
+    [
+      {
+        name: "name",
+        type: "text",
+        required: false,
+        description: "Nome da música para pesquisar (ex.: Shape of You Ed Sheeran). Use name ou url; um dos dois é obrigatório."
+      }
+    ],
     {
       preview: "media",
       method: "GET/POST",
@@ -823,8 +832,8 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "platform", type: "text", required: true, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
-      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para spotify, soundcloud, ytdl_audio e ytdl_video." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video." }
+      { name: "url", type: "text", required: false, description: "URL da mídia. Obrigatória para soundcloud, ytdl_audio e ytdl_video; no spotify, use url (link da faixa) ou name (nome da música)." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou do vídeo. Obrigatório para play_audio e play_video; no spotify, alternativa ao link da faixa." }
     ]
   },
   {

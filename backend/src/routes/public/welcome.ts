@@ -13,7 +13,7 @@ export async function publicWelcomeRoute(): Promise<Response> {
       tiktok_audio: '/api/download/tiktok_audio?url=...',
       tiktok_video: '/api/download/tiktok_video?url=...',
       pinterest: '/api/download/pinterest?url=https://br.pinterest.com/pin/769834130090232508&type=image',
-      spotify: '/api/download/spotify?url=https://open.spotify.com/track/...',
+      spotify: '/api/download/spotify?url=https://open.spotify.com/track/... ou /api/download/spotify?name=nome%20da%20musica',
       threads: '/api/download/threads?url=https://www.threads.com/@usuario/post/...',
       google_drive: '/api/download/google-drive?url=https://drive.google.com/file/d/.../view',
       capcut: '/api/download/capcut?url=https://www.capcut.com/template-detail/...',
