@@ -5,6 +5,7 @@ import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
+import { extractAnimatedWebpFrames, isAnimatedWebp } from '@utils/animatedWebp.util';
 
 const gifSemaphore = new Semaphore(2);
 
@@ -37,11 +38,34 @@ async function toGifRouteInternal(req: Request, url: URL): Promise<Response> {
   const dir = mkdtempSync(join(getTempDir(), 'orbit-to-gif-'));
 
   try {
-    await Bun.write(`${dir}/input.webp`, input);
-    const proc = Bun.spawn(
-      [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`],
-      { stdout: 'ignore', stderr: 'pipe' }
-    );
+    let ffmpegArgs: string[];
+    if (isAnimatedWebp(input)) {
+      // O ffmpeg não decodifica WebP animado; os quadros são extraídos
+      // e compostos antes, e o ffmpeg só monta o GIF com as durações.
+      let frames;
+      try {
+        frames = await extractAnimatedWebpFrames(input, dir);
+      } catch (error) {
+        throw new DangerError(
+          error instanceof Error ? error.message : 'Não foi possível converter a imagem para GIF.',
+          400
+        );
+      }
+      const list = frames
+        .map(frame => `file '${frame.path}'\nduration ${(frame.durationMs / 1000).toFixed(3)}`)
+        .join('\n');
+      await Bun.write(`${dir}/frames.txt`, `${list}\n`);
+      ffmpegArgs = [
+        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-f', 'concat', '-safe', '0', '-i', `${dir}/frames.txt`,
+        '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
+        '-frames:v', '300', '-t', '15', '-loop', '0', `${dir}/out.gif`
+      ];
+    } else {
+      await Bun.write(`${dir}/input.webp`, input);
+      ffmpegArgs = [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`];
+    }
+    const proc = Bun.spawn(ffmpegArgs, { stdout: 'ignore', stderr: 'pipe' });
     let timedOut = false;
     const timeout = setTimeout(() => {
       timedOut = true;
