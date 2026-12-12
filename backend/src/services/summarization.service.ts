@@ -3,6 +3,9 @@ import type { ISummarizationService } from '@interface/ISummarization';
 import { devWorldBRService } from '@services/devworldbr.service';
 import type { SummarizeOptions } from '@apptypes/ai.type';
 import { Semaphore } from '@utils/semaphore.util';
+import { summarizeLocally } from '@services/localSummary.service';
+import { hasTextAiKey } from '@services/textAi.service';
+import { Logger } from '@utils/logger';
 
 const CHUNK_CONCURRENCY = 3;
 const chunkSemaphore = new Semaphore(CHUNK_CONCURRENCY);
@@ -138,20 +141,35 @@ class SummarizationServiceImpl implements ISummarizationService {
       );
     }
 
-    const chunks = splitForProvider(text, options, sourceLanguage);
-    if (chunks.length === 1) {
-      return ask(buildPrompt(chunks[0], options, sourceLanguage));
+    // Sem chave configurada, o resumo é gerado no próprio servidor:
+    // sem serviço externo, sem cota e sem custo por requisição. Com
+    // chave, a IA gera o resumo e qualquer falha dela (limite, rede ou
+    // autenticação) cai para o resumo local em vez de virar erro.
+    const hasConfiguredKey = Boolean(process.env.PROVIDER_API_KEY?.trim()) || hasTextAiKey();
+    if (!hasConfiguredKey) {
+      return summarizeLocally(text, options);
     }
 
-    // Chunks resumidos em paralelo (até 3 simultâneos); Promise.all
-    // preserva a ordem dos resultados na junção final.
-    const partialSummaries = await Promise.all(
-      chunks.map(chunk =>
-        chunkSemaphore.run(() => ask(buildPrompt(chunk, options, sourceLanguage, true)))
-      )
-    );
+    try {
+      const chunks = splitForProvider(text, options, sourceLanguage);
+      if (chunks.length === 1) {
+        return await ask(buildPrompt(chunks[0], options, sourceLanguage));
+      }
 
-    return ask(buildPrompt(partialSummaries.join('\n'), options, sourceLanguage));
+      // Chunks resumidos em paralelo (até 3 simultâneos); Promise.all
+      // preserva a ordem dos resultados na junção final.
+      const partialSummaries = await Promise.all(
+        chunks.map(chunk =>
+          chunkSemaphore.run(() => ask(buildPrompt(chunk, options, sourceLanguage, true)))
+        )
+      );
+
+      return await ask(buildPrompt(partialSummaries.join('\n'), options, sourceLanguage));
+    } catch (error) {
+      if (error instanceof InvalidParameterError) throw error;
+      Logger.warning('Resumo pela IA indisponível; usando o resumo gerado no servidor.', 'IA');
+      return summarizeLocally(text, options);
+    }
   }
 }
 

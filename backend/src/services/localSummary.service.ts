@@ -1,0 +1,212 @@
+import type { SummarizeOptions } from '@apptypes/ai.type';
+
+// Resumo extrativo executado no próprio servidor: seleciona as frases mais
+// representativas do conteúdo (relevância dos termos, posição e cobertura,
+// com penalidade para frases redundantes). Não chama nenhum serviço externo,
+// não depende de chave nem de cota e não tem custo por requisição — o único
+// limite é o tamanho de entrada já validado pela rota. O texto resumido
+// mantém o idioma do conteúdo de origem.
+const STOPWORDS = new Set([
+  // português
+  'a', 'o', 'e', 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'nos', 'nas',
+  'um', 'uma', 'uns', 'umas', 'para', 'por', 'pelo', 'pela', 'pelos', 'pelas',
+  'com', 'sem', 'que', 'se', 'ao', 'aos', 'à', 'às', 'é', 'são', 'foi', 'foram',
+  'ser', 'está', 'estão', 'como', 'mais', 'mas', 'ou', 'já', 'também', 'muito',
+  'quando', 'onde', 'isso', 'esse', 'essa', 'este', 'esta', 'ele', 'ela', 'eles',
+  'elas', 'seu', 'sua', 'seus', 'suas', 'lhe', 'me', 'te', 'nos', 'vos', 'eu',
+  'você', 'vocês', 'nós', 'há', 'sobre', 'entre', 'até', 'após', 'antes',
+  'durante', 'apenas', 'ainda', 'assim', 'então', 'porque', 'pois', 'logo',
+  'nem', 'não', 'sim', 'só', 'mesmo', 'mesma', 'outro', 'outra', 'outros',
+  'outras', 'todo', 'toda', 'todos', 'todas', 'cada', 'qual', 'quais', 'quem',
+  'era', 'eram', 'tem', 'têm', 'ter', 'sendo', 'seja', 'sejam', 'pode', 'podem',
+  // inglês
+  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'for', 'with',
+  'without', 'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been',
+  'being', 'it', 'its', 'this', 'that', 'these', 'those', 'he', 'she', 'they',
+  'we', 'you', 'i', 'his', 'her', 'their', 'our', 'your', 'my', 'not', 'no',
+  'but', 'if', 'then', 'than', 'so', 'such', 'into', 'over', 'under', 'about',
+  'after', 'before', 'during', 'also', 'more', 'most', 'other', 'some', 'any',
+  'each', 'when', 'where', 'which', 'who', 'what', 'how', 'all', 'can', 'could',
+  'will', 'would', 'should', 'may', 'might', 'have', 'has', 'had', 'do', 'does'
+]);
+
+const ABBREVIATIONS = /\b(dr|dra|sr|sra|srta|prof|profa|etc|ex|p\.ex|obs|art|cap|pág|pag|vol|ed|fig|nº|no)\.$/i;
+
+function normalizeWord(word: string): string {
+  const base = word
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase();
+  // Redução leve de sufixos frequentes em português para agrupar variantes.
+  return base
+    .replace(/(mente|ções|ção|ões|ão|idades|idade|adores|adora|ador|ando|endo|indo|ados|adas|ado|ada|idos|idas|ido|ida)$/, '')
+    .replace(/(es|s)$/, '');
+}
+
+function tokenize(sentence: string): string[] {
+  const words = sentence.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words
+    .map(normalizeWord)
+    .filter(word => word.length > 2 && !STOPWORDS.has(word));
+}
+
+export function splitSentences(text: string): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    const char = clean[i];
+    if (char !== '.' && char !== '!' && char !== '?' && char !== '…') continue;
+    const next = clean[i + 1];
+    if (next !== undefined && next !== ' ' && next !== '"' && next !== ')') continue;
+    const candidate = clean.slice(start, i + 1).trim();
+    // Não corta em abreviatura nem em número decimal/abreviado.
+    if (char === '.' && ABBREVIATIONS.test(candidate)) continue;
+    if (candidate.length >= 12) {
+      parts.push(candidate);
+      start = i + 1;
+    }
+  }
+  const rest = clean.slice(start).trim();
+  if (rest.length >= 12) parts.push(rest);
+  else if (rest && parts.length > 0) parts[parts.length - 1] = `${parts[parts.length - 1]} ${rest}`.trim();
+  else if (rest) parts.push(rest);
+
+  // Transcrições de áudio podem vir sem pontuação: divide em trechos por
+  // palavras para ainda assim selecionar as partes mais representativas.
+  if (parts.length <= 1 && clean.length > 600) {
+    const words = clean.split(' ');
+    const chunks: string[] = [];
+    for (let i = 0; i < words.length; i += 28) {
+      chunks.push(words.slice(i, i + 28).join(' '));
+    }
+    return chunks;
+  }
+  return parts;
+}
+
+interface ScoredSentence {
+  index: number;
+  text: string;
+  tokens: string[];
+  score: number;
+}
+
+function scoreSentences(sentences: string[]): ScoredSentence[] {
+  const tokenLists = sentences.map(tokenize);
+  const documentFrequency = new Map<string, number>();
+  for (const tokens of tokenLists) {
+    for (const token of new Set(tokens)) {
+      documentFrequency.set(token, (documentFrequency.get(token) ?? 0) + 1);
+    }
+  }
+  const total = sentences.length;
+
+  const vectors = tokenLists.map(tokens => {
+    const vector = new Map<string, number>();
+    for (const token of tokens) {
+      const idf = Math.log(1 + total / (documentFrequency.get(token) ?? 1));
+      vector.set(token, (vector.get(token) ?? 0) + idf);
+    }
+    return vector;
+  });
+  const norms = vectors.map(vector =>
+    Math.sqrt([...vector.values()].reduce((sum, value) => sum + value * value, 0)) || 1
+  );
+
+  // Relevância por centralidade: frase importante é a que se parece com as
+  // demais frases do conteúdo (ideia central repetida ao longo do texto).
+  const centrality = vectors.map((vector, i) => {
+    let sum = 0;
+    for (let j = 0; j < total; j += 1) {
+      if (j === i) continue;
+      let dot = 0;
+      for (const [token, value] of vector) {
+        const other = vectors[j].get(token);
+        if (other) dot += value * other;
+      }
+      sum += dot / (norms[i] * norms[j]);
+    }
+    return total > 1 ? sum / (total - 1) : 0;
+  });
+
+  return sentences.map((text, index) => {
+    const positionBias = 1 - index / Math.max(total, 1); // abertura pesa mais
+    const hasNumber = /\d/.test(text) ? 0.05 : 0;
+    const lengthPenalty = text.length > 320 ? 0.85 : text.length < 40 ? 0.8 : 1;
+    return {
+      index,
+      text,
+      tokens: tokenLists[index],
+      score: (centrality[index] * 2 + positionBias * 0.35 + hasNumber) * lengthPenalty
+    };
+  });
+}
+
+function targetCount(total: number, options: SummarizeOptions): number {
+  if (options.length === 'short') return Math.min(total, 2);
+  if (options.length === 'detailed') return Math.min(total, Math.max(4, Math.ceil(total * 0.4)));
+  return Math.min(total, Math.max(3, Math.ceil(total * 0.25)));
+}
+
+const MAX_SUMMARY_CHARS: Record<SummarizeOptions['length'], number> = {
+  short: 500,
+  medium: 1_000,
+  detailed: 1_900
+};
+
+/** Resume o texto no próprio servidor, sem serviço externo nem cota. */
+export function summarizeLocally(text: string, options: SummarizeOptions): string {
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) return text.trim();
+
+  const wanted = targetCount(sentences.length, options);
+  if (wanted >= sentences.length) {
+    return format(sentences, options);
+  }
+
+  const scored = scoreSentences(sentences);
+  const selected: ScoredSentence[] = [];
+  const covered = new Set<string>();
+
+  // Seleção gulosa com penalidade de redundância: cada frase nova precisa
+  // trazer termos ainda não cobertos pelas já escolhidas.
+  while (selected.length < wanted) {
+    let best: ScoredSentence | undefined;
+    let bestValue = -Infinity;
+    for (const candidate of scored) {
+      if (selected.includes(candidate)) continue;
+      const fresh = candidate.tokens.filter(token => !covered.has(token)).length;
+      const novelty = candidate.tokens.length ? fresh / candidate.tokens.length : 0;
+      const value = candidate.score * (0.45 + 0.55 * novelty);
+      if (value > bestValue) {
+        bestValue = value;
+        best = candidate;
+      }
+    }
+    if (!best) break;
+    selected.push(best);
+    for (const token of best.tokens) covered.add(token);
+  }
+
+  selected.sort((a, b) => a.index - b.index);
+  const limit = MAX_SUMMARY_CHARS[options.length];
+  const kept: string[] = [];
+  let chars = 0;
+  for (const sentence of selected) {
+    if (kept.length > 0 && chars + sentence.text.length > limit) continue;
+    kept.push(sentence.text);
+    chars += sentence.text.length + 1;
+  }
+  return format(kept.length ? kept : [selected[0].text], options);
+}
+
+function format(sentences: string[], options: SummarizeOptions): string {
+  const clean = sentences.map(sentence => sentence.trim()).filter(Boolean);
+  if (options.style === 'bullets') {
+    return clean.map(sentence => `- ${sentence}`).join('\n');
+  }
+  return clean.join(' ');
+}

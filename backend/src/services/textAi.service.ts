@@ -22,6 +22,11 @@ const TEXT_MODEL = 'openai-fast';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 
+/** Há chave registrada configurada para a IA de texto autenticada? */
+export function hasTextAiKey(): boolean {
+  return textAiApiKey() !== undefined;
+}
+
 function textAiApiKey(): string | undefined {
   const key = process.env.TEXT_AI_API_KEY?.trim() || process.env.IMAGE_GEN_API_KEY?.trim();
   return key ? key : undefined;
