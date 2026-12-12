@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
 import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
+import { resetTextAiStateForTests } from '@services/textAi.service';
 import { pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { youtubeService } from '@services/youtube.service';
@@ -143,23 +144,27 @@ describe('rotas rápidas sem provedores externos', () => {
     }
   });
 
-  test('provedor lento devolve timeout e não registra o prompt', async () => {
+  test('provedor lento estoura o prazo e a IA alternativa responde', async () => {
     const previousTimeout = process.env.PROVIDER_TIMEOUT_MS;
     const previousProviderKey = process.env.PROVIDER_API_KEY;
+    resetTextAiStateForTests();
     process.env.PROVIDER_TIMEOUT_MS = '250';
-    // Com a chave do provedor configurada, a chamada usa o provedor
-    // principal (sem ela, a IA de texto alternativa assume).
+    // Com a chave do provedor configurada, a chamada tenta o provedor
+    // principal primeiro; se ele estourar o prazo, a cadeia gratuita
+    // assume em vez de devolver erro de tempo limite ao usuário.
     process.env.PROVIDER_API_KEY = 'chave-de-teste';
-    // O cliente do provedor usa fetch global: simula resposta lenta (1s).
-    globalThis.fetch = asFetch(async () => {
+    globalThis.fetch = asFetch(async (url) => {
+      if (String(url).includes('/chat/completions')) {
+        return Response.json({ choices: [{ message: { content: 'resposta alternativa' } }] });
+      }
       await new Promise(resolve => setTimeout(resolve, 1_000));
       return Response.json({ response: 'ok' });
     });
 
     try {
       const start = performance.now();
-      await expect(devWorldBRService.gpt('consulta sintética de teste'))
-        .rejects.toMatchObject({ statusCode: 504 });
+      const result = await devWorldBRService.gpt('consulta sintética de teste');
+      expect(result.resposta).toBe('resposta alternativa');
       expect(performance.now() - start).toBeLessThan(900);
     } finally {
       if (previousTimeout === undefined) delete process.env.PROVIDER_TIMEOUT_MS;
@@ -475,7 +480,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     const start = performance.now();
     const result = await devWorldBRService.tiktokImages(
-      'https://www.tiktok.com/@orbit/video/123456789'
+      'https://www.tiktok.com/@orbit/photo/123456789'
     );
 
     expect(performance.now() - start).toBeLessThan(500);
