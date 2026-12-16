@@ -5,6 +5,7 @@ import { SdkResponse } from '@apptypes/devworldbr.type';
 import { validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { firstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
+import { readJsonWithLimit } from '@utils/responseLimit.util';
 import { youtubeService } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 
@@ -109,7 +110,7 @@ async function providerRequest(endpoint: string, params: Record<string, string>)
     throw error;
   }
 
-  const data = await response.json().catch(() => null) as Record<string, unknown> | null;
+  const data = await readJsonWithLimit(response, 2 * 1024 * 1024).catch(() => null) as Record<string, unknown> | null;
   const providerCode = typeof data?.code === 'string' ? data.code : undefined;
   const providerMessage =
     typeof data?.msg === 'string' ? data.msg
@@ -281,7 +282,7 @@ class DevWorldBRService implements IDevWorldBRService {
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' },
           signal: AbortSignal.timeout(slowMediaFetchTimeoutMs())
         });
-        const json = (await res.json()) as any;
+        const json = (await readJsonWithLimit(res, 2 * 1024 * 1024)) as any;
         if (json.code === 0 && json.data) {
           const imagens = Array.isArray(json.data.images) ? json.data.images : [];
           if (imagens.length === 0) {

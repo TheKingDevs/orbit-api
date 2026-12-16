@@ -135,7 +135,8 @@ export class JobQueue {
     const config = this.configs[type];
 
     const activeForOwner = [...this.jobs.values()].filter(
-      job => job.type === type && job.ownerKeyHash === ownerKeyHash && (job.status === 'queued' || job.status === 'running')
+      job => job.type === type && job.ownerKeyHash === ownerKeyHash
+        && (job.status === 'queued' || job.status === 'running' || this.running[type].includes(job))
     ).length;
     if (activeForOwner >= config.maxActivePerOwner) {
       throw new RateLimitError(
@@ -220,8 +221,9 @@ export class JobQueue {
       record.abortController.abort();
       record.status = 'cancelled';
       record.finishedAt = Date.now();
-      this.running[record.type] = this.running[record.type].filter(job => job !== record);
-      this.pump(record.type);
+      // O slot de execução só é liberado quando o executor termina de
+      // fato (runRecord): liberar já permitia empilhar trabalhos além
+      // do teto de concorrência enquanto o cancelado ainda rodava.
       return this.toPublicView(record);
     }
     return this.toPublicView(record);
@@ -306,8 +308,7 @@ export class JobQueue {
       record.status = 'failed';
       record.error = { message: 'O trabalho excedeu o tempo limite.', status: 504 };
       record.finishedAt = Date.now();
-      this.running[record.type] = this.running[record.type].filter(job => job !== record);
-      this.pump(record.type);
+      // Idem ao cancelamento: o slot fica ocupado até o executor sair.
     }
     const finished = record.status === 'succeeded' || record.status === 'failed' || record.status === 'cancelled';
     if (finished && record.finishedAt !== null && Date.now() - record.finishedAt > this.configs[record.type].resultTtlMs) {
@@ -367,7 +368,7 @@ export class JobQueue {
         // entregue (tempo limite, mídia indisponível); só detalhe
         // interno vira texto genérico, nunca mascarando a causa.
         const rawMessage = String(appError.message).slice(0, 500);
-        const internal = /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|api[ _-]?key|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed/i.test(rawMessage);
+        const internal = /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|\/(?:home|tmp|var|opt|usr)\//i.test(rawMessage);
         record.error = {
           message: internal || !rawMessage.trim()
             ? 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.'

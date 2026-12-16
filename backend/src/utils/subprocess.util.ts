@@ -1,6 +1,32 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
+/** Variáveis que um processo filho pode herdar: nunca segredos da API. */
+const CHILD_ENV_ALLOWLIST = [
+  'PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'TESSDATA_PREFIX',
+  'PYTHONDONTWRITEBYTECODE'
+] as const;
+
+/**
+ * Ambiente mínimo para processos filhos (conversores, extratores, OCR):
+ * eles processam conteúdo não confiável e não precisam — nem devem —
+ * enxergar chaves, tokens ou a URI do banco do processo principal.
+ */
+export function childProcessEnv(extra: Record<string, string | undefined> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of CHILD_ENV_ALLOWLIST) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  for (const [name, value] of Object.entries(extra)) {
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
 export interface RunCommandOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
@@ -36,7 +62,7 @@ export async function runCommand(
       child = spawn(argv[0], argv.slice(1), {
         shell: false,
         cwd: options.cwd,
-        env: { ...process.env, ...options.env },
+        env: childProcessEnv(options.env),
         stdio: ['ignore', 'pipe', 'pipe']
       });
     } catch (error: any) {

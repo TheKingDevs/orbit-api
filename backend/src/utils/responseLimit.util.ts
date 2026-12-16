@@ -52,3 +52,14 @@ export async function readTextWithLimit(response: Response, maxBytes: number): P
   const bytes = await readBodyWithLimit(response, maxBytes);
   return new TextDecoder().decode(bytes);
 }
+
+/** Lê JSON de uma resposta externa com teto de bytes; inválido vira null. */
+export async function readJsonWithLimit(response: Response, maxBytes: number): Promise<unknown> {
+  const text = await readTextWithLimit(response, maxBytes);
+  if (!text.trim()) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}

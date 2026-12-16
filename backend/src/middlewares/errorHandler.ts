@@ -11,7 +11,21 @@ import { Logger } from '@utils/logger';
  * "erro temporário", sem o usuário saber se adianta tentar de novo.
  */
 const INTERNAL_DETAIL_PATTERN =
-  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|autentica[çc][ãa]o configurada|api[ _-]?key|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed/i;
+  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|\/(?:home|tmp|var|opt|usr)\//i;
+
+/** Detalhes de validação também passam pelo mesmo filtro da mensagem. */
+function sanitizeDetails(details: unknown): unknown {
+  if (typeof details === 'string') return sanitizeErrorMessage(details).slice(0, 500);
+  if (Array.isArray(details)) return details.slice(0, 20).map(sanitizeDetails);
+  if (details && typeof details === 'object') {
+    return Object.fromEntries(
+      Object.entries(details as Record<string, unknown>)
+        .slice(0, 20)
+        .map(([key, value]) => [key, sanitizeDetails(value)])
+    );
+  }
+  return details;
+}
 
 function sanitizeErrorMessage(message: string): string {
   if (!message) return 'Ocorreu uma falha no serviço.';
@@ -45,7 +59,7 @@ export function handleRouteError(error: unknown, path: string = ''): Response {
         success: false,
         errorType: error.errorType,
         message: sanitizeErrorMessage(error.message),
-        details: error.details
+        details: sanitizeDetails(error.details)
       },
       { status: error.statusCode, headers: baseHeaders }
     );

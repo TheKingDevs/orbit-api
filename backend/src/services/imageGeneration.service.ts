@@ -7,6 +7,8 @@ import { RateLimitError } from '@errors/RateLimitError';
 import { imageGenerationMinIntervalMs, imageGenerationTimeoutMs } from '@utils/timeout.util';
 import { hashParams, TtlCache } from '@utils/ttlCache.util';
 import { storageService } from '@services/storage.service';
+import { readBodyWithLimit, readJsonWithLimit } from '@utils/responseLimit.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 // Geração de imagem pelo serviço de geração de imagens.
 //
@@ -131,7 +133,7 @@ function parseRetryAfterSeconds(value: string | null): number | undefined {
 async function parseUpstreamRetryAfterSeconds(response: Response): Promise<number | undefined> {
   const fromHeader = parseRetryAfterSeconds(response.headers.get('retry-after'));
   if (fromHeader !== undefined) return fromHeader;
-  const data = await response.json().catch(() => null);
+  const data = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
   const message =
     data && typeof data === 'object' && !Array.isArray(data) && typeof (data as Record<string, unknown>).error === 'object'
       ? (data as { error: { message?: unknown } }).error.message
@@ -224,7 +226,7 @@ async function fetchGeneratedImage(
         await response.body?.cancel().catch(() => undefined);
         throw new DangerError('O serviço de geração de imagem retornou um formato inesperado.', 502);
       }
-      const bytes = Buffer.from(await response.arrayBuffer());
+      const bytes = Buffer.from(await readBodyWithLimit(response, IMAGE_LIMITS.maxResponseBytes));
       if (bytes.byteLength === 0) throw new DangerError('O serviço de geração de imagem retornou uma imagem vazia.', 502);
       if (bytes.byteLength > IMAGE_LIMITS.maxResponseBytes) {
         throw new DangerError('A imagem gerada excede o limite permitido.', 502);
@@ -245,7 +247,7 @@ async function fetchGeneratedImage(
     if (response.status === 401) {
       throw new DangerError('A chave registrada de geração de imagem foi rejeitada pelo serviço.', 502);
     }
-    const data = await response.json().catch(() => null);
+    const data = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
     const message =
       data && typeof data === 'object' && !Array.isArray(data) && typeof (data as Record<string, unknown>).error === 'object'
         ? (data as { error: { message?: unknown } }).error.message
@@ -261,9 +263,10 @@ async function fetchGeneratedImage(
 async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
   const ffmpeg = Bun.which('ffmpeg');
   if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para processar a imagem gerada.', 502);
-  const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args], {
+  const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', ...args], {
     stdout: 'ignore',
-    stderr: 'pipe'
+    stderr: 'pipe',
+    env: childProcessEnv()
   });
   let timedOut = false;
   const timeout = setTimeout(() => {
@@ -271,12 +274,12 @@ async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
     proc.kill();
   }, timeoutMs);
   timeout.unref?.();
-  const stderr = await new Response(proc.stderr).text();
+  await new Response(proc.stderr).text();
   const exitCode = await proc.exited;
   clearTimeout(timeout);
   if (timedOut) throw new DangerError('O processamento da imagem gerada excedeu o tempo limite.', 504);
   if (exitCode !== 0) {
-    throw new DangerError(`Não foi possível processar a imagem gerada: ${stderr.split('\n').pop() || 'erro desconhecido'}`, 502);
+    throw new DangerError('Não foi possível processar a imagem gerada.', 502);
   }
 }
 
@@ -284,8 +287,8 @@ async function probeImageDimensions(filePath: string): Promise<{ width: number; 
   const ffprobe = Bun.which('ffprobe');
   if (!ffprobe) throw new DangerError('ffprobe não encontrado para medir a imagem gerada.', 502);
   const proc = Bun.spawn(
-    [ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath],
-    { stdout: 'pipe', stderr: 'pipe' }
+    [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath],
+    { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv() }
   );
   const stdout = await new Response(proc.stdout).text();
   const exitCode = await proc.exited;

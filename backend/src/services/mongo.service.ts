@@ -1,6 +1,7 @@
 import { MongoClient, Db } from 'mongodb';
 import { Logger } from '@utils/logger';
 import dns from 'node:dns';
+import { readJsonWithLimit } from '@utils/responseLimit.util';
 
 // Configura servidores DNS públicos conhecidos para mitigar falhas de c-ares no Android/Termux
 try {
@@ -50,8 +51,8 @@ async function resolveSrvToSeedlist(srvUri: string): Promise<string> {
       const dohTxtUrl = `https://dns.google/resolve?name=${encodeURIComponent(clusterHost)}&type=TXT`;
 
       const [srvRes, txtRes] = await Promise.all([
-        fetch(dohSrvUrl, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()),
-        fetch(dohTxtUrl, { signal: AbortSignal.timeout(4000) }).then((r) => r.json())
+        fetch(dohSrvUrl, { signal: AbortSignal.timeout(4000) }).then((r) => readJsonWithLimit(r, 256 * 1024) as Promise<any>),
+        fetch(dohTxtUrl, { signal: AbortSignal.timeout(4000) }).then((r) => readJsonWithLimit(r, 256 * 1024) as Promise<any>)
       ]);
 
       if (Array.isArray(srvRes.Answer) && srvRes.Answer.length > 0) {

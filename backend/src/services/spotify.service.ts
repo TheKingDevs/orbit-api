@@ -1,7 +1,8 @@
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
-import { readTextWithLimit } from '@utils/responseLimit.util';
+import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { TtlCache } from '@utils/ttlCache.util';
@@ -73,7 +74,7 @@ export function rankSpotifyCandidates(
   const titleNorm = normalizeText(track.title);
   const artistNorm = normalizeText(track.artist);
   const scored = candidates
-    .filter(candidate => candidate.videoId && candidate.duration > 0)
+    .filter(candidate => /^[A-Za-z0-9_-]{1,20}$/.test(candidate.videoId) && candidate.duration > 0)
     .filter(candidate => !track.duration
       || Math.abs(candidate.duration - track.duration) <= DURATION_TOLERANCE_SECONDS)
     .map(candidate => {
@@ -189,7 +190,7 @@ class SpotifyService {
         { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
       );
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      data = await response.json();
+      data = await readJsonWithLimit(response, 1024 * 1024);
     } catch {
       throw new WarningError('Não foi possível pesquisar esta música agora. Tente novamente ou use o link da faixa.', 502);
     }
@@ -284,7 +285,7 @@ class SpotifyService {
     // Entrega o arquivo baixado, não por referência: a origem estrangula
     // a entrega direta e o arquivo chegava truncado (272 KB de uma faixa
     // de 233s medidos). Baixar aqui garante o áudio íntegro.
-    const tmpBase = join(getTempDir(), `spotify-${candidate.videoId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const tmpBase = join(getTempDir(), `spotify-${randomUUID()}`);
     const produced = await ytDlpService.downloadAudioBest(videoUrl, tmpBase, { deadlineMs, signal });
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return { stored, metadata: meta };
@@ -342,7 +343,7 @@ class SpotifyService {
         { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
       );
       if (response.ok) {
-        const data = await response.json() as Record<string, unknown>;
+        const data = await readJsonWithLimit(response, 256 * 1024) as Record<string, unknown>;
         return {
           title: typeof data.title === 'string' ? data.title : undefined,
           thumbnail: typeof data.thumbnail_url === 'string' ? data.thumbnail_url : undefined

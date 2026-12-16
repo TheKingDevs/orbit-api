@@ -20,6 +20,8 @@ interface BillingOrderDocument {
 }
 
 const PRICES: Record<PaidPlan, string> = { basic: '2.00', gold: '10.00' };
+const CHECKOUT_LIMIT_PER_HOUR = 10;
+const checkoutAttempts = new Map<string, number[]>();
 let orders: Collection<BillingOrderDocument> | null = null;
 const memoryOrders = new Map<string, BillingOrderDocument>();
 
@@ -54,6 +56,21 @@ class BillingService {
   async createCheckout(user: User, requestedPlan: unknown): Promise<{ checkoutUrl: string; orderId: string }> {
     if (!isPaidPlan(requestedPlan)) throw new DangerError('Plano solicitado inválido.', 400);
     if (user.role === 'owner') throw new DangerError('A conta proprietária não precisa contratar um plano.', 400);
+
+    // Teto de criação de pedidos por conta: cada checkout cria um
+    // pedido local e outro no provedor de pagamento.
+    const nowMs = Date.now();
+    const attempts = (checkoutAttempts.get(user.id) ?? []).filter(at => nowMs - at < 60 * 60 * 1000);
+    if (attempts.length >= CHECKOUT_LIMIT_PER_HOUR) {
+      throw new DangerError('Muitas tentativas de compra. Aguarde antes de tentar novamente.', 429);
+    }
+    attempts.push(nowMs);
+    checkoutAttempts.set(user.id, attempts);
+    if (checkoutAttempts.size > 10_000) {
+      for (const [key, value] of checkoutAttempts) {
+        if (value.every(at => nowMs - at >= 60 * 60 * 1000)) checkoutAttempts.delete(key);
+      }
+    }
     const orderId = `orb_${randomUUID()}`;
     const now = new Date();
     const record: BillingOrderDocument = {

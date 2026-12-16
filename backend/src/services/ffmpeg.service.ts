@@ -7,6 +7,7 @@ import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import { localProcessTimeoutMs, mediaFetchTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const ffmpegSemaphore = new Semaphore(4);
@@ -120,6 +121,9 @@ class FfmpegServiceImpl {
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
+        // Entrada é arquivo local já baixado: nenhum outro protocolo
+        // (rede, listas remotas) pode ser aberto pelo demuxer.
+        '-protocol_whitelist', 'file',
         '-i', inputPath
       ];
 
@@ -144,7 +148,8 @@ class FfmpegServiceImpl {
 
       const proc = Bun.spawn(args, {
         stdout: 'ignore',
-        stderr: 'pipe'
+        stderr: 'pipe',
+        env: childProcessEnv()
       });
 
       let timedOut = false;

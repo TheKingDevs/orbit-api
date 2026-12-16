@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DangerError } from '@errors/DangerError';
+import { readJsonWithLimit } from '@utils/responseLimit.util';
 
 const MERCADO_PAGO_API = 'https://api.mercadopago.com';
 
@@ -45,7 +46,7 @@ function apiMessage(payload: unknown): string | null {
 }
 
 async function readApiResponse<T>(response: Response): Promise<T> {
-  const payload = await response.json().catch(() => null);
+  const payload = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
   if (!response.ok) {
     const message = apiMessage(payload);
     throw new DangerError(
