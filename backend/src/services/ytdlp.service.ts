@@ -77,6 +77,45 @@ export function extractorFailureReason(stderr: string): string {
     .slice(0, 220);
 }
 
+export type ExtractorFailureKind = 'definitive' | 'extraction' | 'conversion' | 'unknown';
+
+/**
+ * Classifica a falha do extrator para decidir se vale repetir:
+ * - definitiva: o conteúdo não existe, é privado ou não tem a mídia
+ *   pedida — repetir com outro cliente devolve o mesmo erro e só
+ *   soma segundos (medido: foto pedida como vídeo levava 12s, com
+ *   duas extrações idênticas, antes do 422);
+ * - extração/download: a origem recusou a leitura ou a entrega —
+ *   repetir a mesma extração em outro formato também falha;
+ * - conversão: o arquivo baixou e a montagem/conversão falhou — aí
+ *   sim outro caminho de formato pode salvar.
+ */
+export function extractorFailureKind(stderr: string): ExtractorFailureKind {
+  const text = stderr.toLowerCase();
+  if (
+    /http error 404|http error 410|there is no video|no video in this post|no media found|video unavailable|private video|this video is private|removed by the uploader|account.*terminated|does not exist|page not found|post not found/.test(text)
+    && !/http error 403|http error 429/.test(text)
+  ) return 'definitive';
+  if (/postprocess|conversion failed|ffmpeg|invalid data found|moov atom|unable to convert|error opening output/.test(text)) {
+    return 'conversion';
+  }
+  if (/unable to download|http error|403|429|timed out|timeout|connection|network|ssl|certificate|sign in|bot|rate.?limit|throttl/.test(text)) {
+    return 'extraction';
+  }
+  return 'unknown';
+}
+
+/** Erro de download com a classificação da falha anexada. */
+function downloadFailure(message: string, stderr: string): WarningError {
+  const error = new WarningError(message, 502) as WarningError & { failureKind?: ExtractorFailureKind };
+  error.failureKind = extractorFailureKind(stderr);
+  return error;
+}
+
+function failureKindOf(error: unknown): ExtractorFailureKind | undefined {
+  return (error as { failureKind?: ExtractorFailureKind } | null)?.failureKind;
+}
+
 function parseDumpedJson(stdout: string): any {
   const text = stdout.trim();
   if (!text) return null;
@@ -267,6 +306,9 @@ class YtDlpService {
         } catch (error) {
           lastError = error;
           Logger.warning(`Extração local falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
+          // Erro definitivo (não existe/sem a mídia): repetir a
+          // mesma extração só soma segundos antes do erro de tipo.
+          if (failureKindOf(error) === 'definitive') break;
           if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
@@ -292,7 +334,7 @@ class YtDlpService {
           `Extrator local não devolveu mídia: ${extractorFailureReason(result.stderr)}`,
           'YtDlp'
         );
-        throw new WarningError('Não foi possível obter a mídia deste link.', 502);
+        throw downloadFailure('Não foi possível obter a mídia deste link.', result.stderr);
       }
 
       const format = pickFormat(entry, kind);
@@ -338,6 +380,7 @@ class YtDlpService {
           if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
           Logger.warning(`Download de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
+          if (failureKindOf(error) === 'definitive') break;
           if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
@@ -365,6 +408,7 @@ class YtDlpService {
           if (error instanceof Error && error.name === 'AbortError') throw error;
           lastError = error;
           Logger.warning(`Download rápido de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
+          if (failureKindOf(error) === 'definitive') break;
           if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
@@ -400,8 +444,8 @@ class YtDlpService {
 
     const produced = outputPath.endsWith('.m4a') ? outputPath : `${outputPath}.m4a`;
     if (!existsSync(produced)) {
-      Logger.warning('Extrator local não gerou o arquivo de áudio rápido.', 'YtDlp');
-      throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
+      Logger.warning(`Download rápido sem arquivo: ${extractorFailureReason(result.stderr)}`, 'YtDlp');
+      throw downloadFailure('Não foi possível baixar o áudio deste link.', result.stderr);
     }
     return produced;
   }
@@ -426,6 +470,13 @@ class YtDlpService {
       return { path: produced, extension: 'm4a' };
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
+      // Falha de extração/download: o caminho MP3 usa o mesmo
+      // seletor e os mesmos clientes, então repetiria as mesmas
+      // extrações recusadas (medido: dezenas de segundos a mais
+      // antes do erro ou do próximo candidato). Só a falha de
+      // conversão/contêiner — ou causa desconhecida — tenta o MP3.
+      const kind = failureKindOf(error);
+      if (kind === 'definitive' || kind === 'extraction') throw error;
       Logger.warning('Download rápido de áudio falhou; usando MP3 com recodificação.', 'YtDlp');
     }
     const left = remaining();
@@ -476,8 +527,8 @@ class YtDlpService {
 
       const produced = outputPath.endsWith('.mp3') ? outputPath : `${outputPath}.mp3`;
       if (!existsSync(produced)) {
-        Logger.warning('Extrator local não gerou o arquivo de áudio.', 'YtDlp');
-        throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
+        Logger.warning(`Download de áudio sem arquivo: ${extractorFailureReason(result.stderr)}`, 'YtDlp');
+        throw downloadFailure('Não foi possível baixar o áudio deste link.', result.stderr);
       }
       return produced;
     }
@@ -522,7 +573,7 @@ class YtDlpService {
               `Download MP3 sem arquivo (cliente ${clients[attempt]}): ${extractorFailureReason(result.stderr)}`,
               'YtDlp'
             );
-            throw new WarningError('Não foi possível baixar o áudio deste link.', 502);
+            throw downloadFailure('Não foi possível baixar o áudio deste link.', result.stderr);
           }
           return produced;
         } catch (error) {
@@ -532,6 +583,7 @@ class YtDlpService {
             `Download MP3 falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
             'YtDlp'
           );
+          if (failureKindOf(error) === 'definitive') break;
           if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }
@@ -612,7 +664,7 @@ class YtDlpService {
               `Download de fluxo sem arquivo (cliente ${clients[attempt]}): ${extractorFailureReason(result.stderr)}`,
               'YtDlp'
             );
-            throw new WarningError('Não foi possível baixar o vídeo deste link.', 502);
+            throw downloadFailure('Não foi possível baixar o vídeo deste link.', result.stderr);
           }
           return;
         } catch (error) {
@@ -622,6 +674,7 @@ class YtDlpService {
             `Download de fluxo de vídeo falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
             'YtDlp'
           );
+          if (failureKindOf(error) === 'definitive') break;
           if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
         }
       }

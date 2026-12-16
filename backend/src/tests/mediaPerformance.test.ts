@@ -230,3 +230,23 @@ describe('Pinterest: fonte leve de informações do pin', () => {
     expect(pin.confirmed).toBe(false);
   });
 });
+
+import { extractorFailureKind } from '@services/ytdlp.service';
+
+describe('falha rápida do extrator', () => {
+  test('erro definitivo não repete a extração', () => {
+    expect(extractorFailureKind('ERROR: [Instagram] ABC: There is no video in this post')).toBe('definitive');
+    expect(extractorFailureKind('ERROR: Unable to download webpage: HTTP Error 404: Not Found')).toBe('definitive');
+    expect(extractorFailureKind('ERROR: Private video. Sign in if you have been granted access')).toBe('definitive');
+  });
+
+  test('recusa da origem é falha de extração, não de conversão', () => {
+    expect(extractorFailureKind('ERROR: unable to download video data: HTTP Error 403: Forbidden')).toBe('extraction');
+    expect(extractorFailureKind('ERROR: [youtube] ABC: Sign in to confirm you are not a bot')).toBe('extraction');
+  });
+
+  test('falha de montagem/conversão permite o caminho alternativo', () => {
+    expect(extractorFailureKind('ERROR: Postprocessing: Conversion failed!')).toBe('conversion');
+    expect(extractorFailureKind('')).toBe('unknown');
+  });
+});
