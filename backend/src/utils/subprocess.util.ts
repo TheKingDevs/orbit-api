@@ -6,7 +6,12 @@ const CHILD_ENV_ALLOWLIST = [
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
   'http_proxy', 'https_proxy', 'no_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'TESSDATA_PREFIX',
+  // Caminhos de CA do ambiente (não são segredos): sem eles, os
+  // extratores em Python falham a verificação TLS em redes com CA
+  // própria e repetem a tentativa até o limite, somando segundos.
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE',
+  'CURL_CA_BUNDLE', 'GIT_SSL_CAINFO', 'NODE_EXTRA_CA_CERTS',
+  'AWS_CA_BUNDLE', 'TESSDATA_PREFIX',
   'PYTHONDONTWRITEBYTECODE'
 ] as const;
 
