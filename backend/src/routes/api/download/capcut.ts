@@ -12,6 +12,11 @@ export async function downloadCapCutRoute(req: Request, url: URL): Promise<Respo
   authMiddleware(req);
 
   const rawUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
+  return Response.json(await downloadCapCut(rawUrl, resolvePublicBaseUrl(req, url)), { status: 200 });
+}
+
+/** Mesmo download do recurso síncrono, para o trabalho assíncrono. */
+export async function downloadCapCut(rawUrl: string, baseUrl: string): Promise<Record<string, unknown>> {
   const validatedUrl = validateSafeUrl(rawUrl, { platform: 'capcut', fieldName: 'url' });
 
   let resolved;
@@ -24,10 +29,9 @@ export async function downloadCapCutRoute(req: Request, url: URL): Promise<Respo
     });
   }
 
-  const baseUrl = resolvePublicBaseUrl(req, url);
   const stored = await storageService.registerRemote(resolved.directUrl, 'video', 'mp4');
 
-  return Response.json({
+  return {
     success: true,
     message: 'link do vídeo pronto para baixar!',
     mediaType: 'video',
@@ -39,5 +43,5 @@ export async function downloadCapCutRoute(req: Request, url: URL): Promise<Respo
       author: resolved.metadata.author,
       thumbnail: resolved.metadata.thumbnail
     }
-  }, { status: 200 });
+  };
 }

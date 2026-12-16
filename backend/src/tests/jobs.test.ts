@@ -363,6 +363,48 @@ describe('trabalhos de download (POST /api/jobs type download)', () => {
     expect(listData.jobs).toHaveLength(0);
   });
 
+  test('todas as plataformas de mídia têm trabalho: tipo inválido é 422 e pin conclui', async () => {
+    const { apiKey, userAgent } = makeUser();
+    await expect(
+      submitJobRoute(jobRequest('/api/jobs', 'POST', apiKey, userAgent, {
+        type: 'download', platform: 'pinterest',
+        url: 'https://www.pinterest.com/pin/123456789/', mediaType: 'audio'
+      }))
+    ).rejects.toMatchObject({ statusCode: 422 });
+    expect(db.findByApiKey(apiKey)?.dailyRequests).toBe(0);
+
+    const originalProxy = process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    try {
+      mockFetch(async () => Response.json({
+        status: 'success',
+        data: [{
+          id: '123456789',
+          images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc.jpg', width: 736 } }
+        }]
+      }));
+      const started = Date.now();
+      const response = await submitJobRoute(
+        jobRequest('/api/jobs', 'POST', apiKey, userAgent, {
+          type: 'download', platform: 'pinterest',
+          url: 'https://www.pinterest.com/pin/123456789/', mediaType: 'image'
+        })
+      );
+      expect(response.status).toBe(202);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      const data = (await response.json()) as { job: Record<string, unknown> };
+      const job = await pollJob(String(data.job.id), apiKey, userAgent, (j) => j.status === 'succeeded' || j.status === 'failed');
+      expect(job.status).toBe('succeeded');
+      const result = job.result as Record<string, unknown>;
+      expect(result.mediaType).toBe('image');
+      expect(String(result.downloadUrl)).toContain('/storage/');
+      cleanupStoredFile(String(result.downloadUrl));
+    } finally {
+      if (originalProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = originalProxy;
+    }
+  });
+
   test('trabalho de download desconhecido devolve 404 para GET e DELETE', async () => {
     const { apiKey, userAgent } = makeUser();
     const getReq = jobRequest('/api/jobs/inexistente', 'GET', apiKey, userAgent);

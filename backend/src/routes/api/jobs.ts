@@ -7,6 +7,10 @@ import { hashOwnerKey, jobQueue, type JobType } from '@services/jobQueue.service
 import { generateImage } from '@services/imageGeneration.service';
 import { DownloaderService } from '@services/downloader.service';
 import { spotifyService } from '@services/spotify.service';
+import { btchDownloaderService } from '@services/btchDownloader.service';
+import { devWorldBRService } from '@services/devworldbr.service';
+import { downloadCapCut } from '@routes/api/download/capcut';
+import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { parseImageGenerationBody } from '@routes/api/ai/image';
 import type { DownloadRequestDTO } from '@apptypes/download.type';
 import type { User } from '@models/User';
@@ -17,7 +21,12 @@ import type { User } from '@models/User';
  * POST /api/jobs cria um trabalho e devolve 202 na hora com o id:
  * - { type: "image", prompt, width?, height?, seed?, model? }
  *   ("image-generation" é aceito como alias de "image")
- * - { type: "download", platform, url?, name? }
+ * - { type: "download", platform, url?, name?, mediaType? }
+ *   Todas as plataformas de download têm caminho assíncrono: mídia
+ *   grande/longa não cabe em 3-5s de resposta síncrona, então o
+ *   trabalho responde na hora e o resultado vem da consulta, com
+ *   estado real. `mediaType` é o mesmo `type` dos recursos
+ *   síncronos (image/video/gif/album/auto, conforme a plataforma).
  *
  * GET /api/jobs lista os trabalhos do próprio usuário (mais recentes
  * primeiro; ?limit= de 1 a 50, padrão 20). GET /api/jobs/:id devolve o
@@ -41,8 +50,21 @@ import type { User } from '@models/User';
 
 const downloaderService = new DownloaderService();
 
-const JOB_PLATFORMS = ['spotify', 'soundcloud', 'play_audio', 'play_video', 'ytdl_audio', 'ytdl_video'] as const;
+const JOB_PLATFORMS = [
+  'spotify', 'soundcloud', 'play_audio', 'play_video', 'ytdl_audio', 'ytdl_video',
+  'instagram', 'pinterest', 'facebook', 'tiktok_video', 'tiktok_audio', 'tiktok_images',
+  'threads', 'twitter', 'capcut', 'google-drive'
+] as const;
 type JobPlatform = (typeof JOB_PLATFORMS)[number];
+
+/** Tipos de mídia aceitos por plataforma (mesmos dos recursos síncronos). */
+const JOB_MEDIA_TYPES: Partial<Record<JobPlatform, { allowed: string[]; fallback: string }>> = {
+  instagram: { allowed: ['image', 'video', 'album'], fallback: 'video' },
+  pinterest: { allowed: ['image', 'gif', 'video'], fallback: 'image' },
+  facebook: { allowed: ['video', 'image'], fallback: 'video' },
+  threads: { allowed: ['auto', 'video', 'image'], fallback: 'auto' },
+  twitter: { allowed: ['auto', 'video', 'image'], fallback: 'auto' }
+};
 
 const LIST_LIMIT_DEFAULT = 20;
 const LIST_LIMIT_MAX = 50;
@@ -75,6 +97,7 @@ interface ParsedDownloadJob {
   dto: DownloadRequestDTO | null;
   url: string;
   name?: string;
+  mediaType?: string;
 }
 
 function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob {
@@ -109,12 +132,60 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
   if (typeof body.url !== 'string' || !body.url.trim()) {
     throw new InvalidParameterError('O campo "url" é obrigatório para esta plataforma.');
   }
+  const url = body.url.trim();
+
+  // Plataformas com tipo de mídia: valida o tipo e o link já na
+  // criação, para parâmetro inválido responder 422 sem consumir cota
+  // nem ocupar a fila.
+  const mediaRule = JOB_MEDIA_TYPES[jobPlatform];
+  if (mediaRule) {
+    const mediaType = typeof body.mediaType === 'string' && body.mediaType.trim()
+      ? body.mediaType.trim()
+      : mediaRule.fallback;
+    if (!mediaRule.allowed.includes(mediaType)) {
+      throw new InvalidParameterError(
+        `O campo "mediaType" desta plataforma deve ser: ${mediaRule.allowed.join(', ')}.`
+      );
+    }
+    if (jobPlatform === 'threads' || jobPlatform === 'twitter') {
+      validateSafeUrl(url, { platform: jobPlatform, fieldName: 'url' });
+      return { platform: jobPlatform, dto: null, url, mediaType };
+    }
+    const dto = ValidatorUtil.validateDownloadPayload({
+      url,
+      platform: jobPlatform,
+      type: mediaType
+    });
+    return { platform: jobPlatform, dto, url, mediaType };
+  }
+
+  if (jobPlatform === 'tiktok_video' || jobPlatform === 'tiktok_audio') {
+    const dto = ValidatorUtil.validateDownloadPayload({
+      url,
+      platform: 'tiktok',
+      type: jobPlatform === 'tiktok_video' ? 'video' : 'audio'
+    });
+    return { platform: jobPlatform, dto, url };
+  }
+  if (jobPlatform === 'tiktok_images') {
+    validateSafeUrl(url, { platform: 'tiktok', fieldName: 'url' });
+    return { platform: jobPlatform, dto: null, url };
+  }
+  if (jobPlatform === 'capcut') {
+    validateSafeUrl(url, { platform: 'capcut', fieldName: 'url' });
+    return { platform: jobPlatform, dto: null, url };
+  }
+  if (jobPlatform === 'google-drive') {
+    validateSafeUrl(url, { platform: 'google-drive', fieldName: 'url' });
+    return { platform: jobPlatform, dto: null, url };
+  }
+
   const dto = ValidatorUtil.validateDownloadPayload({
-    url: body.url.trim(),
+    url,
     platform: jobPlatform === 'soundcloud' ? 'soundcloud' : 'youtube',
     type: jobPlatform === 'ytdl_video' ? 'video' : 'audio'
   });
-  return { platform: jobPlatform, dto, url: body.url.trim() };
+  return { platform: jobPlatform, dto, url };
 }
 
 async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal: AbortSignal): Promise<unknown> {
@@ -135,6 +206,20 @@ async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal
         thumbnail: result.metadata.thumbnail
       }
     };
+  }
+  if (parsed.platform === 'threads' || parsed.platform === 'twitter' || parsed.platform === 'google-drive') {
+    return btchDownloaderService.download(
+      parsed.platform,
+      parsed.url,
+      (parsed.mediaType ?? 'auto') as 'auto' | 'video' | 'image',
+      baseUrl
+    );
+  }
+  if (parsed.platform === 'tiktok_images') {
+    return devWorldBRService.tiktokImages(parsed.url);
+  }
+  if (parsed.platform === 'capcut') {
+    return downloadCapCut(parsed.url, baseUrl);
   }
   if (!parsed.dto) throw new InvalidParameterError('Parâmetros de download inválidos.');
   return downloaderService.processDownload(parsed.dto, { baseUrl, signal });

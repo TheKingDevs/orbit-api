@@ -814,9 +814,10 @@ export const DOCS: ApiDoc[] = [
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048), para type image." },
       { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem, para type image." },
       { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo, para type image." },
-      { name: "platform", type: "text", required: false, description: "spotify, soundcloud, play_audio, play_video, ytdl_audio ou ytdl_video." },
-      { name: "url", type: "text", required: false, description: "Link da mídia (soundcloud, ytdl e spotify)." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play_audio e play_video)." },
+      { name: "platform", type: "text", required: false, description: "Plataforma do download: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive." },
+      { name: "url", type: "text", required: false, description: "Link da mídia, para as plataformas de link." },
+      { name: "mediaType", type: "text", required: false, description: "Tipo da mídia quando a plataforma tem mais de um: image, video, gif, album ou auto." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play_audio, play_video e spotify)." },
       { name: "limit", type: "number", required: false, description: "Quantidade na lista de trabalhos (1 a 50). Padrão: 20." }
     ]
   },

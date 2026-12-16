@@ -13,7 +13,7 @@ describe('publicWelcomeRoute', () => {
     expect(endpoints.jobs_create).toContain('202');
     expect(endpoints.jobs_create).toContain('type: "image"');
     expect(endpoints.jobs_create).toContain('type: "download"');
-    for (const platform of ['spotify', 'soundcloud', 'play_audio', 'play_video', 'ytdl_audio', 'ytdl_video']) {
+    for (const platform of ['spotify', 'soundcloud', 'play_audio', 'play_video', 'ytdl_audio', 'ytdl_video', 'instagram', 'pinterest', 'facebook', 'tiktok_video', 'threads', 'twitter', 'capcut', 'google-drive']) {
       expect(endpoints.jobs_create).toContain(platform);
     }
     expect(endpoints.jobs_list).toContain('GET /api/jobs');
