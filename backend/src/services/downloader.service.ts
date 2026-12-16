@@ -14,7 +14,7 @@ import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { TtlCache, hashParams } from '@utils/ttlCache.util';
-import { parsePinterestPin } from '@utils/pinterestPin.util';
+import { extractPinterestPinId, parsePinterestPin, parsePinterestWidgetPin } from '@utils/pinterestPin.util';
 import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { join } from 'node:path';
@@ -769,10 +769,15 @@ class BaseDownloaderService implements IDownloaderService {
     const outputPath = join(getTempDir(), `anim-${tag}.gif`);
     const isHls = /\.m3u8(?:[?#]|$)/i.test(videoUrl);
     try {
-      // Lista HLS não baixa como arquivo único: o conversor lê a
-      // lista e os fragmentos direto da origem validada.
-      const input = isHls ? this.validatedMediaCdnUrl(videoUrl) : inputPath;
-      if (!isHls) await this.downloadToTemp(videoUrl, inputPath, 100 * 1024 * 1024, 60_000);
+      // Lista HLS não baixa como arquivo único: o extrator local monta
+      // o MP4 primeiro (o conversor direto não honra o proxy do
+      // ambiente e a conexão trava).
+      if (isHls) {
+        await ytDlpService.downloadHlsMp4(this.validatedMediaCdnUrl(videoUrl), inputPath);
+      } else {
+        await this.downloadToTemp(videoUrl, inputPath, 100 * 1024 * 1024, 60_000);
+      }
+      const input = inputPath;
       await this.runFfmpeg([
         '-t', '20', '-i', input,
         '-vf', 'fps=10,scale=min(360\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer',
@@ -796,10 +801,15 @@ class BaseDownloaderService implements IDownloaderService {
   private async remuxHlsToMp4(hlsUrl: string): Promise<StoredMedia> {
     const tag = `${randomUUID()}`;
     const outputPath = join(getTempDir(), `hls-${tag}.mp4`);
-    await this.runFfmpeg([
-      '-i', this.validatedMediaCdnUrl(hlsUrl),
-      '-c', 'copy', '-movflags', '+faststart', outputPath
-    ], 90_000);
+    const safeUrl = this.validatedMediaCdnUrl(hlsUrl);
+    try {
+      await ytDlpService.downloadHlsMp4(safeUrl, outputPath);
+    } catch {
+      await this.runFfmpeg([
+        '-i', safeUrl,
+        '-c', 'copy', '-movflags', '+faststart', outputPath
+      ], 90_000);
+    }
     return storageService.registerLocalFile(outputPath, 'video', 'mp4');
   }
 
@@ -1104,6 +1114,45 @@ class BaseDownloaderService implements IDownloaderService {
    * capa estática rotulada de gif. Tipo incompatível com o pin é erro
    * direto (422), sem cair para os fallbacks.
    */
+  /**
+   * Objeto público do pin pela leitura de incorporação. Link curto não
+   * traz o código do pin: segue os redirecionamentos um a um (cada
+   * salto validado) até a URL completa revelar o código.
+   */
+  private async fetchPinterestWidgetPin(url: string) {
+    let pinId = extractPinterestPinId(url);
+    let current = url;
+    for (let hop = 0; !pinId && hop < 5; hop += 1) {
+      const res = await fetchSafeUrl(current, {
+        method: 'HEAD',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36'
+        },
+        signal: AbortSignal.timeout(8_000)
+      }, { maxRedirects: 0, platform: 'pinterest' });
+      const location = res.headers.get('location');
+      await res.body?.cancel().catch(() => undefined);
+      if (!location) break;
+      current = new URL(location, current).toString();
+      pinId = extractPinterestPinId(current);
+    }
+    if (!pinId) return undefined;
+
+    const res = await fetchSafeUrl(
+      `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${pinId}`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'application/json'
+        },
+        signal: AbortSignal.timeout(8_000)
+      },
+      { platform: 'pinterest' }
+    );
+    if (!res.ok) return undefined;
+    return parsePinterestWidgetPin(await readJsonWithLimit(res, 2 * 1024 * 1024));
+  }
+
   private async resolvePinterestMedia(url: string, type: string): Promise<ResolvedMedia | undefined> {
     if (type === 'audio') return undefined;
 
@@ -1135,7 +1184,13 @@ class BaseDownloaderService implements IDownloaderService {
         `Leitura da página do pin falhou: ${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}`,
         'PinterestDownloader'
       );
-      return undefined;
+    }
+    // A página recusa parte das leituras (403 medido com link curto):
+    // a leitura pública de incorporação devolve o mesmo objeto do pin
+    // e resolve sem cair para extratores lentos que também falham.
+    if (!pin?.confirmed) {
+      const widgetPin = await this.fetchPinterestWidgetPin(url).catch(() => undefined);
+      if (widgetPin?.confirmed) pin = widgetPin;
     }
     if (!pin) return undefined;
     if (!pin.imageUrl && !pin.gifUrl && !pin.videoUrl) return undefined;
@@ -1327,7 +1382,9 @@ class BaseDownloaderService implements IDownloaderService {
           return {
             mediaType: 'audio',
             directUrl: json.data.music,
-            suggestedExt: 'mp3',
+            // A faixa da publicação é AAC em contêiner M4A (medido:
+            // arquivo entregue como .mp3 não decodificava como MP3).
+            suggestedExt: 'm4a',
             metadata: {
               title: json.data.music_info?.title || json.data.title || 'TikTok Audio',
               duration: json.data.music_info?.duration || json.data.duration || 0,
