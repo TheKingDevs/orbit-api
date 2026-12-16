@@ -39,6 +39,8 @@ export interface PinterestPinMedia {
    * responder erro de tipo incompatível.
    */
   confirmed: boolean;
+  /** Verdadeiro quando a página veio bloqueada por login (sem dados do pin). */
+  authGated?: boolean;
 }
 
 function extractBalancedObject(html: string, start: number): string | undefined {
@@ -265,6 +267,9 @@ function parseLegacyPinObject(html: string, result: PinterestPinMedia): boolean 
 
 export function parsePinterestPin(html: string): PinterestPinMedia {
   const result: PinterestPinMedia = { confirmed: false };
+  // Página bloqueada por login: repetir a leitura devolve o mesmo
+  // bloqueio — quem chama vai direto para a próxima fonte.
+  if (html.includes('AuthGateBlocked')) result.authGated = true;
 
   parseCurrentPinObject(html, result);
   parseStructuredVideo(html, result);
@@ -287,5 +292,99 @@ export function parsePinterestPin(html: string): PinterestPinMedia {
     if (ogTitle) result.title = ogTitle.slice(0, 200);
   }
 
+  return result;
+}
+
+/** Id numérico do pin numa URL completa; undefined em link curto. */
+export function extractPinterestPinId(url: string): string | undefined {
+  return url.match(/\/pin\/(\d{5,})/)?.[1];
+}
+
+function isPinimgUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'pinimg.com' || host.endsWith('.pinimg.com');
+  } catch {
+    return false;
+  }
+}
+
+/** Coleta variantes de vídeo de listas aninhadas (formatos variam). */
+function collectVideoVariants(value: unknown, out: Record<string, any>, depth = 0): void {
+  if (!value || typeof value !== 'object' || depth > 4) return;
+  const record = value as Record<string, any>;
+  if (typeof record.url === 'string' && /\.(?:mp4|m3u8)(?:[?#]|$)/i.test(record.url)) {
+    out[record.url] = record;
+    return;
+  }
+  for (const entry of Object.values(record)) collectVideoVariants(entry, out, depth + 1);
+}
+
+/**
+ * Dados do pin pela fonte pública de informações do pin (JSON leve,
+ * sem a página inteira e sem barreira de login): imagem original,
+ * páginas do álbum, variantes de vídeo e metadados reais. Devolve
+ * undefined quando a resposta não traz o pin; quando traz, o
+ * resultado é confirmado — ausência de vídeo/gif é certeza para o
+ * erro de tipo incompatível.
+ */
+export function parsePinterestPinInfo(data: unknown): PinterestPinMedia | undefined {
+  const root = data as Record<string, any> | null;
+  const pin = Array.isArray(root?.data) ? root.data[0] : undefined;
+  if (!pin || typeof pin !== 'object') return undefined;
+
+  const result: PinterestPinMedia = { confirmed: true };
+
+  const pageImages: string[] = [];
+  const pages = pin.story_pin_data?.pages;
+  if (Array.isArray(pages)) {
+    for (const page of pages) {
+      const originals = cleanUrl(page?.image?.images?.originals?.url);
+      if (isPinimgUrl(originals)) {
+        if (!/\.gif(?:[?#]|$)/i.test(originals)) pageImages.push(originals);
+        applyImage(result, originals);
+      }
+      const variants: Record<string, any> = {};
+      const blocks = Array.isArray(page?.blocks) ? page.blocks : [];
+      for (const block of blocks) {
+        collectVideoVariants(block?.video_data?.video_list, variants);
+        collectVideoVariants(block?.video_data_v2?.video_list, variants);
+        const blockImage = cleanUrl(block?.image?.images?.originals?.url);
+        if (isPinimgUrl(blockImage)) {
+          if (!/\.gif(?:[?#]|$)/i.test(blockImage)) pageImages.push(blockImage);
+          applyImage(result, blockImage);
+        }
+      }
+      if (Object.keys(variants).length > 0) applyVideo(result, pickVideoFromList(variants));
+    }
+  }
+  const uniqueImages = [...new Set(pageImages)];
+  if (uniqueImages.length > 1) result.imageUrls = uniqueImages;
+
+  if (!result.imageUrl && !result.gifUrl && pin.images && typeof pin.images === 'object') {
+    const sizes = Object.values(pin.images as Record<string, any>)
+      .filter(entry => entry && isPinimgUrl(cleanUrl(entry.url)))
+      .sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0));
+    const best = sizes[0] ? upgradeImageUrl(cleanUrl(sizes[0].url) as string) : undefined;
+    if (isPinimgUrl(best)) applyImage(result, best);
+  }
+
+  const variants: Record<string, any> = {};
+  collectVideoVariants(pin.videos?.video_list, variants);
+  if (Object.keys(variants).length > 0) applyVideo(result, pickVideoFromList(variants));
+  if (result.videoUrl && !isPinimgUrl(result.videoUrl)) {
+    result.videoUrl = undefined;
+    result.videoIsHls = undefined;
+  }
+
+  const title = pin.story_pin_data?.metadata?.pin_title || pin.description || pin.title;
+  if (typeof title === 'string' && title.trim()) result.title = title.trim().slice(0, 200);
+  const profileUrl = typeof pin.pinner?.profile_url === 'string' ? pin.pinner.profile_url : '';
+  const author = profileUrl.match(/pinterest\.[a-z.]+\/([^/]+)\/?/i)?.[1]
+    || (typeof pin.pinner?.username === 'string' ? pin.pinner.username : undefined);
+  if (author) result.author = author.slice(0, 100);
+
+  if (!result.imageUrl && !result.gifUrl && !result.videoUrl) return undefined;
   return result;
 }

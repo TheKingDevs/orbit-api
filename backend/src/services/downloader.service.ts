@@ -14,7 +14,7 @@ import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
-import { parsePinterestPin } from '@utils/pinterestPin.util';
+import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, type PinterestPinMedia } from '@utils/pinterestPin.util';
 import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { join } from 'node:path';
@@ -1139,35 +1139,51 @@ class BaseDownloaderService implements IDownloaderService {
   private async resolvePinterestMedia(url: string, type: string): Promise<ResolvedMedia | undefined> {
     if (type === 'audio') return undefined;
 
-    const fetchPin = async () => {
-      const res = await fetchSafeUrl(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
-        },
-        signal: AbortSignal.timeout(8_000)
-      });
-      if (!res.ok) return undefined;
-      return parsePinterestPin(await readTextWithLimit(res, MAX_PINTEREST_PAGE_BYTES));
-    };
+    // Fonte leve primeiro: informações do pin em JSON pequeno, sem
+    // ler a página inteira (medido: ~7 KB e ~1s, contra ~1,3 MB da
+    // página) e sem a barreira de login que às vezes bloqueia a
+    // página. Só se ela não responder é que a página é lida.
+    let pin = await this.fetchPinterestPinInfo(url).catch(() => undefined);
 
-    let pin;
-    try {
-      pin = await fetchPin();
-      // A página varia por requisição: parte das respostas vem sem o
-      // objeto do pin (só a capa). Uma segunda leitura costuma trazer
-      // os dados completos e evita cair para extratores mais lentos
-      // ou responder o tipo errado.
-      for (let attempt = 0; pin && !pin.confirmed && attempt < 2; attempt += 1) {
-        const retry = await fetchPin().catch(() => undefined);
-        if (retry?.confirmed) pin = retry;
+    if (!pin) {
+      const fetchPin = async () => {
+        const res = await fetchSafeUrl(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
+          },
+          signal: AbortSignal.timeout(8_000)
+        });
+        if (!res.ok) return undefined;
+        return parsePinterestPin(await readTextWithLimit(res, MAX_PINTEREST_PAGE_BYTES));
+      };
+
+      try {
+        pin = await fetchPin();
+        // Página bloqueada por login ou já com a mídia definitiva:
+        // repetir a leitura não muda nada e só somava segundos.
+        const definitive = pin && (pin.authGated || pin.confirmed || pin.videoUrl || pin.gifUrl
+          || (pin.imageUrls && pin.imageUrls.length > 1));
+        if (pin && !definitive) {
+          // A página varia por requisição: parte das respostas vem
+          // sem o objeto do pin (só a capa). As leituras de
+          // confirmação rodam em paralelo — o pior caso custa uma
+          // leitura, não três em série.
+          const retries = await Promise.all([
+            fetchPin().catch(() => undefined),
+            fetchPin().catch(() => undefined)
+          ]);
+          pin = retries.find(retry => retry?.confirmed)
+            ?? retries.find(retry => retry && (retry.imageUrl || retry.gifUrl || retry.videoUrl))
+            ?? pin;
+        }
+      } catch (error) {
+        Logger.warning(
+          `Leitura da página do pin falhou: ${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}`,
+          'PinterestDownloader'
+        );
+        return undefined;
       }
-    } catch (error) {
-      Logger.warning(
-        `Leitura da página do pin falhou: ${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}`,
-        'PinterestDownloader'
-      );
-      return undefined;
     }
     if (!pin) return undefined;
     if (!pin.imageUrl && !pin.gifUrl && !pin.videoUrl) return undefined;
@@ -1228,6 +1244,48 @@ class BaseDownloaderService implements IDownloaderService {
       return { mediaType: 'image', directUrl: pin.imageUrl, metadata };
     }
     return undefined;
+  }
+
+  /**
+   * Informações do pin pela fonte pública leve. Link curto é
+   * resolvido pelos redirecionamentos (sem baixar a página) até o
+   * id do pin aparecer. Qualquer falha devolve undefined e a leitura
+   * da página assume.
+   */
+  private async fetchPinterestPinInfo(url: string): Promise<PinterestPinMedia | undefined> {
+    let pinId = extractPinterestPinId(url);
+    if (!pinId) {
+      let current = url;
+      for (let redirects = 0; redirects < 4 && !pinId; redirects += 1) {
+        const res = await fetchSafeUrl(current, {
+          method: 'HEAD',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36'
+          },
+          signal: AbortSignal.timeout(6_000)
+        }, { platform: 'pinterest', maxRedirects: 0 });
+        const location = res.headers.get('location');
+        await res.body?.cancel().catch(() => undefined);
+        if (!location) break;
+        current = new URL(location, current).toString();
+        pinId = extractPinterestPinId(current);
+      }
+    }
+    if (!pinId) return undefined;
+
+    const res = await fetchSafeUrl(
+      `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${pinId}`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: 'application/json'
+        },
+        signal: AbortSignal.timeout(6_000)
+      },
+      { platform: 'pinterest' }
+    );
+    if (!res.ok) return undefined;
+    return parsePinterestPinInfo(await readJsonWithLimit(res, 2 * 1024 * 1024));
   }
 
   private async resolvePinterestWithFallback(url: string, type: string): Promise<ResolvedMedia | undefined> {

@@ -162,3 +162,71 @@ describe('cache de Threads/X/Drive e CapCut', () => {
     else process.env.HTTPS_PROXY = originalProxy;
   });
 });
+
+import { parsePinterestPin, parsePinterestPinInfo } from '@utils/pinterestPin.util';
+
+describe('Pinterest: fonte leve de informações do pin', () => {
+  test('pin animado em páginas: vídeo MP4, capa original e duração', () => {
+    const pin = parsePinterestPinInfo({
+      status: 'success',
+      data: [{
+        id: '618752436344162537',
+        is_video: false,
+        videos: null,
+        description: 'Animação',
+        pinner: { profile_url: 'https://www.pinterest.com/autora/' },
+        images: { '564x': { url: 'https://i.pinimg.com/564x/aa/bb/cc.jpg', width: 564, height: 1002 } },
+        story_pin_data: {
+          metadata: { pin_title: '' },
+          pages: [{
+            image: { images: { originals: { url: 'https://i.pinimg.com/originals/aa/bb/cc.jpg', width: 576, height: 1024 } } },
+            blocks: [{
+              video_data: {
+                video_list: {
+                  V_720P: {
+                    V_720P: { url: 'https://v1.pinimg.com/videos/mc/720p/aa.mp4', width: 576, height: 1024, duration: 6566 },
+                    V_HLSV4: { url: 'https://v1.pinimg.com/videos/iht/hls/aa.m3u8', width: 576, height: 1024, duration: 6566 }
+                  }
+                }
+              }
+            }]
+          }]
+        }
+      }]
+    });
+    expect(pin?.confirmed).toBe(true);
+    expect(pin?.videoUrl).toBe('https://v1.pinimg.com/videos/mc/720p/aa.mp4');
+    expect(pin?.videoIsHls).toBe(false);
+    expect(pin?.videoDuration).toBe(7);
+    expect(pin?.imageUrl).toBe('https://i.pinimg.com/originals/aa/bb/cc.jpg');
+    expect(pin?.author).toBe('autora');
+  });
+
+  test('pin de imagem: original a partir do maior tamanho', () => {
+    const pin = parsePinterestPinInfo({
+      data: [{
+        id: '123456789',
+        images: {
+          '236x': { url: 'https://i.pinimg.com/236x/aa/bb/cc.jpg', width: 236 },
+          '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc.jpg', width: 736 }
+        }
+      }]
+    });
+    expect(pin?.imageUrl).toBe('https://i.pinimg.com/originals/aa/bb/cc.jpg');
+    expect(pin?.videoUrl).toBeUndefined();
+  });
+
+  test('resposta sem pin ou fora da rede de mídia não vira mídia', () => {
+    expect(parsePinterestPinInfo({ data: [] })).toBeUndefined();
+    expect(parsePinterestPinInfo(null)).toBeUndefined();
+    expect(parsePinterestPinInfo({
+      data: [{ id: '1', images: { '736x': { url: 'https://example.com/foto.jpg', width: 736 } } }]
+    })).toBeUndefined();
+  });
+
+  test('página bloqueada por login é marcada para falha rápida', () => {
+    const pin = parsePinterestPin('<script>{"v3GetPinQueryv2":{"__typename":"AuthGateBlocked"}}</script>');
+    expect(pin.authGated).toBe(true);
+    expect(pin.confirmed).toBe(false);
+  });
+});
