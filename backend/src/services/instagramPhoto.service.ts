@@ -102,19 +102,21 @@ class InstagramPhotoService {
       throw new WarningError('URL do Instagram inválida para foto.', 400);
     }
 
-    const oembed = await this.fetchOEmbed(shortcode);
-    const mediaId = oembed.mediaId ? Buffer.from(oembed.mediaId, 'utf8').toString('base64') : undefined;
-
-    let photoUrl: string | undefined;
-    try {
-      const embedHtml = await fetchFixedUrl(
+    // oEmbed (metadados) e página de incorporação (foto em tamanho
+    // real) são independentes: buscar em paralelo corta uma ida e
+    // volta da resposta, em vez de esperar uma para começar a outra.
+    const [oembed, embedHtml] = await Promise.all([
+      this.fetchOEmbed(shortcode),
+      fetchFixedUrl(
         `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
         EMBED_HEADERS
-      );
-      photoUrl = pickPhotoUrl(embedHtml, mediaId);
-    } catch (error) {
-      Logger.warning('Página de incorporação do Instagram falhou.', 'InstagramPhoto');
-    }
+      ).catch(() => {
+        Logger.warning('Página de incorporação do Instagram falhou.', 'InstagramPhoto');
+        return undefined;
+      })
+    ]);
+    const mediaId = oembed.mediaId ? Buffer.from(oembed.mediaId, 'utf8').toString('base64') : undefined;
+    const photoUrl = embedHtml ? pickPhotoUrl(embedHtml, mediaId) : undefined;
 
     const directUrl = photoUrl ?? oembed.thumbnailUrl;
     if (!directUrl) {

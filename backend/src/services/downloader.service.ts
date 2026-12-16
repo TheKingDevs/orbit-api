@@ -916,16 +916,26 @@ class BaseDownloaderService implements IDownloaderService {
 
     if (imageUrls.length === 0) {
       const shortcode = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]{1,30})/i)?.[1];
-      const codes = shortcode ? await ytDlpService.carouselChildCodes(url, shortcode) : [];
+      // Detecção de álbum e foto única em paralelo: antes a foto só
+      // começava depois da extração do álbum terminar, mesmo quando
+      // a publicação tinha uma imagem só (o caso comum).
+      const [codes, single] = await Promise.all([
+        shortcode ? ytDlpService.carouselChildCodes(url, shortcode).catch(() => [] as string[]) : Promise.resolve([] as string[]),
+        this.resolveInstagramImage(url).catch(error => {
+          if (isMediaTypeMismatch(error)) throw error;
+          return undefined;
+        })
+      ]);
       if (codes.length > 1) {
         imageUrls = await instagramPhotoService.resolveAlbumPhotos(codes);
       }
-    }
-
-    if (imageUrls.length === 0) {
-      const single = await this.resolveInstagramImage(url);
-      imageUrls = [single.directUrl];
-      metadata = single.metadata;
+      if (imageUrls.length === 0 && single) {
+        imageUrls = [single.directUrl];
+        metadata = single.metadata;
+      }
+      if (imageUrls.length === 0) {
+        throw new WarningError('Não foi possível obter a foto deste post do Instagram.', 502);
+      }
     }
 
     const storedImages = await Promise.all(
@@ -973,15 +983,18 @@ class BaseDownloaderService implements IDownloaderService {
       }
     }
 
-    const urls = await ytDlpService.galleryDlUrls(url);
+    // Galeria e checagem de vídeo em paralelo: sem imagem, a
+    // resposta de tipo incompatível não espera uma segunda extração
+    // em série depois da galeria.
+    const [urls, hasVideo] = await Promise.all([
+      ytDlpService.galleryDlUrls(url),
+      ytDlpService.resolve(url, 'video').then(() => true, () => false)
+    ]);
     const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
     if (imageUrl) {
       return { mediaType: 'image', directUrl: imageUrl, metadata: { title: 'Facebook Media', duration: 0, author: 'Facebook' } };
     }
     if (urls.some(candidate => /\.mp4(?:[?#]|$)/i.test(candidate))) throw mediaTypeMismatch('video');
-    // Sem imagem na galeria: se a publicação tem vídeo, é tipo
-    // incompatível, não falha de serviço.
-    const hasVideo = await ytDlpService.resolve(url, 'video').then(() => true, () => false);
     if (hasVideo) throw mediaTypeMismatch('video');
     throw new WarningError('Não foi possível obter a imagem desta publicação do Facebook.', 502);
   }
