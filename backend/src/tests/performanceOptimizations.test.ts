@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CanvasService } from '@services/canvas.service';
 import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
-import { devWorldBRService } from '@services/devworldbr.service';
+import { clearTikTokImagesCache, devWorldBRService } from '@services/devworldbr.service';
 import { askTextAi, resetTextAiStateForTests } from '@services/textAi.service';
 import { pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
@@ -61,6 +61,7 @@ afterEach(() => {
   ytDlpService.downloadAudioMp3 = originalDownloadAudioMp3;
   clearResolvedDownloadCache();
   clearSpotifyDownloadCache();
+  clearTikTokImagesCache();
 });
 
 describe('rotas rápidas sem provedores externos', () => {

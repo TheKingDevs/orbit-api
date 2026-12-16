@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { parsePinterestPin } from '@utils/pinterestPin.util';
-import { devWorldBRService } from '@services/devworldbr.service';
+import { clearTikTokImagesCache, devWorldBRService } from '@services/devworldbr.service';
 import { handleRouteError } from '@middlewares/errorHandler';
 import { WarningError, DangerError } from '@errors/index';
 import { downloadPlayAudioRoute } from '@routes/api/download/play_audio';
@@ -13,6 +13,7 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  clearTikTokImagesCache();
 });
 
 describe('Pinterest: formato atual da página do pin', () => {
