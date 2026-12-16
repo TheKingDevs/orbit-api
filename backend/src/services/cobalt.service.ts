@@ -56,7 +56,9 @@ export class CobaltService {
           ...(COBALT_API_KEY ? { Authorization: `Api-Key ${COBALT_API_KEY}` } : {})
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15_000)
+        // Resolução é consulta leve: 10s já é folga larga, e o
+        // fallback local não fica esperando além disso.
+        signal: AbortSignal.timeout(10_000)
       });
     } catch (error: any) {
       if (error instanceof Error && error.name === 'TimeoutError') {

@@ -564,7 +564,7 @@ async function fetchPublicJson(url: string): Promise<Record<string, unknown> | u
   try {
     const response = await fetch(url, {
       headers: { Accept: 'application/json', 'User-Agent': 'OrbitAPI/2.4' },
-      signal: AbortSignal.timeout(15_000)
+      signal: AbortSignal.timeout(8_000)
     });
     if (!response.ok) return undefined;
     const text = await readTextWithLimit(response, 1_000_000);
@@ -589,6 +589,39 @@ async function resolveTwitterPublic(
   const status = extractTwitterStatus(rawUrl);
   if (!status) return undefined;
 
+  // Fonte principal primeiro; a reserva entra com atraso curto se a
+  // principal demorar, em vez de só começar depois dela falhar
+  // (antes: até 15s + 15s em série no pior caso). Erro de tipo
+  // definitivo da principal responde na hora, sem esperar a reserva.
+  let secondaryPromise: Promise<Record<string, unknown> | undefined> | undefined;
+  const startSecondary = () => {
+    secondaryPromise ??= resolveTwitterSecondary(status, type);
+    // Sem uso quando a principal resolve: evita rejeição não tratada.
+    void secondaryPromise.catch(() => undefined);
+    return secondaryPromise;
+  };
+  const timer = setTimeout(startSecondary, 2_500);
+  timer.unref?.();
+
+  try {
+    const primary = await resolveTwitterPrimary(status, type);
+    if (primary) return primary;
+  } catch (error) {
+    if (!secondaryPromise) throw error;
+    const secondary = await secondaryPromise.catch(() => undefined);
+    if (secondary) return secondary;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  // Principal sem mídia: a reserva começa já, sem esperar o atraso.
+  return startSecondary();
+}
+
+async function resolveTwitterPrimary(
+  status: { user: string; id: string },
+  type: BtchMediaKind
+): Promise<Record<string, unknown> | undefined> {
   const primary = await fetchPublicJson(
     `https://api.fxtwitter.com/${status.user}/status/${status.id}`
   );
@@ -622,6 +655,13 @@ async function resolveTwitterPublic(
     });
   }
 
+  return undefined;
+}
+
+async function resolveTwitterSecondary(
+  status: { user: string; id: string },
+  type: BtchMediaKind
+): Promise<Record<string, unknown> | undefined> {
   const secondary = await fetchPublicJson(
     `https://api.vxtwitter.com/${status.user}/status/${status.id}`
   );

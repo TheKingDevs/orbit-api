@@ -257,11 +257,22 @@ class SpotifyService {
       `${metadata.artist} - ${metadata.title} official audio`,
       `${metadata.artist} - ${metadata.title}`
     ];
-    const searches = await Promise.allSettled(queries.map(query => youtubeService.search(query)));
+    // As duas consultas correm em paralelo, mas a primeira que
+    // trouxer candidato válido já libera o download: esperar a mais
+    // lenta somava segundos sem mudar a escolha na maioria dos casos.
+    const pending = new Map(queries.map((query, index) => [
+      index,
+      youtubeService.search(query).then(
+        value => ({ index, value }),
+        () => ({ index, value: undefined })
+      )
+    ]));
     const candidates: SpotifyCandidate[] = [];
-    for (const search of searches) {
-      if (search.status !== 'fulfilled') continue;
-      for (const item of search.value.data ?? []) {
+    let ranked: SpotifyCandidate[] = [];
+    while (pending.size > 0) {
+      const { index, value } = await Promise.race(pending.values());
+      pending.delete(index);
+      for (const item of value?.data ?? []) {
         candidates.push({
           videoId: item.id,
           title: item.titulo || item.title || '',
@@ -269,8 +280,9 @@ class SpotifyService {
           channel: item.canal || item.channel || ''
         });
       }
+      ranked = rankSpotifyCandidates(candidates, metadata);
+      if (ranked.length > 0) break;
     }
-    const ranked = rankSpotifyCandidates(candidates, metadata);
     if (ranked.length === 0) {
       throw new WarningError('Não foi encontrado áudio correspondente a esta faixa.', 502);
     }
