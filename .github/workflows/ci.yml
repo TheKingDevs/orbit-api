@@ -47,7 +47,9 @@ jobs:
         run: bun run build
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y xz-utils
+          sudo sh backend/scripts/install-ffmpeg.sh /usr/local/bin
 
       - name: Run unit tests
         working-directory: backend
