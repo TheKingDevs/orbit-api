@@ -29,12 +29,37 @@ function parseRange(range: string, size: number): { start: number; end: number }
 }
 
 /** Corta o fluxo assim que o total entregue passar do teto. */
-export function capStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+export function capStreamBytes(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  stallTimeoutMs: number = 30_000
+): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let total = 0;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const { done, value } = await reader.read();
+      // Sem teto de tempo total: arquivo grande em conexão lenta
+      // precisa terminar. Só a origem parada (sem entregar nada
+      // por muito tempo) corta a entrega.
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        stallTimer = setTimeout(
+          () => reject(new Error('A origem da mídia parou de responder.')),
+          stallTimeoutMs
+        );
+        stallTimer.unref?.();
+      });
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await Promise.race([reader.read(), stalled]);
+      } catch (error) {
+        await reader.cancel().catch(() => undefined);
+        controller.error(error);
+        return;
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
+      }
+      const { done, value } = chunk;
       if (done) {
         controller.close();
         return;
@@ -76,6 +101,12 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
   const remote = await storageService.resolveRemote(filename);
   if (remote) {
     const range = req.headers.get('range');
+    // O limite de tempo vale até a origem responder (cabeçalhos),
+    // não para o corpo inteiro: com o sinal cobrindo a entrega, um
+    // vídeo grande em conexão lenta era cortado no meio aos 10s.
+    const headersController = new AbortController();
+    const headersTimer = setTimeout(() => headersController.abort(), mediaFetchTimeoutMs());
+    headersTimer.unref?.();
     const upstream = await fetchSafeUrl(remote.url, {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
       headers: {
@@ -87,7 +118,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
         } : {}),
         ...(range ? { Range: range } : {})
       },
-      signal: AbortSignal.timeout(mediaFetchTimeoutMs())
+      signal: headersController.signal
     }).catch((error: unknown) => {
       // Registra a causa real (ex.: origem rejeitada na validação de URL)
       // sem vazar detalhes internos na resposta: a mensagem ao usuário
@@ -97,7 +128,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
         'Storage'
       );
       return null;
-    });
+    }).finally(() => clearTimeout(headersTimer));
 
     if (!upstream) throw new DangerError('Não foi possível acessar a origem da mídia. Tente novamente.', 502);
 

@@ -250,3 +250,31 @@ describe('falha rápida do extrator', () => {
     expect(extractorFailureKind('')).toBe('unknown');
   });
 });
+
+import { capStreamBytes } from '@routes/public/storage';
+
+describe('entrega por referência', () => {
+  test('origem parada corta a entrega; fluxo lento mas vivo termina', async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        // Nunca entrega o resto.
+      }
+    });
+    const reader = capStreamBytes(stalled, 1024, 50).getReader();
+    await reader.read();
+    await expect(reader.read()).rejects.toThrow('parou de responder');
+
+    const slow = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (let index = 0; index < 3; index += 1) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          controller.enqueue(new Uint8Array([index]));
+        }
+        controller.close();
+      }
+    });
+    const bytes = new Uint8Array(await new Response(capStreamBytes(slow, 1024, 500)).arrayBuffer());
+    expect([...bytes]).toEqual([0, 1, 2]);
+  });
+});

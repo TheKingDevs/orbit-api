@@ -347,7 +347,17 @@ class StorageService {
    * mais antigos até ficar abaixo dele. Arquivos da requisição atual
    * ainda não existem aqui, então nunca são apagados por esta limpeza.
    */
+  private lastQuotaCheckAt = 0;
+
   private enforceDiskQuota(): void {
+    // A varredura do diretório é síncrona (readdir + stat de cada
+    // arquivo) e rodava em todo registro de mídia, bloqueando o
+    // processo proporcionalmente ao número de arquivos vivos. O
+    // teto é uma proteção de disco, não uma regra por requisição:
+    // conferir a cada 30s mantém a proteção sem o custo por pedido.
+    const now = Date.now();
+    if (now - this.lastQuotaCheckAt < 30_000) return;
+    this.lastQuotaCheckAt = now;
     if (!existsSync(this.directory)) return;
 
     const files: Array<{ path: string; size: number; mtimeMs: number }> = [];
