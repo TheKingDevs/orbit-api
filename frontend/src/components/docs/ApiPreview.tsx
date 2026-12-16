@@ -81,6 +81,11 @@ function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value);
 }
 
+/** URL vinda de provedor externo só vira link/mídia se for http(s). */
+function safeHttpUrl(value: string | null | undefined): string | null {
+  return value && isHttpUrl(value) ? value : null;
+}
+
 function formatDuration(value: string | null): string | null {
   if (!value) return null;
 
@@ -604,7 +609,7 @@ function GeneratedImageResult({ generation }: { generation: JsonObject }) {
     );
   }
 
-  const src = image.startsWith("data:") || isHttpUrl(image)
+  const src = /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(image) || isHttpUrl(image)
     ? image
     : `data:image/webp;base64,${image}`;
 
@@ -697,8 +702,8 @@ function parseYouTube(data: unknown): YouTubeItem[] {
 
       return {
         title: getText(item, "titulo") ?? getText(item, "title") ?? "Vídeo sem título",
-        url: getText(item, "link") ?? getText(item, "url"),
-        image: getText(item, "imagen") ?? getText(item, "thumbnail"),
+        url: safeHttpUrl(getText(item, "link") ?? getText(item, "url")),
+        image: safeHttpUrl(getText(item, "imagen") ?? getText(item, "thumbnail")),
         duration: getText(item, "duracao") ?? getText(item, "duration"),
         views: asNumber(get(item, "views")) ?? asNumber(get(item, "viewCount")),
         channel: getText(item, "canal") ?? getText(item, "autor", "nome") ?? getText(item, "channel"),
@@ -779,9 +784,9 @@ function ShazamResult({ data }: { data: unknown }) {
 
   const title = getText(track, "titulo") ?? "Música identificada";
   const artist = getText(track, "artista");
-  const cover = getText(track, "capa");
-  const preview = getText(track, "preview");
-  const url = getText(track, "url_shazam");
+  const cover = safeHttpUrl(getText(track, "capa"));
+  const preview = safeHttpUrl(getText(track, "preview"));
+  const url = safeHttpUrl(getText(track, "url_shazam"));
 
   return (
     <div className="flex flex-col gap-4 rounded-xl border border-white/[0.07] bg-[#151517] p-4 sm:flex-row">
@@ -835,11 +840,12 @@ function parsePinterest(data: unknown): { query: string | null; count: number | 
 
       return {
         title: getText(pin, "title") ?? "",
-        pinUrl: getText(pin, "pin_url"),
-        image:
+        pinUrl: safeHttpUrl(getText(pin, "pin_url")),
+        image: safeHttpUrl(
           getText(pin, "image_url") ??
           getText(pin, "images", "large") ??
-          getText(pin, "images", "original"),
+          getText(pin, "images", "original")
+        ),
         uploader:
           getText(pin, "uploader", "full_name") ?? getText(pin, "uploader", "username")
       };
@@ -854,7 +860,7 @@ function parsePinterest(data: unknown): { query: string | null; count: number | 
 }
 
 function DownloadMediaResult({ data }: { data: unknown }) {
-  const url = getText(data, "downloadUrl");
+  const url = safeHttpUrl(getText(data, "downloadUrl"));
   const mediaType = getText(data, "mediaType");
 
   if (!url) {
@@ -939,7 +945,7 @@ function MediaResult({ data }: { data: unknown }) {
   const downloadUrl = getText(data, "downloadUrl") || getText(data, "url");
   const mediaType = getText(data, "mediaType");
   const title = getText(data, "metadata", "title") ?? getText(data, "title") ?? "Mídia";
-  const thumbnail = getText(data, "metadata", "thumbnail") || getText(data, "thumbnail");
+  const thumbnail = safeHttpUrl(getText(data, "metadata", "thumbnail") || getText(data, "thumbnail"));
 
   const isAudio = mediaType === "audio" || /\.(mp3|m4a|ogg|opus)($|\?)/i.test(downloadUrl || "");
   const isVideo = mediaType === "video" || /\.(mp4|webm|mkv|mov)($|\?)/i.test(downloadUrl || "");
@@ -1125,7 +1131,7 @@ function parseDownloadMedia(data: unknown): DownloadMediaItem[] {
           ? "gif"
           : "image",
       url: text,
-      thumbnail: asText(thumbnail)
+      thumbnail: safeHttpUrl(asText(thumbnail))
     });
   };
 
@@ -1152,8 +1158,11 @@ function parseDownloadMedia(data: unknown): DownloadMediaItem[] {
  */
 function DownloadResult({ data }: { data: unknown }) {
   const filename = getText(data, "filename") ?? getText(data, "data", "filename");
-  const previewUrl = getText(data, "previewUrl") ?? getText(data, "data", "previewUrl");
-  const downloadUrl = getText(data, "downloadUrl") ?? getText(data, "data", "downloadUrl");
+  const rawPreviewUrl = safeHttpUrl(getText(data, "previewUrl") ?? getText(data, "data", "previewUrl"));
+  const previewUrl = rawPreviewUrl && /^https:\/\/drive\.google\.com\//i.test(rawPreviewUrl)
+    ? rawPreviewUrl
+    : null;
+  const downloadUrl = safeHttpUrl(getText(data, "downloadUrl") ?? getText(data, "data", "downloadUrl"));
 
   // Arquivo do Drive: prévia incorporada + download.
   if (filename && previewUrl) {
@@ -1164,6 +1173,8 @@ function DownloadResult({ data }: { data: unknown }) {
           title={`Prévia de ${filename}`}
           className="h-[420px] w-full bg-white"
           loading="lazy"
+          sandbox="allow-scripts allow-same-origin allow-popups"
+          referrerPolicy="no-referrer"
           allow="autoplay"
         />
         <div className="flex flex-wrap items-center justify-between gap-3 p-3">
