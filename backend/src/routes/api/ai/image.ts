@@ -125,6 +125,9 @@ export async function imageGenerationRoute(req: Request): Promise<Response> {
   const body = await readJsonBody(req);
   const params = parseImageGenerationBody(body);
   const baseUrl = resolvePublicBaseUrl(req, new URL(req.url));
-  const result = await generateImage(params, { baseUrl });
+  // Síncrono não segura a conexão esperando slot por dezenas de
+  // segundos: acima disso responde 429 com o tempo real e o caminho
+  // de trabalhos (POST /api/jobs) continua disponível.
+  const result = await generateImage(params, { baseUrl, maxQueueWaitMs: 12_000 });
   return jsonResponse({ success: true, ...result });
 }

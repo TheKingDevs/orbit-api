@@ -14,6 +14,11 @@ import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { parseImageGenerationBody } from '@routes/api/ai/image';
 import type { DownloadRequestDTO } from '@apptypes/download.type';
 import type { User } from '@models/User';
+import { TranscriptionService } from '@services/transcription.service';
+import { SummarizationService } from '@services/summarization.service';
+import { mkdtempSync, rmSync } from 'fs';
+import { join } from 'path';
+import { getTempDir } from '@utils/temp.util';
 
 /**
  * Trabalhos assíncronos (endpoint único).
@@ -27,6 +32,11 @@ import type { User } from '@models/User';
  *   trabalho responde na hora e o resultado vem da consulta, com
  *   estado real. `mediaType` é o mesmo `type` dos recursos
  *   síncronos (image/video/gif/album/auto, conforme a plataforma).
+ * - { type: "download", platform, url?, name? }
+ * - multipart com type "transcription" ou "audio-summary" e o arquivo
+ *   no campo "file" (language?, style?, length?): áudio longo leva
+ *   minutos em instância pequena, então responde 202 na hora e o
+ *   resultado real aparece na consulta — sem segurar a conexão.
  *
  * GET /api/jobs lista os trabalhos do próprio usuário (mais recentes
  * primeiro; ?limit= de 1 a 50, padrão 20). GET /api/jobs/:id devolve o
@@ -228,6 +238,114 @@ async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal
 interface ParsedJob {
   jobType: JobType;
   run: (signal: AbortSignal) => Promise<unknown>;
+  onDiscard?: () => void;
+}
+
+const MAX_JOB_UPLOAD_BYTES = 50 * 1024 * 1024;
+const AUDIO_JOB_TYPES: Record<string, JobType> = {
+  transcription: 'transcription',
+  transcribe: 'transcription',
+  'audio-summary': 'audio-summary',
+  'audio-summarize': 'audio-summary',
+  'summarize-audio': 'audio-summary'
+};
+
+/**
+ * Trabalho de áudio enviado por multipart. O arquivo espera em disco
+ * (não em memória: fila com vários áudios de 50 MB estouraria a
+ * instância) e é removido ao terminar, falhar ou ser cancelado na
+ * fila. Validação acontece antes de qualquer consumo de cota.
+ */
+async function parseAudioJobForm(req: Request): Promise<ParsedJob> {
+  const contentLength = Number(req.headers.get('content-length') || 0);
+  if (contentLength > MAX_JOB_UPLOAD_BYTES + 1024 * 1024) {
+    throw new DangerError('Arquivo muito grande. O limite é de 50 MB.', 413);
+  }
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    throw new InvalidParameterError('Não foi possível ler o formulário multipart.');
+  }
+  const typeValue = form.get('type');
+  const jobType = typeof typeValue === 'string' ? AUDIO_JOB_TYPES[typeValue.trim().toLowerCase()] : undefined;
+  if (!jobType) {
+    throw new InvalidParameterError(
+      'Para trabalho com arquivo, o campo "type" deve ser "transcription" ou "audio-summary".'
+    );
+  }
+  const file = form.get('file') ?? form.get('audio') ?? form.get('media');
+  if (!(file instanceof Blob)) {
+    throw new InvalidParameterError('Envie o arquivo no campo "file".');
+  }
+  if (file.size === 0) throw new InvalidParameterError('O arquivo de áudio está vazio.');
+  if (file.size > MAX_JOB_UPLOAD_BYTES) {
+    throw new DangerError('Arquivo muito grande. O limite é de 50 MB.', 413);
+  }
+
+  const fields: Record<string, unknown> = {};
+  for (const key of ['language', 'idioma', 'lang', 'style', 'length']) {
+    const value = form.get(key);
+    if (typeof value === 'string') fields[key] = value;
+  }
+  const transcribeDto = ValidatorUtil.validateTranscribePayload(fields);
+  const summaryOptions = jobType === 'audio-summary'
+    ? ValidatorUtil.validateAudioSummarizeOptions(fields)
+    : undefined;
+
+  const directory = mkdtempSync(join(getTempDir(), 'orbit-job-audio-'));
+  const filePath = join(directory, 'input.bin');
+  const cleanup = () => {
+    try { rmSync(directory, { recursive: true, force: true }); } catch {}
+  };
+  try {
+    await Bun.write(filePath, file);
+  } catch {
+    cleanup();
+    throw new DangerError('Não foi possível guardar o arquivo do trabalho.', 500);
+  }
+
+  const filename = file instanceof File ? file.name : undefined;
+  const mimeType = file.type || undefined;
+  return {
+    jobType,
+    onDiscard: cleanup,
+    run: async () => {
+      try {
+        const data = new Uint8Array(await Bun.file(filePath).arrayBuffer());
+        const transcription = await TranscriptionService.transcribe(
+          { data, filename, mimeType },
+          transcribeDto.language
+        );
+        if (jobType === 'transcription') {
+          return {
+            success: true,
+            message: 'Transcrição concluída com sucesso.',
+            ...transcription
+          };
+        }
+        if (!transcription.text.trim()) {
+          throw new DangerError('A transcrição não reconheceu fala suficiente para gerar um resumo.', 422);
+        }
+        const summary = await SummarizationService.summarize(
+          transcription.text,
+          summaryOptions!,
+          transcription.language
+        );
+        return {
+          success: true,
+          message: 'Áudio transcrito e resumido com sucesso.',
+          text: transcription.text,
+          language: transcription.language,
+          requestedLanguage: transcription.requestedLanguage,
+          duration: transcription.duration,
+          summary
+        };
+      } finally {
+        cleanup();
+      }
+    }
+  };
 }
 
 function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob {
@@ -247,7 +365,7 @@ function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob
     };
   }
   throw new InvalidParameterError(
-    'O campo "type" deve ser "image" (geração de imagem; "image-generation" também é aceito) ou "download".'
+    'O campo "type" deve ser "image" (geração de imagem; "image-generation" também é aceito), "download" ou, com arquivo em multipart, "transcription"/"audio-summary".'
   );
 }
 
@@ -257,6 +375,26 @@ export async function submitJobRoute(req: Request): Promise<Response> {
   // Autentica sem consumir: a cota só é cobrada depois da validação do
   // corpo e da confirmação de espaço na fila (ver cabeçalho do arquivo).
   const user = authMiddleware(req, undefined, false);
+
+  const contentType = (req.headers.get('content-type') || '').toLowerCase();
+  if (contentType.startsWith('multipart/form-data')) {
+    const parsed = await parseAudioJobForm(req);
+    const owner = ownerHash(user);
+    try {
+      jobQueue.assertCanSubmit(parsed.jobType, owner);
+    } catch (error) {
+      parsed.onDiscard?.();
+      throw error;
+    }
+    authMiddleware(req);
+    const job = jobQueue.submit(
+      parsed.jobType,
+      owner,
+      ({ signal }) => parsed.run(signal),
+      parsed.onDiscard
+    );
+    return jsonResponse({ success: true, job }, 202);
+  }
 
   let body: unknown;
   try {
@@ -308,7 +446,7 @@ export async function cancelJobRoute(req: Request, url: URL): Promise<Response> 
 /** Rotas antigas por recurso: removidas, respondem 410 apontando para o endpoint único. */
 export function legacyJobsRoute(): never {
   throw new DangerError(
-    'Este endereço foi removido. Crie trabalhos em POST /api/jobs (JSON com "type": "image" ou "download"), liste em GET /api/jobs e consulte ou cancele em GET/DELETE /api/jobs/:id.',
+    'Este endereço foi removido. Crie trabalhos em POST /api/jobs (JSON com "type": "image"/"download" ou multipart com "type": "transcription"/"audio-summary" e o arquivo), liste em GET /api/jobs e consulte ou cancele em GET/DELETE /api/jobs/:id.',
     410
   );
 }

@@ -7,7 +7,7 @@ import { FontUtil } from '@utils/font.util';
 import { Logger } from '@utils/logger';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
 import { Semaphore } from '@utils/semaphore.util';
-import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
 import { createHash } from 'crypto';
 
@@ -15,7 +15,10 @@ type FontWeight = 'normal' | 'bold';
 const REMOTE_IMAGE_TIMEOUT_MS = 1_200;
 const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
 const canvasSemaphore = new Semaphore(4);
-const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100);
+// Teto de bytes além do de entradas: imagem grande em cache não pode
+// somar centenas de MB numa instância de 512 MB.
+const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 24 * 1024 * 1024, buffer => buffer.length);
+const canvasInFlight = new InFlightDedupe<Buffer>();
 
 export class CanvasService implements ICanvasService {
 
@@ -24,9 +27,11 @@ export class CanvasService implements ICanvasService {
     const cached = canvasCache.get(cacheKey);
     if (cached) return cached;
 
-    const result = await canvasSemaphore.run(() => this.generateWelcomeCardInternal(dto));
-    canvasCache.set(cacheKey, result);
-    return result;
+    return canvasInFlight.run(cacheKey, async () => {
+      const result = await canvasSemaphore.run(() => this.generateWelcomeCardInternal(dto));
+      canvasCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   private static async generateWelcomeCardInternal(dto: CanvasDTO): Promise<Buffer> {
@@ -74,9 +79,11 @@ export class CanvasService implements ICanvasService {
     const cached = canvasCache.get(cacheKey);
     if (cached) return cached;
 
-    const result = await canvasSemaphore.run(() => this.generateGoodbyeCardInternal(dto));
-    canvasCache.set(cacheKey, result);
-    return result;
+    return canvasInFlight.run(cacheKey, async () => {
+      const result = await canvasSemaphore.run(() => this.generateGoodbyeCardInternal(dto));
+      canvasCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   private static async generateGoodbyeCardInternal(dto: CanvasDTO): Promise<Buffer> {
@@ -130,9 +137,11 @@ export class CanvasService implements ICanvasService {
     const cached = canvasCache.get(cacheKey);
     if (cached) return cached;
 
-    const result = await FfmpegService.process(source, effects, options);
-    canvasCache.set(cacheKey, result);
-    return result;
+    return canvasInFlight.run(cacheKey, async () => {
+      const result = await FfmpegService.process(source, effects, options);
+      canvasCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   async generateWelcomeCard(dto: CanvasDTO): Promise<Buffer> {

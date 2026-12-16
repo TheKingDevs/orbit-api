@@ -448,6 +448,13 @@ class UserDatabase implements IUserService {
   private apiKeyRotationsInFlight: Set<string> = new Set();
   private usersCollection: Collection<UserDocument> | null = null;
   private requestCollection: Collection<RequestRecordDocument> | null = null;
+  // Gravações agrupadas: cada requisição consumida gerava uma escrita
+  // de usuário e uma inserção de histórico no banco. Em rajada, isso
+  // é uma fila de escritas disputando a instância pequena.
+  private pendingUserSaves = new Map<string, User>();
+  private userSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingRequestRecords: RequestRecordDocument[] = [];
+  private requestFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.seedDefaultUsersInMemory();
@@ -634,6 +641,7 @@ class UserDatabase implements IUserService {
         }
       ),
       this.requestCollection.createIndex({ userId: 1, timestamp: -1 }),
+      this.requestCollection.createIndex({ userId: 1, path: 1 }),
       this.requestCollection.createIndex(
         { timestamp: 1 },
         { expireAfterSeconds: REQUEST_RETENTION_SECONDS }
@@ -711,10 +719,24 @@ class UserDatabase implements IUserService {
   private scheduleUserSave(user: User): void {
     if (!this.usersCollection) return;
 
-    void this.persistUser(user, false).catch(error => {
-      const message = error instanceof Error ? error.message : String(error);
-      Logger.error(`Falha ao salvar usuário ${user.id}: ${message}`, 'MongoDB');
-    });
+    // Coalesce por usuário numa janela curta: o estado em memória é a
+    // fonte durante a execução e a escrita já era assíncrona; gravar
+    // uma vez por janela em vez de uma por requisição mantém o mesmo
+    // comportamento visível com muito menos escritas.
+    this.pendingUserSaves.set(user.id, user);
+    if (this.userSaveTimer) return;
+    this.userSaveTimer = setTimeout(() => {
+      this.userSaveTimer = null;
+      const users = [...this.pendingUserSaves.values()];
+      this.pendingUserSaves.clear();
+      for (const pending of users) {
+        void this.persistUser(pending, false).catch(error => {
+          const message = error instanceof Error ? error.message : String(error);
+          Logger.error(`Falha ao salvar usuário ${pending.id}: ${message}`, 'MongoDB');
+        });
+      }
+    }, 2_000);
+    this.userSaveTimer.unref?.();
   }
 
   private getTodayDateString(): string {
@@ -1176,7 +1198,9 @@ class UserDatabase implements IUserService {
 
     if (!this.requestCollection) return;
 
-    void this.requestCollection.insertOne({
+    // Histórico em lote: insere de 25 em 25 ou a cada 2s, em vez de
+    // uma ida ao banco por requisição atendida.
+    this.pendingRequestRecords.push({
       _id: record.id,
       userId,
       method: record.method,
@@ -1184,10 +1208,30 @@ class UserDatabase implements IUserService {
       status: record.status,
       timestamp: new Date(record.timestamp),
       durationMs: record.durationMs
-    }).catch(error => {
+    });
+    if (this.pendingRequestRecords.length >= 25) {
+      void this.flushRequestRecords();
+      return;
+    }
+    if (!this.requestFlushTimer) {
+      this.requestFlushTimer = setTimeout(() => {
+        this.requestFlushTimer = null;
+        void this.flushRequestRecords();
+      }, 2_000);
+      this.requestFlushTimer.unref?.();
+    }
+  }
+
+  private async flushRequestRecords(): Promise<void> {
+    if (!this.requestCollection || this.pendingRequestRecords.length === 0) return;
+    const records = this.pendingRequestRecords;
+    this.pendingRequestRecords = [];
+    try {
+      await this.requestCollection.insertMany(records, { ordered: false });
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       Logger.error(`Falha ao salvar histórico de requisições: ${message}`, 'MongoDB');
-    });
+    }
   }
 
   private invalidateUsageCache(userId: string): void {
@@ -1274,54 +1318,45 @@ class UserDatabase implements IUserService {
       return this.getUsageStatsFromMemory(userId, safeDays, page, limit);
     }
 
+    // Descarga do lote pendente antes de consultar: o uso mostrado
+    // inclui as requisições que acabaram de acontecer.
+    await this.flushRequestRecords();
+
     const since = new Date();
     since.setUTCHours(0, 0, 0, 0);
     since.setUTCDate(since.getUTCDate() - (safeDays - 1));
     const skip = (page - 1) * limit;
 
-    const [facet] = await this.requestCollection.aggregate<{
-      daily: Array<{ _id: string; count: number }>;
-      recent: RequestRecordDocument[];
-      top: Array<{ _id: string; count: number }>;
-      total: Array<{ count: number }>;
-    }>([
-      { $match: { userId } },
-      {
-        $facet: {
-          daily: [
-            { $match: { timestamp: { $gte: since } } },
-            {
-              $group: {
-                _id: {
-                  $dateToString: {
-                    format: '%Y-%m-%d',
-                    date: '$timestamp',
-                    timezone: 'UTC'
-                  }
-                },
-                count: { $sum: 1 }
-              }
-            }
-          ],
-          recent: [
-            { $sort: { timestamp: -1 } },
-            { $skip: skip },
-            { $limit: limit }
-          ],
-          top: [
-            { $group: { _id: '$path', count: { $sum: 1 } } },
-            { $sort: { count: -1 } },
-            { $limit: 6 }
-          ],
-          total: [{ $count: 'count' }]
+    // Consultas separadas e paralelas, cada uma usando seu índice
+    // (usuário+data, usuário+caminho): a agregação única anterior
+    // varria todo o histórico do usuário em cada ramo.
+    const [dailyRows, recentDocuments, topRows, totalRequests] = await Promise.all([
+      this.requestCollection.aggregate<{ _id: string; count: number }>([
+        { $match: { userId, timestamp: { $gte: since } } },
+        {
+          $group: {
+            _id: {
+              $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: 'UTC' }
+            },
+            count: { $sum: 1 }
+          }
         }
-      }
-    ]).toArray();
+      ]).toArray(),
+      this.requestCollection
+        .find({ userId })
+        .sort({ timestamp: -1 })
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      this.requestCollection.aggregate<{ _id: string; count: number }>([
+        { $match: { userId } },
+        { $group: { _id: '$path', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 6 }
+      ]).toArray(),
+      this.requestCollection.countDocuments({ userId })
+    ]);
 
-    const dailyRows = facet?.daily ?? [];
-    const recentDocuments = facet?.recent ?? [];
-    const topRows = facet?.top ?? [];
-    const totalRequests = facet?.total[0]?.count ?? 0;
 
     const dailyCounts = new Map(dailyRows.map(row => [row._id, row.count]));
     const daily: Array<{ date: string; count: number }> = [];

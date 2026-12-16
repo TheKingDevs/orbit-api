@@ -26,7 +26,7 @@ export async function publicWelcomeRoute(): Promise<Response> {
       texto: '/api/ai/texto?query=...&model=rapido (ou equilibrado)',
       shazam: 'GET /api/ai/shazam?audioUrl=... ou POST /api/ai/shazam (file, até 50 MB)',
       image_generate: 'POST /api/ai/image (JSON: { prompt, width?, height?, seed?, model? })',
-      jobs_create: 'POST /api/jobs — cria trabalho e responde 202 com o id. Imagem: { type: "image", prompt, width?, height?, seed?, model? }. Download: { type: "download", platform, url?, name?, mediaType? } — platform: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive; name para play_* e spotify, url para os demais; mediaType é o tipo da mídia quando a plataforma tem mais de um (image, video, gif, album ou auto)',
+      jobs_create: 'POST /api/jobs — cria trabalho e responde 202 com o id. Imagem: { type: "image", prompt, width?, height?, seed?, model? }. Download: { type: "download", platform, url?, name?, mediaType? } — platform: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive; name para play_* e spotify, url para os demais; mediaType é o tipo da mídia quando a plataforma tem mais de um (image, video, gif, album ou auto). Áudio longo: multipart com type "transcription" ou "audio-summary" e o arquivo no campo file (language?, style?, length?)',
       jobs_list: 'GET /api/jobs?limit=20 — seus trabalhos, do mais recente ao mais antigo',
       jobs_status: 'GET /api/jobs/:id — andamento do trabalho',
       jobs_cancel: 'DELETE /api/jobs/:id — cancela o trabalho',

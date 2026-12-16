@@ -2,12 +2,17 @@ import { DangerError, InvalidParameterError } from '@errors/index';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 // Para reconhecimento bastam os primeiros segundos: pelo link, lê no
 // máximo este tanto do início do áudio em vez do arquivo inteiro.
 const MAX_LINK_BYTES = 12 * 1024 * 1024;
-const PROCESS_TIMEOUT_MS = 90_000;
+const PROCESS_TIMEOUT_MS = 45_000;
+// Mesmo áudio, mesmo resultado: cache curto + dedupe evitam repetir
+// a partida do processo e a consulta externa.
+const shazamCache = new TtlCache<Record<string, unknown>>(10 * 60 * 1000, 100);
+const shazamInFlight = new InFlightDedupe<Record<string, unknown>>();
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_CONCURRENT_JOBS = 2;
 let activeJobs = 0;
@@ -53,6 +58,18 @@ function resolveShazamScript(): string {
 
 class ShazamUploadServiceImpl {
   async recognize(data: Uint8Array): Promise<Record<string, unknown>> {
+    const cacheKey = data.byteLength && data.byteLength <= MAX_UPLOAD_BYTES ? hashBytes(data) : '';
+    const cached = cacheKey ? shazamCache.get(cacheKey) : undefined;
+    if (cached) return cached;
+    if (!cacheKey) return this.recognizeInternal(data);
+    return shazamInFlight.run(cacheKey, async () => {
+      const result = await this.recognizeInternal(data);
+      shazamCache.set(cacheKey, result);
+      return result;
+    });
+  }
+
+  private async recognizeInternal(data: Uint8Array): Promise<Record<string, unknown>> {
     if (data.byteLength === 0) throw new InvalidParameterError('O arquivo de áudio está vazio.');
     if (data.byteLength > MAX_UPLOAD_BYTES) {
       throw new DangerError('Arquivo muito grande. O limite é de 50 MB.', 413);

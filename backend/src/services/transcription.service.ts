@@ -8,7 +8,7 @@ import { getTempDir } from '@utils/temp.util';
 import { transcriptionTimeoutMs, transcriptionProcessTimeoutMs } from '@utils/timeout.util';
 import { createHash } from 'crypto';
 import { availableParallelism } from 'os';
-import { TtlCache } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
@@ -54,6 +54,9 @@ interface WavData {
  * logo depois de transcrever — não decodifica de novo.
  */
 const transcriptionCache = new TtlCache<TranscriptionResult>(10 * 60 * 1000, 50);
+// Mesmo arquivo enviado ao mesmo tempo (ex.: transcrever e resumir em
+// paralelo) decodifica uma vez só.
+const transcriptionInFlight = new InFlightDedupe<TranscriptionResult>();
 
 export function clearTranscriptionCache(): void {
   transcriptionCache.clear();
@@ -72,6 +75,17 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     const cacheKey = this.cacheKey(input, language);
     const cached = cacheKey ? transcriptionCache.get(cacheKey) : undefined;
     if (cached) return cached;
+    if (cacheKey) {
+      return transcriptionInFlight.run(cacheKey, () => this.transcribeOnce(input, language, cacheKey));
+    }
+    return this.transcribeOnce(input, language, cacheKey);
+  }
+
+  private async transcribeOnce(
+    input: TranscriptionInput,
+    language: TranscribeLanguage,
+    cacheKey: string | undefined
+  ): Promise<TranscriptionResult> {
 
     if (activeTranscriptions >= MAX_ACTIVE_TRANSCRIPTIONS) {
       throw new DangerError('O serviço de transcrição está ocupado. Tente novamente em instantes.', 503);

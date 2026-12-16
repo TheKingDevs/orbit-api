@@ -5,7 +5,8 @@ import { join } from 'path';
 import { DangerError } from '@errors/index';
 import { RateLimitError } from '@errors/RateLimitError';
 import { imageGenerationMinIntervalMs, imageGenerationTimeoutMs } from '@utils/timeout.util';
-import { hashParams, TtlCache } from '@utils/ttlCache.util';
+import { hashParams, InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
+import { imageDimensions } from '@utils/imageDims.util';
 import { storageService } from '@services/storage.service';
 import { readBodyWithLimit, readJsonWithLimit } from '@utils/responseLimit.util';
 import { childProcessEnv } from '@utils/subprocess.util';
@@ -96,7 +97,18 @@ export function resetImageGenerationPacing(): void {
   nextAvailableAt = 0;
 }
 
-const imageCache = new TtlCache<GeneratedImage>(6 * 60 * 60_000, 200);
+interface CachedImage {
+  filename: string;
+  width: number;
+  height: number;
+  seed: number;
+}
+// O arquivo guardado expira em 30 min: cache mais longo que isso
+// devolvia link morto. 25 min mantém a reutilização dentro da vida
+// real do arquivo, e o nome (não a URL) é guardado para a URL ser
+// montada com a base de cada pedido.
+const imageCache = new TtlCache<CachedImage>(25 * 60_000, 200);
+const imageInFlight = new InFlightDedupe<CachedImage>();
 
 /** Limpa o cache determinístico (ex.: testes). */
 export function clearImageGenerationCache(): void {
@@ -150,13 +162,16 @@ async function parseUpstreamRetryAfterSeconds(response: Response): Promise<numbe
  * o mesmo slot — a corrida que existia aqui está corrigida.
  * No modo autenticado (chave registrada) não há intervalo mínimo.
  */
-async function acquireGenerationSlot(): Promise<void> {
+async function acquireGenerationSlot(maxQueueWaitMs: number = IMAGE_LIMITS.maxQueueWaitMs): Promise<void> {
   if (imageGenerationApiKey()) return;
   const now = Date.now();
   const waitMs = nextAvailableAt - now;
-  if (waitMs > IMAGE_LIMITS.maxQueueWaitMs) {
+  if (waitMs > maxQueueWaitMs) {
+    // Falha rápida com o tempo real de espera: segurar a conexão por
+    // dezenas de segundos só para entrar na fila é pior que responder
+    // já e deixar o cliente repetir ou enviar como trabalho.
     throw new RateLimitError(
-      'O limite gratuito de geração de imagem foi atingido. Aguarde antes de tentar novamente.',
+      'O limite gratuito de geração de imagem foi atingido. Aguarde antes de tentar novamente ou envie como trabalho em POST /api/jobs.',
       Math.ceil(waitMs / 1000)
     );
   }
@@ -283,7 +298,11 @@ async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
   }
 }
 
-async function probeImageDimensions(filePath: string): Promise<{ width: number; height: number }> {
+async function probeImageDimensions(filePath: string, bytes?: Buffer): Promise<{ width: number; height: number }> {
+  // Dimensões do cabeçalho, sem partir processo externo; a medição
+  // externa fica só como reserva para formato não reconhecido.
+  const fromHeader = bytes ? imageDimensions(bytes) : undefined;
+  if (fromHeader) return fromHeader;
   const ffprobe = Bun.which('ffprobe');
   if (!ffprobe) throw new DangerError('ffprobe não encontrado para medir a imagem gerada.', 502);
   const proc = Bun.spawn(
@@ -301,24 +320,48 @@ async function probeImageDimensions(filePath: string): Promise<{ width: number; 
 }
 
 /**
- * Remove a marca do serviço cortando a faixa inferior onde ela fica.
- * Cortar é preferível a borrar (delogo): não deixa artefato visível e o
- * custo é só uma faixa da borda inferior. As dimensões finais devolvidas
- * são as do arquivo após o corte.
+ * Remove a marca do serviço cortando a faixa inferior onde ela fica e,
+ * se a origem devolveu outro tamanho, ajusta para a dimensão pedida —
+ * tudo num processo só (antes eram corte e ajuste em processos
+ * separados, com medição externa entre eles). Cortar é preferível a
+ * borrar: não deixa artefato visível.
  */
-async function removeWatermarkStrip(inputPath: string, outputPath: string, height: number, extension: string): Promise<number> {
+async function cropAndResize(
+  inputPath: string,
+  outputPath: string,
+  rawWidth: number,
+  rawHeight: number,
+  extension: string,
+  targetWidth: number,
+  targetHeight: number
+): Promise<void> {
   const strip = Math.min(
     IMAGE_LIMITS.watermarkStripPx,
-    Math.max(0, Math.floor(height * IMAGE_LIMITS.watermarkStripMaxFraction))
+    Math.max(0, Math.floor(rawHeight * IMAGE_LIMITS.watermarkStripMaxFraction))
   );
-  if (strip <= 0) {
-    const { copyFile } = await import('fs/promises');
-    await copyFile(inputPath, outputPath);
-    return height;
+  const croppedHeight = rawHeight - strip;
+  const filters: string[] = [];
+  if (strip > 0) filters.push(`crop=iw:ih-${strip}`);
+  if (targetWidth !== rawWidth || targetHeight !== croppedHeight) {
+    filters.push(`scale=${targetWidth}:${targetHeight}:flags=lanczos`);
+  } else if (filters.length === 0) {
+    // Sem corte e já no tamanho: ainda assim reprocessa para validar
+    // que o arquivo é imagem de verdade antes de entregar.
+    filters.push('null');
   }
-  const qualityArgs = extension === 'jpg' ? ['-q:v', '2'] : [];
-  await runFfmpeg(['-i', inputPath, '-vf', `crop=iw:ih-${strip}`, ...qualityArgs, outputPath]);
-  return height - strip;
+  const qualityArgs = extension === 'jpg'
+    ? ['-q:v', '2']
+    : extension === 'png'
+      ? ['-c:v', 'png', '-compression_level', '3']
+      : [];
+  await runFfmpeg([
+    '-threads', '2',
+    '-i', inputPath,
+    '-filter_threads', '2',
+    ...(filters.length ? ['-vf', filters.join(',')] : []),
+    ...qualityArgs,
+    outputPath
+  ]);
 }
 
 export function randomSeed(): number {
@@ -331,65 +374,74 @@ export function randomSeed(): number {
  * que executa a geração — no fluxo de jobs, é o worker da fila (1 worker
  * = serialização garantida); no fluxo síncrono legado, é a própria rota.
  */
-export async function generateImage(params: GenerateImageParams, options: { baseUrl: string; signal?: AbortSignal }): Promise<GeneratedImage> {
+export async function generateImage(
+  params: GenerateImageParams,
+  options: { baseUrl: string; signal?: AbortSignal; maxQueueWaitMs?: number }
+): Promise<GeneratedImage> {
   const key = cacheKey(params);
   const cached = imageCache.get(key);
-  if (cached) return cached;
-
-  await acquireGenerationSlot();
-
-  // Pede a faixa da marca a mais na altura: depois do corte, a
-  // imagem sai exatamente na dimensão pedida (antes, 512×512
-  // pedido virava 512×448 entregue).
-  const requestedHeight = params.height;
-  const upstreamHeight = requestedHeight === undefined
-    ? undefined
-    : requestedHeight + IMAGE_LIMITS.watermarkStripPx;
-  const { url, headers } = buildImageUrl(params.prompt, {
-    model: params.model,
-    width: params.width,
-    height: upstreamHeight,
-    seed: params.seed
-  });
-  const { bytes, extension } = await fetchGeneratedImage(url, headers, options.signal);
-
-  const workdir = await mkdtemp(join(tmpdir(), 'orbit-image-'));
-  try {
-    const rawPath = join(workdir, `raw.${extension}`);
-    await writeFile(rawPath, bytes);
-    const { width: rawWidth, height: rawHeight } = await probeImageDimensions(rawPath);
-    const croppedPath = join(workdir, `cropped.${extension}`);
-    const croppedHeight = await removeWatermarkStrip(rawPath, croppedPath, rawHeight, extension);
-
-    // Dimensão pedida é contrato: se a origem devolveu outro tamanho
-    // (teto dela, arredondamento), ajusta para o pedido exato.
-    let finalPath = croppedPath;
-    let finalWidth = rawWidth;
-    let finalHeight = croppedHeight;
-    const targetWidth = params.width ?? rawWidth;
-    const targetHeight = requestedHeight ?? croppedHeight;
-    if (targetWidth !== rawWidth || targetHeight !== croppedHeight) {
-      finalPath = join(workdir, `final.${extension}`);
-      const qualityArgs = extension === 'jpg' ? ['-q:v', '2'] : [];
-      await runFfmpeg([
-        '-i', croppedPath,
-        '-vf', `scale=${targetWidth}:${targetHeight}:flags=lanczos`,
-        ...qualityArgs,
-        finalPath
-      ]);
-      finalWidth = targetWidth;
-      finalHeight = targetHeight;
-    }
-    const stored = await storageService.registerLocalFile(finalPath, 'image', extension);
-    const result: GeneratedImage = {
-      imageUrl: `${options.baseUrl}/storage/${stored.filename}`,
-      width: finalWidth,
-      height: finalHeight,
-      seed: params.seed
+  if (cached) {
+    return {
+      imageUrl: `${options.baseUrl}/storage/${cached.filename}`,
+      width: cached.width,
+      height: cached.height,
+      seed: cached.seed
     };
-    imageCache.set(key, result);
-    return result;
-  } finally {
-    await rm(workdir, { recursive: true, force: true });
   }
+
+  // Pedidos idênticos simultâneos geram uma imagem só: sem isso, cada
+  // um ocupava um slot do intervalo gratuito e gerava a mesma imagem.
+  const result = await imageInFlight.run(key, async () => {
+    await acquireGenerationSlot(options.maxQueueWaitMs);
+
+    // Pede a faixa da marca a mais na altura: depois do corte, a
+    // imagem sai exatamente na dimensão pedida (antes, 512×512
+    // pedido virava 512×448 entregue).
+    const requestedHeight = params.height;
+    const upstreamHeight = requestedHeight === undefined
+      ? undefined
+      : requestedHeight + IMAGE_LIMITS.watermarkStripPx;
+    const { url, headers } = buildImageUrl(params.prompt, {
+      model: params.model,
+      width: params.width,
+      height: upstreamHeight,
+      seed: params.seed
+    });
+    const { bytes, extension } = await fetchGeneratedImage(url, headers, options.signal);
+
+    const workdir = await mkdtemp(join(tmpdir(), 'orbit-image-'));
+    try {
+      const rawPath = join(workdir, `raw.${extension}`);
+      await writeFile(rawPath, bytes);
+      const { width: rawWidth, height: rawHeight } = await probeImageDimensions(rawPath, bytes);
+      const strip = Math.min(
+        IMAGE_LIMITS.watermarkStripPx,
+        Math.max(0, Math.floor(rawHeight * IMAGE_LIMITS.watermarkStripMaxFraction))
+      );
+      // Dimensão pedida é contrato: se a origem devolveu outro tamanho
+      // (teto dela, arredondamento), ajusta para o pedido exato.
+      const targetWidth = params.width ?? rawWidth;
+      const targetHeight = requestedHeight ?? (rawHeight - strip);
+      const finalPath = join(workdir, `final.${extension}`);
+      await cropAndResize(rawPath, finalPath, rawWidth, rawHeight, extension, targetWidth, targetHeight);
+      const stored = await storageService.registerLocalFile(finalPath, 'image', extension);
+      const generated: CachedImage = {
+        filename: stored.filename,
+        width: targetWidth,
+        height: targetHeight,
+        seed: params.seed
+      };
+      imageCache.set(key, generated);
+      return generated;
+    } finally {
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  return {
+    imageUrl: `${options.baseUrl}/storage/${result.filename}`,
+    width: result.width,
+    height: result.height,
+    seed: result.seed
+  };
 }
