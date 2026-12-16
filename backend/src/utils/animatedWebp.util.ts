@@ -65,10 +65,42 @@ export function isAnimatedWebp(input: Uint8Array): boolean {
   }
 }
 
-export async function extractAnimatedWebpFrames(
+export interface AnimatedWebpInfo {
+  width: number;
+  height: number;
+  durationsMs: number[];
+}
+
+/** Dimensões e duração de cada quadro, lidas só dos cabeçalhos. */
+export function animatedWebpInfo(input: Uint8Array): AnimatedWebpInfo {
+  const buf = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  const top = readChunks(buf, 12, buf.length);
+  const vp8x = top.find(chunk => chunk.type === 'VP8X');
+  if (!vp8x || vp8x.data.length < 10) throw new Error('WebP animado sem cabeçalho válido.');
+  const width = vp8x.data.readUIntLE(4, 3) + 1;
+  const height = vp8x.data.readUIntLE(7, 3) + 1;
+  if (width > MAX_CANVAS_SIDE || height > MAX_CANVAS_SIDE || width * height > MAX_CANVAS_PIXELS) {
+    throw new Error('A imagem animada é grande demais para converter.');
+  }
+  const frameChunks = top.filter(chunk => chunk.type === 'ANMF');
+  if (frameChunks.length === 0) throw new Error('WebP sem quadros de animação.');
+  if (frameChunks.length > MAX_FRAMES) {
+    throw new Error('A imagem animada tem quadros demais para converter.');
+  }
+  return {
+    width,
+    height,
+    durationsMs: frameChunks.map(chunk => {
+      if (chunk.data.length < 16) throw new Error('Quadro de animação inválido.');
+      return Math.min(60_000, Math.max(20, chunk.data.readUIntLE(12, 3) || 100));
+    })
+  };
+}
+
+async function composeAnimatedWebpFrames(
   input: Uint8Array,
-  directory: string
-): Promise<ExtractedFrame[]> {
+  onFrame: (canvas: ReturnType<typeof createCanvas>, durationMs: number, index: number) => Promise<void>
+): Promise<void> {
   const buf = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   const top = readChunks(buf, 12, buf.length);
   const vp8x = top.find(chunk => chunk.type === 'VP8X');
@@ -100,7 +132,6 @@ export async function extractAnimatedWebpFrames(
     ctx.fillRect(0, 0, width, height);
   }
 
-  const frames: ExtractedFrame[] = [];
   let disposePrevious = false;
   let previousRect = { x: 0, y: 0, w: width, h: height };
 
@@ -141,13 +172,37 @@ export async function extractAnimatedWebpFrames(
     if (noBlend) ctx.clearRect(x, y, w, h);
     ctx.drawImage(image, x, y, w, h);
 
-    const path = join(directory, `frame-${String(index).padStart(4, '0')}.png`);
-    await Bun.write(path, canvas.toBuffer('image/png'));
-    frames.push({ path, durationMs });
+    await onFrame(canvas, durationMs, index);
 
     disposePrevious = dispose === 1;
     previousRect = { x, y, w, h };
   }
+}
 
+export async function extractAnimatedWebpFrames(
+  input: Uint8Array,
+  directory: string
+): Promise<ExtractedFrame[]> {
+  const frames: ExtractedFrame[] = [];
+  await composeAnimatedWebpFrames(input, async (canvas, durationMs, index) => {
+    const path = join(directory, `frame-${String(index).padStart(4, '0')}.png`);
+    await Bun.write(path, canvas.toBuffer('image/png'));
+    frames.push({ path, durationMs });
+  });
   return frames;
+}
+
+/**
+ * Quadros compostos como pixels crus (RGBA), um de cada vez: quem
+ * converte para GIF alimenta o codificador em fluxo, sem codificar
+ * cada quadro em PNG em disco para decodificar logo em seguida —
+ * essa ida e volta era a maior parte do tempo da conversão.
+ */
+export async function streamAnimatedWebpFrames(
+  input: Uint8Array,
+  onFrame: (rgba: Buffer, durationMs: number, index: number) => Promise<void>
+): Promise<void> {
+  await composeAnimatedWebpFrames(input, async (canvas, durationMs, index) => {
+    await onFrame(canvas.data(), durationMs, index);
+  });
 }

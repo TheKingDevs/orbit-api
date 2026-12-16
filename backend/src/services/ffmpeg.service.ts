@@ -12,7 +12,9 @@ import { childProcessEnv } from '@utils/subprocess.util';
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const ffmpegSemaphore = new Semaphore(4);
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const CIRCLE_ALPHA_FILTER = `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(W/2)*(W/2)),255,0)'`;
+// Máscara circular de um plano só (alpha), combinada depois: avaliar
+// a expressão nos quatro canais por pixel era o efeito mais lento.
+const CIRCLE_MASK_FILTER = `geq=lum='if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(W/2)*(W/2)),255,0)'`;
 
 export type ImageSource = Buffer | Uint8Array | string;
 
@@ -114,34 +116,40 @@ class FfmpegServiceImpl {
     try {
       writeFileSync(inputPath, source);
 
-      const filters = this.buildFilterChain(effects, options);
       const args = [
         ffmpeg,
         '-y',
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
+        // Poucas threads: em instância com fração de CPU, dezenas de
+        // threads só disputam a mesma cota e gastam memória.
+        '-threads', '2',
         // Entrada é arquivo local já baixado: nenhum outro protocolo
         // (rede, listas remotas) pode ser aberto pelo demuxer.
         '-protocol_whitelist', 'file',
-        '-i', inputPath
+        '-i', inputPath,
+        '-filter_threads', '2',
+        ...this.buildFilterArgs(effects, options)
       ];
-
-      if (filters) {
-        args.push('-vf', filters);
-      }
 
       args.push('-frames:v', '1', '-an');
 
       if (format === 'webp') {
+        // Com perda em qualidade alta: o modo sem perda no nível
+        // máximo levava segundos em foto e gerava arquivo maior, sem
+        // ganho visível para figurinha/imagem de efeito.
         args.push(
           '-c:v', 'libwebp',
-          '-lossless', '1',
-          '-compression_level', '6',
+          '-lossless', '0',
+          '-q:v', '90',
+          '-compression_level', '4',
           '-pix_fmt', 'yuva420p'
         );
       } else {
-        args.push('-c:v', 'png', '-pix_fmt', 'rgba');
+        // Nível 3 comprime bem mais rápido que o padrão (6) com
+        // arquivo um pouco maior: velocidade primeiro.
+        args.push('-c:v', 'png', '-compression_level', '3', '-pix_fmt', 'rgba');
       }
 
       args.push(outputPath);
@@ -190,7 +198,23 @@ class FfmpegServiceImpl {
     }
   }
 
-  private buildFilterChain(effects: CanvasEffect[], options: FfmpegOptions): string {
+  private buildFilterArgs(effects: CanvasEffect[], options: FfmpegOptions): string[] {
+    const filters = this.buildFilterList(effects, options);
+    const circleAt = filters.indexOf('__circle__');
+    if (circleAt === -1) {
+      return filters.length ? ['-vf', filters.join(',')] : [];
+    }
+    const before = filters.slice(0, circleAt);
+    const after = filters.slice(circleAt + 1).filter(filter => filter !== '__circle__');
+    const graph = [
+      `[0:v]${before.length ? `${before.join(',')},` : ''}format=rgba,split[main][alpha]`,
+      `[alpha]format=gray,${CIRCLE_MASK_FILTER}[mask]`,
+      `[main][mask]alphamerge${after.length ? `,${after.join(',')}` : ''}[out]`
+    ].join(';');
+    return ['-filter_complex', graph, '-map', '[out]'];
+  }
+
+  private buildFilterList(effects: CanvasEffect[], options: FfmpegOptions): string[] {
     const filters: string[] = [];
     const size = options.size;
 
@@ -226,8 +250,7 @@ class FfmpegServiceImpl {
           break;
         case 'circle':
           filters.push(`crop='min(iw,ih)':'min(iw,ih)'`);
-          filters.push('format=rgba');
-          filters.push(CIRCLE_ALPHA_FILTER);
+          filters.push('__circle__');
           break;
         case 'gray':
           filters.push('hue=s=0');
@@ -243,7 +266,7 @@ class FfmpegServiceImpl {
       }
     }
 
-    return filters.join(',');
+    return filters;
   }
 
   private pixelFilter(size: number): string {

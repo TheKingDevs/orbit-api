@@ -7,8 +7,18 @@ import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
+import { imageDimensions } from '@utils/imageDims.util';
+import type { OcrResult as OcrResultType } from '@interface/IOcr';
 
 const ocrSemaphore = new Semaphore(2);
+// Mesma imagem + idioma: o texto não muda. Cache curto e dedupe de
+// pedidos simultâneos evitam repetir o processo de leitura.
+const ocrCache = new TtlCache<OcrResultType>(10 * 60 * 1000, 100);
+const ocrInFlight = new InFlightDedupe<OcrResultType>();
+// Acima deste lado, reduzir antes de ler: imagem de 8000px leva
+// dezenas de segundos e o texto continua legível em 3000px.
+const MAX_OCR_SIDE = 3000;
 
 /** Lê a saída do processo com teto: imagem patológica não gera texto sem fim. */
 async function readStreamCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<string> {
@@ -50,7 +60,16 @@ function detectImageFormat(data: Buffer): string | undefined {
 
 class OcrServiceImpl implements IOcrService {
   async recognize(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
-    return ocrSemaphore.run(() => this.recognizeInternal(data, language));
+    const cacheKey = data.byteLength ? `${language}:${hashBytes(data)}` : '';
+    const cached = cacheKey ? ocrCache.get(cacheKey) : undefined;
+    if (cached) return cached;
+    const run = () => ocrSemaphore.run(() => this.recognizeInternal(data, language));
+    if (!cacheKey) return run();
+    return ocrInFlight.run(cacheKey, async () => {
+      const result = await run();
+      ocrCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   private async recognizeInternal(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
@@ -85,12 +104,15 @@ class OcrServiceImpl implements IOcrService {
 
     try {
       writeFileSync(inputPath, image);
+      const ocrInputPath = await this.prepareInput(inputPath, directory, image);
 
       let processHandle: Bun.ReadableSubprocess;
       try {
         processHandle = Bun.spawn(
-          [executable, inputPath, 'stdout', '-l', engineLanguage, '--psm', '3'],
-          { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv() }
+          [executable, ocrInputPath, 'stdout', '-l', engineLanguage, '--psm', '3'],
+          // Poucas threads internas: em fração de CPU, o paralelismo
+          // padrão só disputa a mesma cota.
+          { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: '2' }) }
         );
       } catch {
         throw new DangerError('Não foi possível iniciar o Tesseract OCR.', 503);
@@ -128,6 +150,38 @@ class OcrServiceImpl implements IOcrService {
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Imagem gigante é reduzida para o teto de leitura antes do OCR.
+   * Se a redução falhar, segue com o arquivo original: reduzir é
+   * otimização, não requisito.
+   */
+  private async prepareInput(inputPath: string, directory: string, image: Buffer): Promise<string> {
+    const dims = imageDimensions(image);
+    if (!dims || Math.max(dims.width, dims.height) <= MAX_OCR_SIDE) return inputPath;
+    const ffmpeg = Bun.which('ffmpeg');
+    if (!ffmpeg) return inputPath;
+    const scaledPath = join(directory, 'scaled.png');
+    try {
+      const proc = Bun.spawn(
+        [
+          ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+          '-threads', '2', '-protocol_whitelist', 'file', '-i', inputPath,
+          '-filter_threads', '2',
+          '-vf', `scale=w='min(iw,${MAX_OCR_SIDE})':h='min(ih,${MAX_OCR_SIDE})':force_original_aspect_ratio=decrease:flags=lanczos`,
+          '-frames:v', '1', '-c:v', 'png', '-compression_level', '1', scaledPath
+        ],
+        { stdout: 'ignore', stderr: 'ignore', env: childProcessEnv() }
+      );
+      const timeout = setTimeout(() => proc.kill(), localProcessTimeoutMs());
+      timeout.unref?.();
+      const exitCode = await proc.exited;
+      clearTimeout(timeout);
+      return exitCode === 0 ? scaledPath : inputPath;
+    } catch {
+      return inputPath;
     }
   }
 }

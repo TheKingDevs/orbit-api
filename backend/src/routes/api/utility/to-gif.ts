@@ -5,91 +5,201 @@ import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
-import { extractAnimatedWebpFrames, isAnimatedWebp } from '@utils/animatedWebp.util';
+import {
+  animatedWebpInfo,
+  isAnimatedWebp,
+  streamAnimatedWebpFrames
+} from '@utils/animatedWebp.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
 
 const gifSemaphore = new Semaphore(2);
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+const MAX_DURATION_MS = 15_000;
+
+// Converter o mesmo arquivo de novo devolve o GIF guardado: a
+// conversão é determinística para os mesmos bytes de entrada.
+const gifCache = new TtlCache<Buffer>(10 * 60 * 1000, 50, 24 * 1024 * 1024, buffer => buffer.length);
+const gifInFlight = new InFlightDedupe<Buffer>();
 
 export async function toGifRoute(req: Request, url: URL): Promise<Response> {
+  void url;
   authMiddleware(req);
-  return gifSemaphore.run(() => toGifRouteInternal(req, url));
-}
-
-async function toGifRouteInternal(req: Request, url: URL): Promise<Response> {
-  const ffmpeg = Bun.which('ffmpeg');
-  if (!ffmpeg) throw new DangerError('ffmpeg não encontrado.');
-  let input: Uint8Array | undefined;
-  const ct = (req.headers.get('content-type') || '').toLowerCase();
-  if (req.method === 'POST') {
-    if (ct.startsWith('image/') || ct.startsWith('application/octet-stream')) {
-      input = new Uint8Array(await req.arrayBuffer());
-    } else if (ct.startsWith('multipart/form-data')) {
-      const form = await req.formData();
-      const file = ['file', 'image'].map(f => form.get(f)).find(v => v instanceof Blob) as Blob | undefined;
-      if (file) input = new Uint8Array(await file.arrayBuffer());
-    }
-  }
-  if (!input) throw new DangerError('Envie um arquivo de imagem.', 400);
+  // O corpo é lido antes do semáforo: cliente lento enviando o arquivo
+  // não pode ocupar um dos poucos slots de conversão.
+  const input = await readInput(req);
   if (input.byteLength === 0) throw new DangerError('O arquivo de imagem está vazio.', 400);
   if (input.byteLength > MAX_INPUT_BYTES) throw new DangerError('A imagem excede o limite de 20 MB.', 413);
 
-  const dir = mkdtempSync(join(getTempDir(), 'orbit-to-gif-'));
+  const cacheKey = hashBytes(input);
+  const cached = gifCache.get(cacheKey);
+  const output = cached ?? await gifInFlight.run(cacheKey, async () => {
+    const converted = await gifSemaphore.run(() => convertToGif(input));
+    gifCache.set(cacheKey, converted);
+    return converted;
+  });
 
-  try {
-    let ffmpegArgs: string[];
-    if (isAnimatedWebp(input)) {
-      // O ffmpeg não decodifica WebP animado; os quadros são extraídos
-      // e compostos antes, e o ffmpeg só monta o GIF com as durações.
-      let frames;
-      try {
-        frames = await extractAnimatedWebpFrames(input, dir);
-      } catch (error) {
-        throw new DangerError(
-          error instanceof Error ? error.message : 'Não foi possível converter a imagem para GIF.',
-          400
-        );
-      }
-      const list = frames
-        .map(frame => `file '${frame.path}'\nduration ${(frame.durationMs / 1000).toFixed(3)}`)
-        .join('\n');
-      await Bun.write(`${dir}/frames.txt`, `${list}\n`);
-      ffmpegArgs = [
-        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-        '-protocol_whitelist', 'file', '-f', 'concat', '-safe', '0', '-i', `${dir}/frames.txt`,
-        '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
-        '-frames:v', '300', '-t', '15', '-loop', '0', `${dir}/out.gif`
-      ];
-    } else {
-      await Bun.write(`${dir}/input.webp`, input);
-      ffmpegArgs = [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`];
+  return new Response(output as unknown as BodyInit, {
+    headers: {
+      'Content-Type': 'image/gif',
+      'Content-Length': String(output.length),
+      'Cache-Control': 'private, max-age=3600'
     }
-    const proc = Bun.spawn(ffmpegArgs, { stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() });
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      proc.kill();
-    }, localProcessTimeoutMs());
-    timeout.unref?.();
-    const [, exitCode] = await Promise.all([
-      new Response(proc.stderr).text(),
-      proc.exited
-    ]);
-    clearTimeout(timeout);
+  });
+}
 
-    if (timedOut) throw new DangerError('A conversão excedeu o tempo limite.', 504);
-    if (exitCode !== 0) throw new DangerError('Não foi possível converter a imagem para GIF.', 400);
+async function readInput(req: Request): Promise<Uint8Array> {
+  const ct = (req.headers.get('content-type') || '').toLowerCase();
+  if (req.method === 'POST') {
+    if (ct.startsWith('image/') || ct.startsWith('application/octet-stream')) {
+      const declared = Number(req.headers.get('content-length') || 0);
+      if (declared > MAX_INPUT_BYTES) throw new DangerError('A imagem excede o limite de 20 MB.', 413);
+      return new Uint8Array(await req.arrayBuffer());
+    }
+    if (ct.startsWith('multipart/form-data')) {
+      const form = await req.formData();
+      const file = ['file', 'image'].map(f => form.get(f)).find(v => v instanceof Blob) as Blob | undefined;
+      if (file) {
+        if (file.size > MAX_INPUT_BYTES) throw new DangerError('A imagem excede o limite de 20 MB.', 413);
+        return new Uint8Array(await file.arrayBuffer());
+      }
+    }
+  }
+  throw new DangerError('Envie um arquivo de imagem.', 400);
+}
 
-    const out = Bun.file(`${dir}/out.gif`);
+async function convertToGif(input: Uint8Array): Promise<Buffer> {
+  const ffmpeg = Bun.which('ffmpeg');
+  if (!ffmpeg) throw new DangerError('ffmpeg não encontrado.');
+
+  const dir = mkdtempSync(join(getTempDir(), 'orbit-to-gif-'));
+  try {
+    const outputPath = join(dir, 'out.gif');
+    if (isAnimatedWebp(input)) {
+      await convertAnimatedWebp(ffmpeg, input, outputPath);
+    } else {
+      const inputPath = join(dir, 'input.bin');
+      await Bun.write(inputPath, input);
+      await runFfmpeg(ffmpeg, [
+        '-threads', '2',
+        '-protocol_whitelist', 'file', '-i', inputPath,
+        '-filter_threads', '2',
+        '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`,
+        '-frames:v', '300', '-t', '15', outputPath
+      ]);
+    }
+
+    const out = Bun.file(outputPath);
     if (!(await out.exists())) throw new DangerError('A conversão não gerou um arquivo GIF.', 500);
     if (out.size > MAX_OUTPUT_BYTES) throw new DangerError('O GIF gerado excede o limite de 20 MB.', 413);
-    const buf = await out.arrayBuffer();
-    return new Response(buf, { headers: { 'Content-Type': 'image/gif', 'Content-Length': String(buf.byteLength) } });
+    return Buffer.from(await out.arrayBuffer());
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {}
   }
+}
+
+/**
+ * WebP animado: o decodificador de vídeo não lê esse formato, então os
+ * quadros são compostos aqui e entregues crus (RGBA) ao codificador
+ * em fluxo. Durações variáveis viram repetições do quadro numa taxa
+ * fixa derivada da menor duração (teto de 50fps), preservando o tempo
+ * total de cada quadro sem codificar PNG intermediário em disco.
+ */
+async function convertAnimatedWebp(ffmpeg: string, input: Uint8Array, outputPath: string): Promise<void> {
+  let info;
+  try {
+    info = animatedWebpInfo(input);
+  } catch (error) {
+    throw new DangerError(
+      error instanceof Error ? error.message : 'Não foi possível converter a imagem para GIF.',
+      400
+    );
+  }
+
+  const minDuration = Math.min(...info.durationsMs);
+  let fps = Math.max(1, Math.min(50, Math.round(1000 / minDuration)));
+  const repeatsFor = (rate: number) => info.durationsMs.map(
+    duration => Math.max(1, Math.round(duration * rate / 1000))
+  );
+  // Teto de quadros entregues: duração longa com quadro curto não pode
+  // virar uma enxurrada de repetições pelo pipe.
+  while (fps > 1 && repeatsFor(fps).reduce((sum, n) => sum + n, 0) > 750) {
+    fps = Math.max(1, Math.floor(fps / 2));
+  }
+  const repeats = repeatsFor(fps);
+
+  const proc = Bun.spawn(
+    [
+      ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-protocol_whitelist', 'pipe',
+      '-f', 'rawvideo', '-pix_fmt', 'rgba',
+      '-s', `${info.width}x${info.height}`,
+      '-framerate', String(fps),
+      '-i', 'pipe:0',
+      '-filter_threads', '2',
+      '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
+      '-frames:v', '750', '-t', '15', '-loop', '0', outputPath
+    ],
+    { stdin: 'pipe', stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() }
+  );
+
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+  }, localProcessTimeoutMs());
+  timeout.unref?.();
+
+  const stderrPromise = new Response(proc.stderr).text();
+  let elapsedMs = 0;
+  try {
+    await streamAnimatedWebpFrames(input, async (rgba, durationMs, index) => {
+      if (elapsedMs >= MAX_DURATION_MS) return;
+      elapsedMs += durationMs;
+      for (let repeat = 0; repeat < repeats[index]; repeat += 1) {
+        proc.stdin.write(rgba);
+        await proc.stdin.flush();
+      }
+    });
+  } catch (error) {
+    proc.kill();
+    await proc.exited.catch(() => undefined);
+    clearTimeout(timeout);
+    if (timedOut) throw new DangerError('A conversão excedeu o tempo limite.', 504);
+    throw new DangerError(
+      error instanceof Error ? error.message : 'Não foi possível converter a imagem para GIF.',
+      400
+    );
+  }
+  await Promise.resolve(proc.stdin.end()).catch(() => undefined);
+  await stderrPromise;
+  const exitCode = await proc.exited;
+  clearTimeout(timeout);
+
+  if (timedOut) throw new DangerError('A conversão excedeu o tempo limite.', 504);
+  if (exitCode !== 0) throw new DangerError('Não foi possível converter a imagem para GIF.', 400);
+}
+
+async function runFfmpeg(ffmpeg: string, args: string[]): Promise<void> {
+  const proc = Bun.spawn(
+    [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args],
+    { stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() }
+  );
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+  }, localProcessTimeoutMs());
+  timeout.unref?.();
+  const [, exitCode] = await Promise.all([
+    new Response(proc.stderr).text(),
+    proc.exited
+  ]);
+  clearTimeout(timeout);
+  if (timedOut) throw new DangerError('A conversão excedeu o tempo limite.', 504);
+  if (exitCode !== 0) throw new DangerError('Não foi possível converter a imagem para GIF.', 400);
 }

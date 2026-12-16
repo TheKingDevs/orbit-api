@@ -8,11 +8,12 @@ import { FontUtil } from '@utils/font.util';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
-import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 
 const attpSemaphore = new Semaphore(2);
-const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100);
+const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 16 * 1024 * 1024, buffer => buffer.length);
+const ttpInFlight = new InFlightDedupe<Buffer>();
 
 const WIDTH = 512;
 const HEIGHT = 512;
@@ -35,17 +36,19 @@ class TtpServiceImpl implements ITtpService {
     const cached = ttpCache.get(cacheKey);
     if (cached) return cached;
 
-    const canvas = createCanvas(WIDTH, HEIGHT);
-    const ctx = canvas.getContext('2d');
-    const text = this.normalizeText(dto.text);
-    const layout = this.layoutText(ctx, text, WIDTH - PADDING * 2, HEIGHT - PADDING * 2, dto.fontSize);
+    return ttpInFlight.run(cacheKey, async () => {
+      const canvas = createCanvas(WIDTH, HEIGHT);
+      const ctx = canvas.getContext('2d');
+      const text = this.normalizeText(dto.text);
+      const layout = this.layoutText(ctx, text, WIDTH - PADDING * 2, HEIGHT - PADDING * 2, dto.fontSize);
 
-    this.fillBackground(ctx, dto.backgroundColor);
-    this.drawStaticText(ctx, layout, dto);
+      this.fillBackground(ctx, dto.backgroundColor);
+      this.drawStaticText(ctx, layout, dto);
 
-    const result = canvas.toBuffer('image/png');
-    ttpCache.set(cacheKey, result);
-    return result;
+      const result = canvas.toBuffer('image/png');
+      ttpCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   async generateAttp(dto: TtpDTO): Promise<Buffer> {
@@ -53,9 +56,11 @@ class TtpServiceImpl implements ITtpService {
     const cached = ttpCache.get(cacheKey);
     if (cached) return cached;
 
-    const result = await attpSemaphore.run(() => this.generateAttpInternal(dto));
-    ttpCache.set(cacheKey, result);
-    return result;
+    return ttpInFlight.run(cacheKey, async () => {
+      const result = await attpSemaphore.run(() => this.generateAttpInternal(dto));
+      ttpCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   private async generateAttpInternal(dto: TtpDTO): Promise<Buffer> {
@@ -75,25 +80,26 @@ class TtpServiceImpl implements ITtpService {
       dto.fontSize
     );
 
+    // Fundo + brilho fixo pré-renderizados uma vez: redesenhar o
+    // gradiente em cada quadro era trabalho repetido idêntico.
+    const background = createCanvas(WIDTH, HEIGHT);
+    const backgroundCtx = background.getContext('2d');
+    this.fillBackground(backgroundCtx, dto.backgroundColor);
+    this.drawAnimatedGlow(backgroundCtx, 0);
+
     try {
-      const frames: Buffer[] = [];
-      for (let frame = 0; frame < frameCount; frame += 1) {
-        const canvas = createCanvas(WIDTH, HEIGHT);
-        const ctx = canvas.getContext('2d');
-        const progress = frame / frameCount;
-
-        this.fillBackground(ctx, dto.backgroundColor);
-        // Brilho fixo: o fundo não muda entre quadros, então a
-        // codificação só grava a área do texto que se move. Com o
-        // brilho animado, cada quadro mudava a imagem inteira e o
-        // GIF passava de 1 MB.
-        this.drawAnimatedGlow(ctx, 0);
-        this.drawAnimatedText(ctx, layout, dto, progress);
-
-        frames.push(canvas.data());
-      }
-
-      return await this.encodeGif(directory, ffmpeg, dto.fps, frames);
+      // Quadros em fluxo direto para o codificador: acumular todos em
+      // memória custava 1 MB por quadro (8s a 20fps = ~160 MB).
+      return await this.encodeGif(directory, ffmpeg, dto.fps, async writeFrame => {
+        for (let frame = 0; frame < frameCount; frame += 1) {
+          const canvas = createCanvas(WIDTH, HEIGHT);
+          const ctx = canvas.getContext('2d');
+          const progress = frame / frameCount;
+          ctx.drawImage(background, 0, 0);
+          this.drawAnimatedText(ctx, layout, dto, progress);
+          await writeFrame(canvas.data());
+        }
+      });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -117,15 +123,34 @@ class TtpServiceImpl implements ITtpService {
   ): TextLayout {
     const startSize = Math.min(preferredSize ?? 72, 110);
     const minSize = 16;
-
-    for (let fontSize = startSize; fontSize >= minSize; fontSize -= 1) {
+    // Maior tamanho que cabe, por busca binária: testar tamanho a
+    // tamanho (72, 71, 70...) refazia a quebra de linhas dezenas de
+    // vezes para texto longo. "Cabe" é monotônico no tamanho na
+    // prática; o resultado é conferido e, se não couber, cai para a
+    // varredura descendente a partir dele.
+    const fits = (fontSize: number): string[] | undefined => {
       ctx.font = FontUtil.getFont(fontSize, 'bold');
       const lines = this.wrapText(ctx, text, maxWidth);
       const lineHeight = Math.ceil(fontSize * 1.2);
+      return lines.length <= MAX_LINES && lines.length * lineHeight <= maxHeight ? lines : undefined;
+    };
 
-      if (lines.length <= MAX_LINES && lines.length * lineHeight <= maxHeight) {
-        return this.buildLayout(ctx, lines, fontSize, lineHeight);
+    let low = minSize;
+    let high = startSize;
+    let best: { fontSize: number; lines: string[] } | undefined;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const lines = fits(mid);
+      if (lines) {
+        best = { fontSize: mid, lines };
+        low = mid + 1;
+      } else {
+        high = mid - 1;
       }
+    }
+    if (best) {
+      ctx.font = FontUtil.getFont(best.fontSize, 'bold');
+      return this.buildLayout(ctx, best.lines, best.fontSize, Math.ceil(best.fontSize * 1.2));
     }
 
     ctx.font = FontUtil.getFont(minSize, 'bold');
@@ -382,7 +407,12 @@ class TtpServiceImpl implements ITtpService {
     return Array.from(this.segmenter.segment(value), part => part.segment);
   }
 
-  private async encodeGif(directory: string, ffmpeg: string, fps: number, frames: Buffer[]): Promise<Buffer> {
+  private async encodeGif(
+    directory: string,
+    ffmpeg: string,
+    fps: number,
+    produceFrames: (writeFrame: (frame: Buffer) => Promise<void>) => Promise<void>
+  ): Promise<Buffer> {
     const output = join(directory, 'output.gif');
     // Quadros crus por pipe: sem codificar/decodificar PNG de cada
     // quadro (era a maior parte do tempo) e com paleta de 128 cores,
@@ -419,10 +449,16 @@ class TtpServiceImpl implements ITtpService {
     timeout.unref?.();
 
     const stderrPromise = new Response(proc.stderr).text();
-    for (const frame of frames) {
-      proc.stdin.write(frame);
+    try {
+      await produceFrames(async frame => {
+        proc.stdin.write(frame);
+        // Espera o codificador consumir antes de renderizar o próximo
+        // quadro: sem isso, o pipe acumula quadros em memória.
+        await proc.stdin.flush();
+      });
+    } finally {
+      await Promise.resolve(proc.stdin.end()).catch(() => undefined);
     }
-    await proc.stdin.end();
     await stderrPromise;
     const exitCode = await proc.exited;
     clearTimeout(timeout);

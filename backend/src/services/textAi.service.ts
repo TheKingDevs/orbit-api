@@ -28,8 +28,6 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 export type TextAiProfile = 'rapido' | 'equilibrado' | 'resumo';
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_OUTPUT_TOKENS = 2_000;
 const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
 const COOLDOWN_MAX_MS = 6 * 60 * 60_000;
@@ -40,7 +38,7 @@ interface TextSource {
   url: string;
   model: string;
   apiKey: string;
-  attemptTimeoutMs: number;
+  reserve: boolean;
   extraHeaders?: Record<string, string>;
 }
 
@@ -65,9 +63,10 @@ export function hasTextAiKey(): boolean {
   return Boolean(primaryKey() || reserveKey());
 }
 
-function textAiTimeoutMs(): number {
+function textAiDeadlineMs(profile: TextAiProfile): number {
   const parsed = Number(process.env.TEXT_AI_TIMEOUT_MS);
-  return Number.isFinite(parsed) && parsed >= 1_000 ? Math.floor(parsed) : DEFAULT_TIMEOUT_MS;
+  const fromEnv = Number.isFinite(parsed) && parsed >= 1_000 ? Math.floor(parsed) : undefined;
+  return fromEnv ?? PROFILE_TIMING[profile].deadlineMs;
 }
 
 // Modelos gratuitos com retenção zero da fonte primária, por perfil:
@@ -77,6 +76,28 @@ const PRIMARY_MODELS: Record<TextAiProfile, string[]> = {
   rapido: ['deepseek-v4.1-flash-free', 'hy4-flash-free'],
   equilibrado: ['hy4-flash-free', 'deepseek-v4.1-flash-free'],
   resumo: ['deepseek-v4.1-flash-free', 'hy4-flash-free']
+};
+
+/**
+ * Ritmo por perfil. A segunda fonte primária entra em paralelo
+ * (hedge) se a primeira não responder no prazo curto: a cauda lenta
+ * de um modelo não segura a resposta. A reserva — que conta cada
+ * tentativa na cota — só entra quando as primárias falham ou a espera
+ * já passou do orçamento do perfil. Teto de saída menor no perfil
+ * rápido/resumo: gerar menos texto é o que mais encurta a resposta.
+ */
+interface ProfileTiming {
+  maxOutputTokens: number;
+  primaryAttemptMs: number;
+  hedgeMs: number;
+  reserveAfterMs: number;
+  reserveAttemptMs: number;
+  deadlineMs: number;
+}
+const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
+  rapido: { maxOutputTokens: 1_200, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 9_000, reserveAttemptMs: 12_000, deadlineMs: 20_000 },
+  equilibrado: { maxOutputTokens: 2_000, primaryAttemptMs: 14_000, hedgeMs: 5_000, reserveAfterMs: 14_000, reserveAttemptMs: 15_000, deadlineMs: 30_000 },
+  resumo: { maxOutputTokens: 800, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 9_000, reserveAttemptMs: 12_000, deadlineMs: 20_000 }
 };
 
 function buildSources(profile: TextAiProfile): TextSource[] {
@@ -90,7 +111,7 @@ function buildSources(profile: TextAiProfile): TextSource[] {
         url: 'https://opencode.ai/inference/openai/v1/chat/completions',
         model,
         apiKey: primary,
-        attemptTimeoutMs: 25_000
+        reserve: false
       });
     }
   }
@@ -103,7 +124,7 @@ function buildSources(profile: TextAiProfile): TextSource[] {
       url: 'https://openrouter.ai/api/v1/chat/completions',
       model: 'openrouter/free',
       apiKey: reserve,
-      attemptTimeoutMs: 30_000,
+      reserve: true,
       extraHeaders: {
         'X-Title': 'Orbit API',
         ...(referer ? { 'HTTP-Referer': referer } : {})
@@ -170,7 +191,8 @@ function parseRetryAfterMs(response: Response, raw: string): number | undefined 
 async function askSource(
   source: TextSource,
   prompt: string,
-  timeoutMs: number
+  signal: AbortSignal,
+  maxOutputTokens: number
 ): Promise<string> {
   let response: Response;
   try {
@@ -185,9 +207,9 @@ async function askSource(
       body: JSON.stringify({
         model: source.model,
         messages: [{ role: 'user', content: prompt }],
-        max_tokens: MAX_OUTPUT_TOKENS
+        max_tokens: maxOutputTokens
       }),
-      signal: AbortSignal.timeout(timeoutMs)
+      signal
     });
   } catch {
     throw new SourceFailure(undefined, undefined);
@@ -236,13 +258,28 @@ function cacheKey(profile: TextAiProfile, prompt: string): string {
   return createHash('sha256').update(profile).update('\0').update(prompt).digest('hex');
 }
 
+interface AttemptOutcome {
+  source: TextSource;
+  text?: string;
+  failure?: SourceFailure;
+  /** Abortada por nós (perdeu a corrida ou estourou o prazo da tentativa). */
+  abortedByUs: boolean;
+  timedOut: boolean;
+}
+
 async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<string> {
   const allSources = buildSources(profile);
   if (allSources.length === 0) {
     throw new DangerError('A IA de texto não está configurada neste servidor.', 503);
   }
-
-  const deadline = Date.now() + textAiTimeoutMs();
+  const timing = { ...PROFILE_TIMING[profile] };
+  // Ajuste fino sem novo deploy (e prazos curtos em teste).
+  const hedgeOverride = Number(process.env.TEXT_AI_HEDGE_MS);
+  if (Number.isFinite(hedgeOverride) && hedgeOverride >= 0) timing.hedgeMs = hedgeOverride;
+  const reserveOverride = Number(process.env.TEXT_AI_RESERVE_AFTER_MS);
+  if (Number.isFinite(reserveOverride) && reserveOverride >= 0) timing.reserveAfterMs = reserveOverride;
+  const startedAt = Date.now();
+  const deadline = startedAt + textAiDeadlineMs(profile);
   let sawQuotaLimit = false;
   let earliestRetryMs: number | undefined;
 
@@ -253,7 +290,7 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
     }
   };
 
-  const sources = allSources.filter(source => {
+  const available = allSources.filter(source => {
     const until = cooldownUntil.get(source.id) ?? 0;
     if (until > Date.now()) {
       noteQuota(until - Date.now());
@@ -261,24 +298,109 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
     }
     return true;
   });
+  const primaries = available.filter(source => !source.reserve);
+  const reserve = available.find(source => source.reserve);
 
-  for (const source of sources) {
-    const remaining = deadline - Date.now();
-    if (remaining < 3_000) break;
-    try {
-      const text = await askSource(source, prompt, Math.min(source.attemptTimeoutMs, remaining));
-      cooldownUntil.delete(source.id);
-      return text;
-    } catch (error) {
-      const failure = error instanceof SourceFailure ? error : new SourceFailure(undefined, undefined);
+  const controllers = new Map<string, AbortController>();
+  const pending = new Map<string, Promise<AttemptOutcome>>();
+  const launched = new Set<string>();
+  let primariesFailed = 0;
+
+  const launch = (source: TextSource): void => {
+    if (launched.has(source.id)) return;
+    launched.add(source.id);
+    const controller = new AbortController();
+    controllers.set(source.id, controller);
+    const attemptMs = source.reserve ? timing.reserveAttemptMs : timing.primaryAttemptMs;
+    const budgetMs = Math.max(500, Math.min(attemptMs, deadline - Date.now()));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, budgetMs);
+    timer.unref?.();
+    const attempt = askSource(source, prompt, controller.signal, timing.maxOutputTokens)
+      .then((text): AttemptOutcome => ({ source, text, abortedByUs: false, timedOut: false }))
+      .catch((error): AttemptOutcome => ({
+        source,
+        failure: error instanceof SourceFailure ? error : new SourceFailure(undefined, undefined),
+        abortedByUs: controller.signal.aborted && !timedOut,
+        timedOut
+      }))
+      .finally(() => clearTimeout(timer));
+    pending.set(source.id, attempt);
+  };
+
+  const abortOthers = (winnerId: string): void => {
+    for (const [id, controller] of controllers) {
+      if (id !== winnerId) controller.abort();
+    }
+  };
+
+  try {
+    if (primaries.length > 0) launch(primaries[0]);
+    else if (reserve) launch(reserve);
+
+    while (pending.size > 0) {
+      const now = Date.now();
+      const elapsed = now - startedAt;
+      // Próximo evento programado: hedge da próxima primária, entrada
+      // da reserva ou o prazo total — o que vier primeiro.
+      const wakeups: number[] = [deadline - now];
+      const nextPrimary = primaries.find(source => !launched.has(source.id));
+      if (nextPrimary) wakeups.push(Math.max(0, timing.hedgeMs - elapsed));
+      if (reserve && !launched.has(reserve.id)) {
+        wakeups.push(Math.max(0, timing.reserveAfterMs - elapsed));
+      }
+      const waitMs = Math.max(0, Math.min(...wakeups));
+
+      const outcome = await Promise.race([
+        ...pending.values(),
+        new Promise<undefined>(resolve => {
+          const timer = setTimeout(() => resolve(undefined), waitMs);
+          timer.unref?.();
+        })
+      ]);
+
+      if (outcome === undefined) {
+        const elapsedNow = Date.now() - startedAt;
+        if (Date.now() >= deadline) break;
+        const next = primaries.find(source => !launched.has(source.id));
+        if (next && elapsedNow >= timing.hedgeMs) launch(next);
+        if (reserve && !launched.has(reserve.id) && elapsedNow >= timing.reserveAfterMs) {
+          launch(reserve);
+        }
+        continue;
+      }
+
+      pending.delete(outcome.source.id);
+      if (outcome.text) {
+        cooldownUntil.delete(outcome.source.id);
+        abortOthers(outcome.source.id);
+        return outcome.text;
+      }
+      if (outcome.abortedByUs) continue;
+
+      const failure = outcome.failure ?? new SourceFailure(undefined, undefined);
       const pause = cooldownMsFor(failure);
-      if (pause) cooldownUntil.set(source.id, Date.now() + pause);
+      if (pause) cooldownUntil.set(outcome.source.id, Date.now() + pause);
       if (failure.status === 429 || failure.status === 402) noteQuota(pause);
       Logger.warning(
         `Fonte de IA de texto indisponível (HTTP ${failure.status ?? 'rede'}); tentando a próxima.`,
         'IA'
       );
+
+      if (!outcome.source.reserve) {
+        primariesFailed += 1;
+        // Falha rápida não espera o hedge: a próxima primária entra já.
+        const next = primaries.find(source => !launched.has(source.id));
+        if (next) launch(next);
+        // Reserva entra quando as primárias acabaram (falha ou pausa).
+        if (reserve && primariesFailed >= primaries.length) launch(reserve);
+      }
     }
+  } finally {
+    abortOthers('');
   }
 
   if (sawQuotaLimit) {

@@ -1,9 +1,12 @@
 import { Logger } from '@utils/logger';
 import { providerTimeoutMs } from '@utils/timeout.util';
-import { TtlCache } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 
-const searchCache = new TtlCache<YouTubeSearchResponse>(60 * 1000, 200);
+// Busca repetida em poucos minutos é a mesma lista: cache de 5 min
+// (antes 1 min) e dedupe de buscas idênticas simultâneas.
+const searchCache = new TtlCache<YouTubeSearchResponse>(5 * 60 * 1000, 200);
+const searchInFlight = new InFlightDedupe<YouTubeSearchResponse>();
 
 /** Invalida o cache de busca (ex.: testes ou mudança de comportamento). */
 export function clearYoutubeSearchCache(): void {
@@ -155,10 +158,21 @@ function extractVideoRenderer(item: unknown): YouTubeSearchItem | null {
   };
 }
 
-function collectVideoRenderers(root: unknown, out: YouTubeSearchItem[], seen: Set<string>, depth = 0): void {
-  if (!root || depth > 12) return;
+function collectVideoRenderers(
+  root: unknown,
+  out: YouTubeSearchItem[],
+  seen: Set<string>,
+  depth = 0,
+  maxOut = Number.POSITIVE_INFINITY
+): void {
+  // Para de varrer a árvore assim que já tem vídeos suficientes:
+  // a página inteira tem muito mais nós do que o limite pedido.
+  if (!root || depth > 12 || out.length >= maxOut) return;
   if (Array.isArray(root)) {
-    for (const item of root) collectVideoRenderers(item, out, seen, depth + 1);
+    for (const item of root) {
+      collectVideoRenderers(item, out, seen, depth + 1, maxOut);
+      if (out.length >= maxOut) return;
+    }
     return;
   }
   if (typeof root !== 'object') return;
@@ -178,7 +192,8 @@ function collectVideoRenderers(root: unknown, out: YouTubeSearchItem[], seen: Se
     }
   }
   for (const value of Object.values(obj)) {
-    if (value && typeof value === 'object') collectVideoRenderers(value, out, seen, depth + 1);
+    if (value && typeof value === 'object') collectVideoRenderers(value, out, seen, depth + 1, maxOut);
+    if (out.length >= maxOut) return;
   }
 }
 
@@ -242,12 +257,89 @@ function localizeItem(item: YouTubeSearchItem, language: YouTubeSearchLanguage):
   };
 }
 
+const SEARCH_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+function toResponse(
+  q: string,
+  items: YouTubeSearchItem[],
+  limit: number,
+  language: YouTubeSearchLanguage
+): YouTubeSearchResponse {
+  const data = items
+    .slice(0, Math.max(1, Math.min(limit, 50)))
+    .map(item => localizeItem(item, language));
+  return { status: 200, query: q, total: data.length, data };
+}
+
+/**
+ * Caminho leve: a mesma consulta que a página de resultados faz por
+ * dentro, devolvendo só os dados da busca em JSON — sem baixar e
+ * varrer a página HTML inteira (megabytes) a cada busca.
+ */
+async function searchViaDataApi(q: string, limit: number, timeoutMs: number): Promise<YouTubeSearchItem[]> {
+  const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+    method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': SEARCH_USER_AGENT,
+      'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7'
+    },
+    body: JSON.stringify({
+      context: {
+        client: {
+          clientName: 'WEB',
+          clientVersion: '2.20250101.00.00',
+          hl: 'pt',
+          gl: 'BR'
+        }
+      },
+      query: q,
+      // Filtro "somente vídeos" da própria busca.
+      params: 'EgIQAQ=='
+    })
+  });
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`Busca de vídeos respondeu ${res.status}`);
+  }
+  const text = await readTextWithLimit(res, 4 * 1024 * 1024);
+  const data: unknown = JSON.parse(text);
+  const out: YouTubeSearchItem[] = [];
+  collectVideoRenderers(data, out, new Set<string>(), 0, Math.max(1, Math.min(limit, 50)));
+  if (out.length === 0) throw new Error('Busca de vídeos sem resultados no caminho leve.');
+  return out;
+}
+
+/** Reserva: página de resultados completa, como antes. */
+async function searchViaResultsPage(q: string, limit: number, timeoutMs: number): Promise<YouTubeSearchItem[]> {
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=pt&gl=BR`;
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      'User-Agent': SEARCH_USER_AGENT,
+      'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+    }
+  });
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`YouTube search returned ${res.status}`);
+  }
+  const html = await readTextWithLimit(res, 10 * 1024 * 1024);
+  const data = extractYtInitialData(html);
+  if (!data) throw new Error('Não foi possível extrair dados da busca do YouTube.');
+  const out: YouTubeSearchItem[] = [];
+  collectVideoRenderers(data, out, new Set<string>(), 0, Math.max(1, Math.min(limit, 50)));
+  return out;
+}
+
 export async function youtubeSearchDirect(
   query: string,
   limit = 20,
   language: YouTubeSearchLanguage = 'pt'
 ): Promise<YouTubeSearchResponse> {
-  const q = query.trim().slice(0, 200);
+  const q = query.trim().replace(/\s+/g, ' ').slice(0, 200);
   if (!q) {
     return { status: 200, query: q, total: 0, data: [] };
   }
@@ -256,53 +348,27 @@ export async function youtubeSearchDirect(
   const cached = searchCache.get(cacheKey);
   if (cached) return cached;
 
-  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=pt&gl=BR`;
-  const controller = new AbortController();
-  const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
-  const timer = setTimeout(() => controller.abort(), timeout);
-
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    });
-
-    if (!res.ok) {
-      throw new Error(`YouTube search returned ${res.status}`);
+  return searchInFlight.run(cacheKey, async () => {
+    const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
+    let items: YouTubeSearchItem[];
+    try {
+      items = await searchViaDataApi(q, limit, Math.min(timeout, 4000));
+    } catch (error: any) {
+      // Caminho leve indisponível ou sem resultado: a página completa
+      // continua sendo a reserva, com o prazo cheio.
+      Logger.warning(`Busca leve de vídeos falhou (${error?.message || error}); usando a página de resultados.`, 'YouTubeSearch');
+      try {
+        items = await searchViaResultsPage(q, limit, timeout);
+      } catch (fallbackError: any) {
+        Logger.warning(`Busca direta YouTube falhou: ${fallbackError?.message || fallbackError}`, 'YouTubeSearch');
+        throw fallbackError;
+      }
     }
-
-    const html = await readTextWithLimit(res, 10 * 1024 * 1024);
-    const data = extractYtInitialData(html);
-    if (!data) {
-      throw new Error('Não foi possível extrair dados da busca do YouTube.');
-    }
-
-    const out: YouTubeSearchItem[] = [];
-    const seen = new Set<string>();
-    collectVideoRenderers(data, out, seen);
-    const resultados = out
-      .slice(0, Math.max(1, Math.min(limit, 50)))
-      .map(item => localizeItem(item, language));
-
-    const response: YouTubeSearchResponse = {
-      status: 200,
-      query: q,
-      total: resultados.length,
-      data: resultados
-    };
+    const response = toResponse(q, items, limit, language);
     // Só resultados válidos entram no cache; erro nunca é cacheado.
-    if (resultados.length > 0) searchCache.set(cacheKey, response);
+    if (response.data.length > 0) searchCache.set(cacheKey, response);
     return response;
-  } catch (error: any) {
-    Logger.warning(`Busca direta YouTube falhou: ${error?.message || error}`, 'YouTubeSearch');
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 export const youtubeService = {

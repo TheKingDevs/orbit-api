@@ -9,11 +9,13 @@ import { Logger } from '@utils/logger';
 const CHUNK_CONCURRENCY = 3;
 const chunkSemaphore = new Semaphore(CHUNK_CONCURRENCY);
 
-const MAX_SOURCE_CHARS = 10_000;
-// Trechos grandes o bastante para o resumo enxergar o contexto, sem
-// estourar o prazo de uma chamada; textos de até 10.000 caracteres
-// viram no máximo 2 trechos.
-const TARGET_CHUNK_CHARS = 6_000;
+// A rota de texto limita a entrada a 10.000 caracteres; o resumo de
+// áudio pode trazer transcrição maior e é dividido aqui.
+const MAX_SOURCE_CHARS = 60_000;
+// Um trecho por chamada até 10.000 caracteres: texto no limite da rota
+// vira uma chamada só (antes eram duas em paralelo + a final, o dobro
+// do tempo). Só transcrição longa de áudio é dividida.
+const TARGET_CHUNK_CHARS = 10_000;
 
 function buildPrompt(
   text: string,
@@ -84,7 +86,7 @@ class SummarizationServiceImpl implements ISummarizationService {
   ): Promise<string> {
     if (text.length > MAX_SOURCE_CHARS) {
       throw new InvalidParameterError(
-        'O conteúdo excede o limite de 10.000 caracteres para resumo.',
+        'O conteúdo excede o limite de 60.000 caracteres para resumo.',
         [{ field: 'text', message: 'Reduza o texto ou divida em mais de uma chamada.' }]
       );
     }
