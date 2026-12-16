@@ -388,3 +388,54 @@ export function parsePinterestPinInfo(data: unknown): PinterestPinMedia | undefi
   if (!result.imageUrl && !result.gifUrl && !result.videoUrl) return undefined;
   return result;
 }
+
+/**
+ * Dados públicos do pin no formato de incorporação: a página do pin
+ * recusa parte das leituras automatizadas (403), mas esta leitura
+ * pública devolve o mesmo objeto do pin — imagem original, páginas
+ * do pin em páginas e variantes de vídeo. Ausência de mídia aqui é
+ * certeza (objeto completo), então `confirmed` fica verdadeiro.
+ */
+export function parsePinterestWidgetPin(data: unknown): PinterestPinMedia {
+  const result: PinterestPinMedia = { confirmed: false };
+  const pin = (data as any)?.data?.[0];
+  if (!pin || typeof pin !== 'object') return result;
+  result.confirmed = true;
+
+  const images = pin.images && typeof pin.images === 'object' ? Object.values(pin.images) : [];
+  const biggest = images
+    .filter((image: any) => cleanUrl(image?.url))
+    .sort((a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0))[0] as any;
+  if (biggest) applyImage(result, upgradeImageUrl(cleanUrl(biggest.url) as string));
+
+  if (pin.videos?.video_list && typeof pin.videos.video_list === 'object') {
+    applyVideo(result, pickVideoFromList(pin.videos.video_list));
+  }
+
+  const pages = pin.story_pin_data?.pages;
+  if (Array.isArray(pages)) {
+    const pageImages: string[] = [];
+    for (const page of pages) {
+      const pageImage = cleanUrl(page?.image?.images?.originals?.url)
+        ?? (cleanUrl(page?.image?.images?.['736x']?.url)
+          ? upgradeImageUrl(cleanUrl(page.image.images['736x'].url) as string)
+          : undefined);
+      if (pageImage && !/\.gif(?:[?#]|$)/i.test(pageImage)) pageImages.push(pageImage);
+      applyImage(result, pageImage);
+      const videoList = page?.video?.video_list;
+      if (videoList && typeof videoList === 'object') {
+        applyVideo(result, pickVideoFromList(videoList));
+      }
+    }
+    const uniqueImages = [...new Set(pageImages)];
+    if (uniqueImages.length > 1) result.imageUrls = uniqueImages;
+  }
+
+  const title = pin.story_pin_data?.metadata?.pin_title ?? pin.description;
+  if (typeof title === 'string' && title.trim()) result.title = title.trim().slice(0, 200);
+  const author = pin.pinner?.full_name;
+  if (typeof author === 'string' && author.trim()) {
+    result.author = author.replace(/&#\d+;/g, '').replace(/\s+/g, ' ').trim().slice(0, 100) || undefined;
+  }
+  return result;
+}

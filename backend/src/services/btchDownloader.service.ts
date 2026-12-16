@@ -540,24 +540,39 @@ export function upgradeTwitterPhotoUrl(url: string): string {
 }
 
 /**
- * Variante de vídeo do X com o maior bitrate (exportada para
+ * Variante de vídeo do X com o maior bitrate até 1080p (exportada para
  * testes), quando a fonte lista as variantes (`formats`/`variants`
  * com `bitrate` e `url`). Sem variantes utilizáveis, devolve
  * undefined e o chamador mantém a URL principal.
  */
 export function pickTwitterVideoVariant(item: Record<string, unknown>): string | undefined {
   const lists = [item.formats, item.variants].filter(Array.isArray) as unknown[][];
-  let best: { url: string; bitrate: number } | undefined;
+  const variants: Array<{ url: string; bitrate: number; shortSide: number }> = [];
   for (const list of lists) {
     for (const entry of list) {
       const variant = asRecord(entry);
       const url = asHttpUrl(variant.url);
       const bitrate = Number(variant.bitrate) || 0;
       if (!url || !isTrustedMediaHost(url) || bitrate <= 0) continue;
-      if (!best || bitrate > best.bitrate) best = { url, bitrate };
+      if (!/\.mp4(?:[?#]|$)/i.test(url)) continue;
+      const size = url.match(/\/(\d+)x(\d+)\//);
+      const width = Number(variant.width) || Number(size?.[1]) || 0;
+      const height = Number(variant.height) || Number(size?.[2]) || 0;
+      const shortSide = width > 0 && height > 0 ? Math.min(width, height) : 0;
+      variants.push({ url, bitrate, shortSide });
     }
   }
-  return best?.url;
+  if (variants.length === 0) return undefined;
+  // Maior qualidade sem passar de 1080 no lado menor: a variante 4K
+  // medida tinha 25 Mbps e o download do usuário arrastava, sem ganho
+  // visível no uso comum. Sem variante até 1080, a menor acima disso.
+  const withinCap = variants.filter(variant => variant.shortSide > 0 && variant.shortSide <= 1080);
+  if (withinCap.length > 0) {
+    return withinCap.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  }
+  const sized = variants.filter(variant => variant.shortSide > 0);
+  if (sized.length > 0) return sized.sort((a, b) => a.shortSide - b.shortSide)[0].url;
+  return variants.sort((a, b) => b.bitrate - a.bitrate)[0].url;
 }
 
 async function fetchPublicJson(url: string): Promise<Record<string, unknown> | undefined> {

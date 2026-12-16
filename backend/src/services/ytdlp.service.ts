@@ -718,6 +718,38 @@ class YtDlpService {
    * existe, já dispensa esta montagem e sai por referência na hora).
    * Devolve o caminho do MP4 gerado.
    */
+  /**
+   * Baixa uma lista de reprodução (HLS) e monta o MP4 com som. O
+   * conversor buscando a lista direto não honra o proxy de egresso do
+   * ambiente e a conexão trava; o extrator local busca os fragmentos
+   * pelo mesmo caminho das outras mídias.
+   */
+  async downloadHlsMp4(url: string, outputPath: string): Promise<string> {
+    return this.semaphore.run(async () => {
+      const result = await runCommand(
+        [
+          YTDLP_BIN, ...baseArgs(url),
+          '-N', '8',
+          '--merge-output-format', 'mp4',
+          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+          '-o', outputPath, '--max-filesize', '200M', '--', url
+        ],
+        { timeoutMs: 90_000, maxOutputBytes: 512 * 1024 }
+      );
+      if (result.timedOut) {
+        throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
+      }
+      if (!existsSync(outputPath)) {
+        Logger.warning(
+          `Lista de reprodução sem arquivo: ${extractorFailureReason(result.stderr)}`,
+          'YtDlp'
+        );
+        throw new WarningError('Não foi possível baixar o vídeo deste link.', 502);
+      }
+      return outputPath;
+    });
+  }
+
   async downloadVideoMuxed(url: string, outputPath: string): Promise<string> {
     return this.semaphore.run(async () => {
       const result = await runCommand(

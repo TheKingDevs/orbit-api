@@ -839,7 +839,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Rotacionar chave de API",
     description:
-      "Gera uma chave nova, revoga a anterior e mostra a nova uma única vez.",
+      "Gera uma chave nova e revoga a anterior. Exige login no painel; a chave de API não autentica esta rota.",
     method: "POST",
     path: "/api/user/key/rotate",
     cost: "0 requests",
