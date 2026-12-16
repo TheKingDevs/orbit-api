@@ -177,6 +177,8 @@ export function canonicalMediaUrl(rawUrl: string): string {
     .map(([name, value]) => `${name}=${value}`)
     .join('&');
   return `${host}${path}${params ? `?${params}` : ''}`;
+}
+
 /** Hash SHA-256 do conteúdo, para chave de cache por arquivo. */
 export function hashBytes(data: Uint8Array): string {
   return createHash('sha256')
