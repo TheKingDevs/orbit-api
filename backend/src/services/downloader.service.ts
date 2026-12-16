@@ -13,7 +13,7 @@ import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
-import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
 import { parsePinterestPin } from '@utils/pinterestPin.util';
 import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
@@ -25,11 +25,13 @@ import { createWriteStream, unlinkSync } from 'node:fs';
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
 /**
- * Cache de downloads resolvidos (10 min, 200 entradas): repetir a mesma
- * URL ou o mesmo nome devolve o mesmo arquivo já resolvido, sem tocar
+ * Cache de downloads resolvidos (25 min, 200 entradas): repetir a mesma
+ * mídia ou o mesmo nome devolve o mesmo arquivo já resolvido, sem tocar
  * na origem de novo. O arquivo em /storage/ vive 30 min, então a
- * entrada do cache sempre aponta para um arquivo ainda válido. Só
- * sucessos são guardados; falhas nunca entram no cache.
+ * entrada do cache sempre aponta para um arquivo ainda válido. A chave
+ * é a identidade canônica do conteúdo: variações do mesmo link
+ * (rastreamento, host alternativo, formato curto) compartilham a
+ * entrada. Só sucessos são guardados; falhas nunca entram no cache.
  */
 const resolvedDownloadCache = new TtlCache<{
   filename: string;
@@ -37,11 +39,14 @@ const resolvedDownloadCache = new TtlCache<{
   thumbnail?: string;
   metadata: MediaMetadata;
   imageFilenames?: string[];
-}>(10 * 60 * 1000, 200);
+}>(25 * 60 * 1000, 200);
 
-function downloadCacheKey(dto: DownloadRequestDTO): string {
+/** Resoluções em andamento, por chave: pedidos iguais compartilham uma só. */
+const inflightDownloads = new Map<string, Promise<DownloadResponseDTO>>();
+
+export function downloadCacheKey(dto: DownloadRequestDTO): string {
   const url = dto.url?.trim();
-  if (url) return hashParams(['url', dto.platform, dto.type, url]);
+  if (url) return hashParams(['url', dto.platform, dto.type, canonicalMediaUrl(url)]);
   const name = dto.name?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
   return hashParams(['name', dto.platform, dto.type, name]);
 }
@@ -73,23 +78,50 @@ class BaseDownloaderService implements IDownloaderService {
     const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
     const cacheKey = downloadCacheKey(dto);
     const cached = resolvedDownloadCache.get(cacheKey);
-    if (cached) {
-      return {
-        success: true,
-        message: this.successMessage(cached.mediaType),
-        mediaType: cached.mediaType,
-        downloadUrl: `${baseUrl}/storage/${cached.filename}`,
-        ...(cached.imageFilenames
-          ? {
-              images: cached.imageFilenames.map(name => `${baseUrl}/storage/${name}`),
-              total: cached.imageFilenames.length
-            }
-          : {}),
-        thumbnail: cached.thumbnail,
-        metadata: cached.metadata
-      };
-    }
+    if (cached) return this.cachedResponse(cached, baseUrl);
 
+    // Pedidos iguais simultâneos compartilham uma única resolução:
+    // sem isso, cada repetição durante a espera disparava a própria
+    // extração/download e disputava o limite de concorrência. Com
+    // sinal de cancelamento (trabalho), o pedido roda sozinho para
+    // o cancelamento de um não derrubar os demais.
+    if (!context?.signal) {
+      const shared = await shareInflight(inflightDownloads, cacheKey, () =>
+        this.resolveAndCache(dto, context, cacheKey)
+      );
+      const nowCached = resolvedDownloadCache.get(cacheKey);
+      return nowCached ? this.cachedResponse(nowCached, baseUrl) : shared;
+    }
+    return this.resolveAndCache(dto, context, cacheKey);
+  }
+
+  private cachedResponse(
+    cached: { filename: string; mediaType: MediaType; thumbnail?: string; metadata: MediaMetadata; imageFilenames?: string[] },
+    baseUrl: string
+  ): DownloadResponseDTO {
+    return {
+      success: true,
+      message: cached.imageFilenames && cached.imageFilenames.length > 1
+        ? 'álbum baixado com sucesso!'
+        : this.successMessage(cached.mediaType),
+      mediaType: cached.mediaType,
+      downloadUrl: `${baseUrl}/storage/${cached.filename}`,
+      ...(cached.imageFilenames
+        ? {
+            images: cached.imageFilenames.map(name => `${baseUrl}/storage/${name}`),
+            total: cached.imageFilenames.length
+          }
+        : {}),
+      thumbnail: cached.thumbnail,
+      metadata: cached.metadata
+    };
+  }
+
+  private async resolveAndCache(
+    dto: DownloadRequestDTO,
+    context: DownloadContext | undefined,
+    cacheKey: string
+  ): Promise<DownloadResponseDTO> {
     const result = await this.processDownloadInner(dto, context);
     if (result.metadata) result.metadata = cleanMetadata(result.metadata);
     const filename = result.downloadUrl?.split('/storage/')[1];

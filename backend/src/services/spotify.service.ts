@@ -5,7 +5,7 @@ import { Logger } from '@utils/logger';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
-import { TtlCache } from '@utils/ttlCache.util';
+import { TtlCache, shareInflight } from '@utils/ttlCache.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
@@ -28,12 +28,15 @@ export const SPOTIFY_DEADLINE_MS = 105_000;
 const DURATION_TOLERANCE_SECONDS = 10;
 
 /**
- * Cache de faixas resolvidas (10 min, 200 entradas): repetir o mesmo
+ * Cache de faixas resolvidas (25 min, 200 entradas): repetir o mesmo
  * link devolve o mesmo arquivo sem tocar na origem de novo. O arquivo
  * em /storage/ vive 30 min, então a entrada do cache sempre aponta
  * para um arquivo ainda válido. Só sucessos são guardados.
  */
-const spotifyDownloadCache = new TtlCache<SpotifyDownload>(10 * 60 * 1000, 200);
+const spotifyDownloadCache = new TtlCache<SpotifyDownload>(25 * 60 * 1000, 200);
+
+/** Downloads em andamento, por faixa/nome: pedidos iguais compartilham um só. */
+const inflightSpotify = new Map<string, Promise<SpotifyDownload>>();
 
 /** Invalida o cache de faixas do Spotify (ex.: testes ou mudança de comportamento). */
 export function clearSpotifyDownloadCache(): void {
@@ -138,7 +141,19 @@ class SpotifyService {
 
     const cached = spotifyDownloadCache.get(trackId);
     if (cached) return cached;
+    if (!options.signal) {
+      return shareInflight(inflightSpotify, trackId, () => this.downloadTrackInner(trackId, startedAt, options));
+    }
+    return this.downloadTrackInner(trackId, startedAt, options);
+  }
 
+  private async downloadTrackInner(
+    trackId: string,
+    startedAt: number,
+    options: { signal?: AbortSignal }
+  ): Promise<SpotifyDownload> {
+    const cached = spotifyDownloadCache.get(trackId);
+    if (cached) return cached;
     const metadata = await this.fetchTrackMetadata(trackId);
     if (!metadata.title || !metadata.artist) {
       throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
@@ -166,7 +181,20 @@ class SpotifyService {
     const cacheKey = `name:${name.toLowerCase().replace(/\s+/g, ' ')}`;
     const cached = spotifyDownloadCache.get(cacheKey);
     if (cached) return cached;
+    if (!options.signal) {
+      return shareInflight(inflightSpotify, cacheKey, () => this.downloadByNameInner(name, cacheKey, startedAt, options));
+    }
+    return this.downloadByNameInner(name, cacheKey, startedAt, options);
+  }
 
+  private async downloadByNameInner(
+    name: string,
+    cacheKey: string,
+    startedAt: number,
+    options: { signal?: AbortSignal }
+  ): Promise<SpotifyDownload> {
+    const cached = spotifyDownloadCache.get(cacheKey);
+    if (cached) return cached;
     const metadata = await this.searchTrackByName(name);
     const result = await this.downloadByMetadata(
       { ...metadata, title: metadata.title, artist: metadata.artist },
