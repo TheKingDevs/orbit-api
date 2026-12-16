@@ -1,4 +1,4 @@
-FROM oven/bun:latest AS builder
+FROM oven/bun:1.4.4 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 curl ca-certificates build-essential && \
@@ -21,7 +21,7 @@ COPY assets ./assets
 
 RUN bun run build
 
-FROM oven/bun:latest AS runtime
+FROM oven/bun:1.4.4 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv ffmpeg tesseract-ocr tesseract-ocr-por tesseract-ocr-eng curl ca-certificates libstdc++6 \
@@ -34,6 +34,9 @@ RUN python3 -m venv /opt/orbit-python && \
 
 WORKDIR /app
 
+# Usuário sem privilégio: o processo decodifica mídia não confiável.
+RUN groupadd --system app && useradd --system --gid app --home-dir /tmp app
+
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/assets ./assets
@@ -42,11 +45,15 @@ COPY scripts ./scripts
 RUN mkdir -p models/whisper-tiny storage && \
     curl -L --fail --retry 3 --retry-delay 2 https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx -o models/whisper-tiny/tiny-encoder.int8.onnx && \
     curl -L --fail --retry 3 --retry-delay 2 https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx -o models/whisper-tiny/tiny-decoder.int8.onnx && \
-    curl -L --fail --retry 3 --retry-delay 2 https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt -o models/whisper-tiny/tiny-tokens.txt
+    curl -L --fail --retry 3 --retry-delay 2 https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt -o models/whisper-tiny/tiny-tokens.txt && \
+    chown -R app:app /app/storage /app/models
 
 ENV NODE_ENV=production
 ENV WHISPER_MODEL_DIR=/app/models/whisper-tiny
 ENV SHAZAM_PYTHON=/opt/orbit-python/bin/python
+ENV HOME=/tmp
+
+USER app
 
 EXPOSE 3000
 
