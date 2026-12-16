@@ -403,6 +403,7 @@ class BaseDownloaderService implements IDownloaderService {
         const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
         return this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         Logger.warning(
           `Download MP3 falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
           'YouTubeDownloader'
@@ -423,6 +424,7 @@ class BaseDownloaderService implements IDownloaderService {
         const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
         return this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         Logger.warning(
           `Áudio local falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
           'YouTubeDownloader'
@@ -459,6 +461,9 @@ class BaseDownloaderService implements IDownloaderService {
         }
       };
     } catch (error) {
+      // Cancelamento/prazo do trabalho não é falha da origem: não
+      // dispara a alternativa depois de cancelado.
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       Logger.warning(
         `Vídeo com som falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
         'YouTubeDownloader'
