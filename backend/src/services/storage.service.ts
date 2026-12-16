@@ -68,10 +68,12 @@ const EXT_BY_CONTENT_TYPE: Record<string, string> = {
 
 class StorageService {
   readonly directory = STORAGE_DIR;
+  private lastQuotaCheckAt = 0;
 
   constructor() {
     this.ensureDirectory();
     this.cleanupExpired();
+    this.enforceDiskQuota(true);
   }
 
   createId(): string {
@@ -347,7 +349,14 @@ class StorageService {
    * mais antigos até ficar abaixo dele. Arquivos da requisição atual
    * ainda não existem aqui, então nunca são apagados por esta limpeza.
    */
-  private enforceDiskQuota(): void {
+  private enforceDiskQuota(force = false): void {
+    // Varrer e medir todos os arquivos a cada registro bloqueava o
+    // processo (síncrono) proporcional ao número de mídias guardadas.
+    // A quota é teto de disco, não de requisição: conferir a cada
+    // 15s mantém o teto sem pagar a varredura em todo registro.
+    const now = Date.now();
+    if (!force && now - this.lastQuotaCheckAt < 15_000) return;
+    this.lastQuotaCheckAt = now;
     if (!existsSync(this.directory)) return;
 
     const files: Array<{ path: string; size: number; mtimeMs: number }> = [];

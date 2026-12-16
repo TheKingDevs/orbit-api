@@ -26,7 +26,7 @@ export async function publicWelcomeRoute(): Promise<Response> {
       texto: '/api/ai/texto?query=...&model=rapido (ou equilibrado)',
       shazam: 'GET /api/ai/shazam?audioUrl=... ou POST /api/ai/shazam (file, até 50 MB)',
       image_generate: 'POST /api/ai/image (JSON: { prompt, width?, height?, seed?, model? })',
-      jobs_create: 'POST /api/jobs — cria trabalho e responde 202 com o id. Imagem: { type: "image", prompt, width?, height?, seed?, model? }. Download: { type: "download", platform: spotify|soundcloud|play_audio|play_video|ytdl_audio|ytdl_video, url?, name? } (name para play_*, url para os demais)',
+      jobs_create: 'POST /api/jobs — cria trabalho e responde 202 com o id. Imagem: { type: "image", prompt, width?, height?, seed?, model? }. Download: { type: "download", platform: spotify|soundcloud|play_audio|play_video|ytdl_audio|ytdl_video, url?, name? } (name para play_*, url para os demais). Áudio longo: multipart com type "transcription" ou "audio-summary" e o arquivo no campo file (language?, style?, length?)',
       jobs_list: 'GET /api/jobs?limit=20 — seus trabalhos, do mais recente ao mais antigo',
       jobs_status: 'GET /api/jobs/:id — andamento do trabalho',
       jobs_cancel: 'DELETE /api/jobs/:id — cancela o trabalho',

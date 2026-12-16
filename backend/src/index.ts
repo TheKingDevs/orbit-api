@@ -111,16 +111,56 @@ async function start(): Promise<void> {
 
   Logger.success(`Orbit API rodando em http://0.0.0.0:${server.port}`, 'Server');
 
+  // Aquecimento leve logo após subir: fontes e canvas (primeiro
+  // cartão pagava o registro das fontes) e os binários locais
+  // (primeira conversão pagava a leitura do executável). É trabalho
+  // de milissegundos e poucos MB, sem competir com a verificação de
+  // saúde do deploy.
+  const lightWarmUpTimer = setTimeout(() => {
+    void (async () => {
+      try {
+        const [{ FontUtil }, { createCanvas }] = await Promise.all([
+          import('@utils/font.util'),
+          import('@napi-rs/canvas')
+        ]);
+        const canvas = createCanvas(64, 64);
+        const ctx = canvas.getContext('2d');
+        ctx.font = FontUtil.getFont(16, 'bold');
+        ctx.fillText('Orbit', 0, 32);
+        canvas.toBuffer('image/png');
+      } catch {
+        // Aquecimento é otimização: falha aqui não afeta o serviço.
+      }
+      for (const binary of ['ffmpeg', 'tesseract']) {
+        const path = Bun.which(binary);
+        if (!path) continue;
+        try {
+          const proc = Bun.spawn([path, '-version'], { stdout: 'ignore', stderr: 'ignore' });
+          await proc.exited;
+        } catch {
+          // idem
+        }
+      }
+    })();
+  }, 1_500);
+  lightWarmUpTimer.unref?.();
+
   // Aquece a transcrição em segundo plano, mas só depois que a
   // instância nova já passou na verificação de saúde do deploy:
   // carregar o modelo logo na subida satura a CPU do plano atual e
-  // a instância nova nunca fica pronta. Falha aqui não impede o
-  // serviço de subir; o motor carrega na primeira chamada.
+  // a instância nova nunca fica pronta. 30s após começar a ouvir, a
+  // verificação já passou e o primeiro usuário não paga a carga.
+  // Falha aqui não impede o serviço de subir; o motor carrega na
+  // primeira chamada.
+  const transcriptionWarmUpMs = (() => {
+    const parsed = Number(process.env.TRANSCRIPTION_WARMUP_MS);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 30_000;
+  })();
   const warmUpTimer = setTimeout(() => {
     void TranscriptionService.warmUp().catch(() => {
       Logger.warning('Aquecimento da transcrição falhou; o motor carrega na primeira chamada.', 'Server');
     });
-  }, 120_000);
+  }, transcriptionWarmUpMs);
   warmUpTimer.unref?.();
 
   const shutdown = async () => {

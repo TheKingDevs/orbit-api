@@ -798,7 +798,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de imagem ou download e acompanha o andamento. A posição aparece só enquanto está na fila; cancelar já responde cancelado. Download tem prazo máximo de 3 minutos: passou disso, falha com erro de tempo limite.",
+      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento. A posição aparece só enquanto está na fila; cancelar já responde cancelado. Download tem prazo máximo de 3 minutos: passou disso, falha com erro de tempo limite. Para áudio longo, envie multipart com type transcription ou audio-summary e o arquivo no campo file: a resposta é imediata e o resultado aparece na consulta.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request",
@@ -808,7 +808,9 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image ou download." },
+      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image, download, transcription ou audio-summary (os dois últimos com arquivo em multipart)." },
+      { name: "file", type: "file", required: false, description: "Arquivo de áudio/vídeo (máx. 50 MB), para transcription e audio-summary." },
+      { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
       { name: "prompt", type: "text", required: false, description: "Descrição da imagem (type image)." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048), para type image." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048), para type image." },

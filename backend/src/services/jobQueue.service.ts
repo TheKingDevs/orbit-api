@@ -17,7 +17,7 @@ import { RateLimitError } from '@errors/RateLimitError';
  *   expira; a limpeza periódica remove registros vencidos.
  */
 
-export type JobType = 'image-generation' | 'download';
+export type JobType = 'image-generation' | 'download' | 'transcription' | 'audio-summary';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
 
 export interface JobExecutorContext {
@@ -66,6 +66,8 @@ interface JobRecord {
   result?: unknown;
   error?: JobErrorInfo;
   executor: JobExecutor;
+  /** Limpeza quando o trabalho é descartado sem executar (cancelado na fila). */
+  onDiscard?: () => void;
   cancelRequested: boolean;
   abortController: AbortController;
 }
@@ -90,6 +92,24 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
     // erro de tempo limite em vez de ficar "running" sem fim.
     timeoutMs: 180_000,
     resultTtlMs: 30 * 60_000
+  },
+  // Transcrição: o motor local já serializa a decodificação; 1 worker
+  // evita empilhar conversões e arquivos esperando em memória/disco.
+  // Áudio longo leva minutos em instância pequena — é trabalho por
+  // natureza, com resposta 202 imediata e estado real na consulta.
+  transcription: {
+    concurrency: 1,
+    maxQueue: 5,
+    maxActivePerOwner: 2,
+    timeoutMs: 600_000,
+    resultTtlMs: 30 * 60_000
+  },
+  'audio-summary': {
+    concurrency: 1,
+    maxQueue: 5,
+    maxActivePerOwner: 2,
+    timeoutMs: 600_000,
+    resultTtlMs: 30 * 60_000
   }
 };
 
@@ -104,11 +124,15 @@ export class JobQueue {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly pending: Record<JobType, JobRecord[]> = {
     'image-generation': [],
-    download: []
+    download: [],
+    transcription: [],
+    'audio-summary': []
   };
   private readonly running: Record<JobType, JobRecord[]> = {
     'image-generation': [],
-    download: []
+    download: [],
+    transcription: [],
+    'audio-summary': []
   };
   private readonly configs: Record<JobType, JobQueueConfig>;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -116,7 +140,9 @@ export class JobQueue {
   constructor(configOverrides?: Partial<Record<JobType, Partial<JobQueueConfig>>>) {
     this.configs = {
       'image-generation': { ...DEFAULT_CONFIGS['image-generation'], ...configOverrides?.['image-generation'] },
-      download: { ...DEFAULT_CONFIGS.download, ...configOverrides?.download }
+      download: { ...DEFAULT_CONFIGS.download, ...configOverrides?.download },
+      transcription: { ...DEFAULT_CONFIGS.transcription, ...configOverrides?.transcription },
+      'audio-summary': { ...DEFAULT_CONFIGS['audio-summary'], ...configOverrides?.['audio-summary'] }
     };
     this.sweepTimer = setInterval(() => this.sweepNow(), SWEEP_INTERVAL_MS);
     this.sweepTimer.unref?.();
@@ -154,7 +180,7 @@ export class JobQueue {
   }
 
   /** Enfileira um trabalho. 429 real quando a fila está cheia ou o dono já tem o máximo ativo. */
-  submit(type: JobType, ownerKeyHash: string, executor: JobExecutor): JobPublicView {
+  submit(type: JobType, ownerKeyHash: string, executor: JobExecutor, onDiscard?: () => void): JobPublicView {
     this.assertCanSubmit(type, ownerKeyHash);
     const now = Date.now();
 
@@ -167,6 +193,7 @@ export class JobQueue {
       startedAt: null,
       finishedAt: null,
       executor,
+      onDiscard,
       cancelRequested: false,
       abortController: new AbortController()
     };
@@ -209,6 +236,7 @@ export class JobQueue {
       this.pending[record.type] = this.pending[record.type].filter(job => job !== record);
       record.status = 'cancelled';
       record.finishedAt = Date.now();
+      record.onDiscard?.();
       return this.toPublicView(record);
     }
     if (record.status === 'running') {
@@ -269,11 +297,18 @@ export class JobQueue {
     for (const record of this.jobs.values()) {
       if (record.status === 'running') record.abortController.abort();
     }
+    for (const record of this.jobs.values()) {
+      if (record.status === 'queued') record.onDiscard?.();
+    }
     this.jobs.clear();
     this.pending['image-generation'] = [];
     this.pending.download = [];
+    this.pending.transcription = [];
+    this.pending['audio-summary'] = [];
     this.running['image-generation'] = [];
     this.running.download = [];
+    this.running.transcription = [];
+    this.running['audio-summary'] = [];
   }
 
   stopSweepForTests(): void {

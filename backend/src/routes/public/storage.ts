@@ -73,7 +73,12 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     throw new NotFoundError('Arquivo não encontrado.');
   }
 
-  const remote = await storageService.resolveRemote(filename);
+  // Arquivo local primeiro: referência remota e arquivo local são
+  // exclusivos por construção, e a maioria das entregas é local —
+  // não faz sentido ler a referência em disco antes de servir.
+  const localFile = Bun.file(filePath);
+  const hasLocal = await localFile.exists();
+  const remote = hasLocal ? undefined : await storageService.resolveRemote(filename);
   if (remote) {
     const range = req.headers.get('range');
     const upstream = await fetchSafeUrl(remote.url, {
@@ -138,18 +143,33 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     );
   }
 
-  const file = Bun.file(filePath);
+  const file = localFile;
 
-  if (!(await file.exists())) {
+  if (!hasLocal) {
     throw new NotFoundError('Arquivo não encontrado ou expirado.');
   }
 
   const size = file.size;
+  // Nome imutável (gerado por arquivo): se o cliente já tem esta
+  // versão, responde 304 sem transferir o corpo de novo. A
+  // autenticação acima continua obrigatória em toda entrega.
+  const etag = `"${size}-${file.lastModified}"`;
+  if (!req.headers.get('range') && req.headers.get('if-none-match') === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        'ETag': etag,
+        'Cache-Control': 'private, no-store',
+        'Content-Type': storageService.getContentType(filename)
+      }
+    });
+  }
   const contentType = storageService.getContentType(filename);
   const headers: Record<string, string> = {
     'Content-Type': contentType,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, no-store',
+    'ETag': etag,
     'Content-Disposition': `inline; filename="${filename}"`
   };
 
