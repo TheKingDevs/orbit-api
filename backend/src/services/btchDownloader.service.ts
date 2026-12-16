@@ -4,7 +4,7 @@ import type { BtchDownloadPlatform } from '@apptypes/download.type';
 import { Logger } from '@utils/logger';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import type { TrustedPlatform } from '@utils/urlSecurity.util';
-import { readTextWithLimit } from '@utils/responseLimit.util';
+import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { storageService } from '@services/storage.service';
@@ -47,7 +47,7 @@ async function fetchFromProvider(endpoint: string, url: string): Promise<unknown
     signal: AbortSignal.timeout(providerTimeoutMs())
   });
 
-  const data = await response.json().catch(() => null);
+  const data = await readJsonWithLimit(response, 2 * 1024 * 1024).catch(() => null);
   if (!response.ok) {
     const detail =
       data && typeof data === 'object' && typeof (data as Record<string, unknown>).message === 'string'

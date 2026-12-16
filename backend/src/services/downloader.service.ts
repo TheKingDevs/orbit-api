@@ -11,13 +11,15 @@ import { invidiousService } from '@services/invidious.service';
 import { youtubeService } from '@services/youtube.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
-import { readTextWithLimit } from '@utils/responseLimit.util';
+import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { TtlCache, hashParams } from '@utils/ttlCache.util';
 import { parsePinterestPin } from '@utils/pinterestPin.util';
 import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { childProcessEnv } from '@utils/subprocess.util';
 import { createWriteStream, unlinkSync } from 'node:fs';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
@@ -131,8 +133,11 @@ class BaseDownloaderService implements IDownloaderService {
           }
           const entries = Array.isArray(search.data) ? search.data : Array.isArray(search.results) ? search.results : [];
           const item = entries.find((entry: any) => entry?.tipo !== 'live' && (entry?.link || entry?.url));
-          const videoUrl = item?.link || item?.url;
-          if (!videoUrl) throw new WarningError('Não foi possível encontrar o vídeo para o nome informado.', 404);
+          const rawVideoUrl = item?.link || item?.url;
+          if (!rawVideoUrl) throw new WarningError('Não foi possível encontrar o vídeo para o nome informado.', 404);
+          // Resultado de busca é dado externo: só entra no extrator se
+          // for mesmo um endereço da plataforma esperada.
+          const videoUrl = validateSafeUrl(String(rawVideoUrl), { platform: 'youtube', fieldName: 'url' });
 
           const mediaType: MediaType = type === 'audio' ? 'audio' : 'video';
           const title = item?.titulo || item?.title || name.trim();
@@ -357,7 +362,7 @@ class BaseDownloaderService implements IDownloaderService {
       // Play áudio entrega só o MP3 do vídeo encontrado: uma única
       // extração baixa a faixa de áudio e converte, sem resolução em
       // paralelo disputando o limite de extrações.
-      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const tmpBase = join(getTempDir(), `youtube-${randomUUID()}`);
       try {
         const [produced, oembedMeta] = await Promise.all([
           ytDlpService.downloadAudioMp3(videoUrl, tmpBase, { signal }),
@@ -377,7 +382,7 @@ class BaseDownloaderService implements IDownloaderService {
       // Arquivo baixado, não por referência: a origem estrangula a
       // entrega direta e o áudio chegava truncado. Metadados do link
       // direto vêm de consulta rápida em paralelo.
-      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const tmpBase = join(getTempDir(), `youtube-${randomUUID()}`);
       try {
         const [produced, oembedMeta] = await Promise.all([
           ytDlpService.downloadAudioBest(videoUrl, tmpBase),
@@ -400,7 +405,7 @@ class BaseDownloaderService implements IDownloaderService {
     // metadados vêm da busca (play) ou de consulta rápida em paralelo
     // (link direto), sem uma segunda extração.
     try {
-      const tmpBase = join(getTempDir(), `youtube-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const tmpBase = join(getTempDir(), `youtube-${randomUUID()}`);
       const [produced, oembedMeta] = await Promise.all([
         ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase, { signal }),
         fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
@@ -438,7 +443,7 @@ class BaseDownloaderService implements IDownloaderService {
         { signal: AbortSignal.timeout(8_000), headers: { Accept: 'application/json' } }
       );
       if (!response.ok) return {};
-      const data = await response.json() as Record<string, unknown>;
+      const data = await readJsonWithLimit(response, 256 * 1024) as Record<string, unknown>;
       return {
         title: typeof data.title === 'string' ? data.title : undefined,
         author: typeof data.author_name === 'string' ? data.author_name : undefined,
@@ -455,8 +460,8 @@ class BaseDownloaderService implements IDownloaderService {
     if (!ffprobe) return undefined;
     try {
       const proc = Bun.spawn(
-        [ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', stored.path],
-        { stdout: 'pipe', stderr: 'ignore' }
+        [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'format=duration', '-of', 'csv=p=0', stored.path],
+        { stdout: 'pipe', stderr: 'ignore', env: childProcessEnv() }
       );
       const timeout = setTimeout(() => proc.kill(), 10_000);
       timeout.unref?.();
@@ -530,7 +535,7 @@ class BaseDownloaderService implements IDownloaderService {
       author: streams.author,
       thumbnail: streams.thumbnail
     });
-    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tag = `${randomUUID()}`;
 
     if (mediaType === 'audio') {
       const inputPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
@@ -662,9 +667,12 @@ class BaseDownloaderService implements IDownloaderService {
   private async runFfmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar a mídia.', 502);
-    const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args], {
+    const remoteInput = args.some(arg => /^https:\/\//i.test(arg));
+    const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-protocol_whitelist', remoteInput ? 'https,tcp,tls,crypto' : 'file', ...args], {
       stdout: 'ignore',
-      stderr: 'pipe'
+      stderr: 'pipe',
+      env: childProcessEnv()
     });
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, timeoutMs);
@@ -717,7 +725,7 @@ class BaseDownloaderService implements IDownloaderService {
    */
   private async deliverVideo(resolved: ResolvedMedia, sourceUrl: string, baseUrl: string): Promise<DownloadResponseDTO> {
     if (resolved.separateAudioUrl && /^https:\/\//i.test(resolved.separateAudioUrl)) {
-      const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const tag = `${randomUUID()}`;
       const videoPath = join(getTempDir(), `video-${tag}.mp4`);
       const audioPath = join(getTempDir(), `video-${tag}.m4a`);
       const outputPath = join(getTempDir(), `video-${tag}-mux.mp4`);
@@ -739,7 +747,7 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     if (resolved.needsMux && sourceUrl) {
-      const tmpPath = join(getTempDir(), `video-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
+      const tmpPath = join(getTempDir(), `video-${randomUUID()}.mp4`);
       const produced = await ytDlpService.downloadVideoMuxed(sourceUrl, tmpPath);
       const stored = await storageService.registerLocalFile(produced, 'video', 'mp4');
       return this.videoResponse(baseUrl, stored, resolved.metadata);
@@ -756,7 +764,7 @@ class BaseDownloaderService implements IDownloaderService {
    * nunca a capa estática.
    */
   private async convertVideoToGif(videoUrl: string): Promise<StoredMedia> {
-    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tag = `${randomUUID()}`;
     const inputPath = join(getTempDir(), `anim-${tag}.mp4`);
     const outputPath = join(getTempDir(), `anim-${tag}.gif`);
     const isHls = /\.m3u8(?:[?#]|$)/i.test(videoUrl);
@@ -786,7 +794,7 @@ class BaseDownloaderService implements IDownloaderService {
    * o conversor busca a URL direto, então o destino é restrito.
    */
   private async remuxHlsToMp4(hlsUrl: string): Promise<StoredMedia> {
-    const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tag = `${randomUUID()}`;
     const outputPath = join(getTempDir(), `hls-${tag}.mp4`);
     await this.runFfmpeg([
       '-i', this.validatedMediaCdnUrl(hlsUrl),
@@ -810,9 +818,9 @@ class BaseDownloaderService implements IDownloaderService {
     if (!ffprobe) return undefined;
     try {
       const proc = Bun.spawn(
-        [ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0',
+        [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-count_frames', '-select_streams', 'v:0',
           '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', filePath],
-        { stdout: 'pipe', stderr: 'ignore' }
+        { stdout: 'pipe', stderr: 'ignore', env: childProcessEnv() }
       );
       const timeout = setTimeout(() => proc.kill(), 30_000);
       timeout.unref?.();
@@ -1049,7 +1057,7 @@ class BaseDownloaderService implements IDownloaderService {
     // áudio (fragmentos em paralelo, sem reconversão quando a origem
     // já entrega AAC) e grava os metadados ao lado — antes uma segunda
     // extração em paralelo disputava o limite e somava segundos.
-    const tmpBase = join(getTempDir(), `soundcloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const tmpBase = join(getTempDir(), `soundcloud-${randomUUID()}`);
     const produced = await ytDlpService.downloadAudioBest(url, tmpBase, {
       deadlineMs: 90_000,
       signal,
@@ -1312,7 +1320,7 @@ class BaseDownloaderService implements IDownloaderService {
           body: new URLSearchParams({ url, hd: '1' }),
           signal: AbortSignal.timeout(slowMediaFetchTimeoutMs())
         });
-        const json = (await res.json()) as any;
+        const json = (await readJsonWithLimit(res, 2 * 1024 * 1024)) as any;
       if (json.code === 0 && json.data) {
         const cover = json.data.cover || json.data.origin_cover || json.data.music_info?.cover;
         if (type === 'audio') {
@@ -1365,7 +1373,7 @@ class BaseDownloaderService implements IDownloaderService {
         signal: AbortSignal.timeout(1_200)
       });
       if (!response.ok) return {};
-      const data = await response.json() as any;
+      const data = await readJsonWithLimit(response, 256 * 1024) as any;
       return {
         title: typeof data.title === 'string' ? data.title : undefined,
         author: typeof data.author_name === 'string' ? data.author_name : 'YouTube',

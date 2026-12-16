@@ -6,8 +6,32 @@ import type { TranscribeLanguage } from '@apptypes/transcribe.type';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 const ocrSemaphore = new Semaphore(2);
+
+/** Lê a saída do processo com teto: imagem patológica não gera texto sem fim. */
+async function readStreamCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks.map(chunk => Buffer.from(chunk))));
+}
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
@@ -66,7 +90,7 @@ class OcrServiceImpl implements IOcrService {
       try {
         processHandle = Bun.spawn(
           [executable, inputPath, 'stdout', '-l', engineLanguage, '--psm', '3'],
-          { stdout: 'pipe', stderr: 'pipe' }
+          { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv() }
         );
       } catch {
         throw new DangerError('Não foi possível iniciar o Tesseract OCR.', 503);
@@ -80,8 +104,8 @@ class OcrServiceImpl implements IOcrService {
       timeout.unref?.();
 
       const [text, stderr, exitCode] = await Promise.all([
-        new Response(processHandle.stdout).text(),
-        new Response(processHandle.stderr).text(),
+        readStreamCapped(processHandle.stdout, 1024 * 1024),
+        readStreamCapped(processHandle.stderr, 64 * 1024),
         processHandle.exited
       ]);
       clearTimeout(timeout);

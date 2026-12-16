@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { normalizeBaseUrl } from '@utils/url.util';
+import { readJsonWithLimit } from '@utils/responseLimit.util';
 
 const GOOGLE_AUTHORIZATION_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
@@ -140,7 +141,7 @@ export async function exchangeCodeForIdToken(code: string, codeVerifier: string)
     throw new OAuthError('token_exchange_failed', 'Falha ao trocar o código de autorização.');
   }
 
-  const payload = await response.json() as { id_token?: unknown };
+  const payload = await readJsonWithLimit(response, 64 * 1024) as { id_token?: unknown };
 
   if (typeof payload.id_token !== 'string') {
     throw new OAuthError('missing_id_token', 'O Google não retornou um ID token.');

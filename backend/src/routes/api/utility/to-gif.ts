@@ -6,6 +6,7 @@ import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
 import { extractAnimatedWebpFrames, isAnimatedWebp } from '@utils/animatedWebp.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 const gifSemaphore = new Semaphore(2);
 
@@ -57,15 +58,15 @@ async function toGifRouteInternal(req: Request, url: URL): Promise<Response> {
       await Bun.write(`${dir}/frames.txt`, `${list}\n`);
       ffmpegArgs = [
         ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-        '-f', 'concat', '-safe', '0', '-i', `${dir}/frames.txt`,
+        '-protocol_whitelist', 'file', '-f', 'concat', '-safe', '0', '-i', `${dir}/frames.txt`,
         '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
         '-frames:v', '300', '-t', '15', '-loop', '0', `${dir}/out.gif`
       ];
     } else {
       await Bun.write(`${dir}/input.webp`, input);
-      ffmpegArgs = [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`];
+      ffmpegArgs = [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', `${dir}/input.webp`, '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`, '-frames:v', '300', '-t', '15', `${dir}/out.gif`];
     }
-    const proc = Bun.spawn(ffmpegArgs, { stdout: 'ignore', stderr: 'pipe' });
+    const proc = Bun.spawn(ffmpegArgs, { stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() });
     let timedOut = false;
     const timeout = setTimeout(() => {
       timedOut = true;

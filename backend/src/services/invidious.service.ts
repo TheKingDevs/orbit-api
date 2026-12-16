@@ -1,6 +1,7 @@
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
+import { readJsonWithLimit } from '@utils/responseLimit.util';
 
 export interface InvidiousStreams {
   title?: string;
@@ -34,13 +35,14 @@ async function discoverInstances(): Promise<string[]> {
       signal: AbortSignal.timeout(15_000)
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = (await response.json()) as unknown;
+    const data = await readJsonWithLimit(response, 2 * 1024 * 1024);
     const hosts: Array<{ host: string; uptime: number }> = [];
     if (Array.isArray(data)) {
       for (const entry of data) {
         if (!Array.isArray(entry) || entry.length < 2) continue;
         const [host, info] = entry as [unknown, any];
-        if (typeof host !== 'string' || !info || typeof info !== 'object') continue;
+        if (!isValidMirrorHost(host)) continue;
+        if (!info || typeof info !== 'object') continue;
         if (info.api !== true || info.type !== 'https') continue;
         const monitor = info.monitor as any;
         if (!monitor || monitor.down === true) continue;
@@ -79,6 +81,13 @@ function pickThumbnail(data: any, videoId: string): string | undefined {
  * nuvem). Devolve as URLs diretas dos fluxos de vídeo (720p ou menos)
  * e de áudio, além dos metadados.
  */
+/** Host de espelho vem de lista remota: só nome DNS simples, sem
+ * userinfo, porta ou caminho — senão a interpolação na URL viraria SSRF. */
+export function isValidMirrorHost(host: unknown): host is string {
+  return typeof host === 'string'
+    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(host);
+}
+
 class InvidiousService {
   async getStreams(videoId: string): Promise<InvidiousStreams> {
     const hosts = await discoverInstances();
@@ -94,7 +103,7 @@ class InvidiousService {
         signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS)
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as any;
+      const data = (await readJsonWithLimit(response, 2 * 1024 * 1024)) as any;
       const adaptive = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
       const video = VIDEO_ITAGS
         .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))

@@ -111,7 +111,7 @@ function extractVideoRenderer(item: unknown): YouTubeSearchItem | null {
   const v = vr as Record<string, unknown>;
 
   const videoId = typeof v.videoId === 'string' ? v.videoId : '';
-  if (!videoId) return null;
+  if (!/^[A-Za-z0-9_-]{1,20}$/.test(videoId)) return null;
 
   const title = asText(v.title);
   const description = asText(v.detailedMetadataSnippets?.[0] && typeof v.detailedMetadataSnippets?.[0] === 'object'
@@ -130,7 +130,7 @@ function extractVideoRenderer(item: unknown): YouTubeSearchItem | null {
   const channel = asText(v.ownerText) || asText(v.longBylineText) || asText(v.shortBylineText);
   const channelRuns = (v.ownerText as any)?.runs ?? (v.longBylineText as any)?.runs ?? (v.shortBylineText as any)?.runs;
   const channelPath = Array.isArray(channelRuns) && channelRuns[0]?.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl;
-  const channelUrl = typeof channelPath === 'string'
+  const channelUrl = typeof channelPath === 'string' && channelPath.startsWith('/') && !channelPath.startsWith('//')
     ? `https://www.youtube.com${channelPath}`
     : Array.isArray(channelRuns) && typeof channelRuns[0]?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url === 'string'
       ? `https://www.youtube.com${channelRuns[0].navigationEndpoint.commandMetadata.webCommandMetadata.url}`

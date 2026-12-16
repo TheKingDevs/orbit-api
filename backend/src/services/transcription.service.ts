@@ -9,6 +9,7 @@ import { transcriptionTimeoutMs, transcriptionProcessTimeoutMs } from '@utils/ti
 import { createHash } from 'crypto';
 import { availableParallelism } from 'os';
 import { TtlCache } from '@utils/ttlCache.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
 const MAX_ACTIVE_TRANSCRIPTIONS = 2;
@@ -195,13 +196,15 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       [
         ffprobe,
         '-v', 'error',
+        '-protocol_whitelist', 'file',
         '-show_entries', 'format=duration',
         '-of', 'default=noprint_wrappers=1:nokey=1',
         inputPath
       ],
       {
         stdout: 'pipe',
-        stderr: 'ignore'
+        stderr: 'ignore',
+        env: childProcessEnv()
       }
     );
 
@@ -238,6 +241,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
+        '-protocol_whitelist', 'file',
         '-i', inputPath,
         '-vn',
         '-acodec', 'pcm_s16le',
@@ -248,7 +252,8 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       ],
       {
         stdout: 'ignore',
-        stderr: 'pipe'
+        stderr: 'pipe',
+        env: childProcessEnv()
       }
     );
 
@@ -259,7 +264,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     }, transcriptionProcessTimeoutMs());
     timeout.unref?.();
 
-    const stderr = await new Response(proc.stderr).text();
+    await new Response(proc.stderr).text();
     const exitCode = await proc.exited;
     clearTimeout(timeout);
 
@@ -268,7 +273,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     if (exitCode !== 0) {
       throw new InvalidParameterError(
         'Não foi possível processar o arquivo de áudio/vídeo.',
-        [{ field: 'file', message: stderr.trim().split('\n').pop()?.slice(0, 300) || 'ffmpeg falhou.' }]
+        [{ field: 'file', message: 'O conteúdo enviado não é um áudio/vídeo processável.' }]
       );
     }
   }
@@ -462,7 +467,33 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
           throw new Error(`HTTP ${response.status}`);
         }
 
-        await Bun.write(temporary, response);
+        // Teto de tamanho do modelo: resposta sem limite encheria o disco.
+        const maxModelBytes = 200 * 1024 * 1024;
+        const declared = Number(response.headers.get('content-length') || 0);
+        if (Number.isFinite(declared) && declared > maxModelBytes) {
+          throw new Error('arquivo do modelo maior que o limite permitido');
+        }
+        if (!response.body) throw new Error('resposta vazia ao baixar o modelo');
+        const reader = response.body.getReader();
+        const writer = Bun.file(temporary).writer();
+        let total = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > maxModelBytes) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error('arquivo do modelo maior que o limite permitido');
+            }
+            writer.write(value);
+          }
+          await writer.end();
+        } catch (streamError) {
+          try { await writer.end(); } catch { /* arquivo parcial removido abaixo */ }
+          throw streamError;
+        }
         renameSync(temporary, destination);
       } catch (error: any) {
         if (existsSync(temporary)) rmSync(temporary, { force: true });

@@ -9,6 +9,7 @@ import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { Semaphore } from '@utils/semaphore.util';
 import { TtlCache, hashParams } from '@utils/ttlCache.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 const attpSemaphore = new Semaphore(2);
 const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100);
@@ -392,6 +393,7 @@ class TtpServiceImpl implements ITtpService {
         '-y',
         '-hide_banner',
         '-loglevel', 'error',
+        '-protocol_whitelist', 'pipe',
         '-f', 'rawvideo',
         '-pix_fmt', 'rgba',
         '-s', `${WIDTH}x${HEIGHT}`,
@@ -404,7 +406,8 @@ class TtpServiceImpl implements ITtpService {
       {
         stdin: 'pipe',
         stdout: 'ignore',
-        stderr: 'pipe'
+        stderr: 'pipe',
+        env: childProcessEnv()
       }
     );
 
@@ -420,7 +423,7 @@ class TtpServiceImpl implements ITtpService {
       proc.stdin.write(frame);
     }
     await proc.stdin.end();
-    const stderr = await stderrPromise;
+    await stderrPromise;
     const exitCode = await proc.exited;
     clearTimeout(timeout);
 
@@ -429,7 +432,7 @@ class TtpServiceImpl implements ITtpService {
     }
 
     if (exitCode !== 0) {
-      throw new DangerError(`Falha ao gerar o GIF animado: ${stderr.trim() || 'ffmpeg falhou.'}`);
+      throw new DangerError('Falha ao gerar o GIF animado.');
     }
 
     return Buffer.from(await Bun.file(output).arrayBuffer());

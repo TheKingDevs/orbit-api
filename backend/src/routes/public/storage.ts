@@ -28,6 +28,32 @@ function parseRange(range: string, size: number): { start: number; end: number }
   return { start, end };
 }
 
+/** Corta o fluxo assim que o total entregue passar do teto. */
+export function capStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let total = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      if (!value) return;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        controller.error(new Error('A mídia excede o limite permitido para entrega.'));
+        return;
+      }
+      controller.enqueue(value);
+    },
+    async cancel() {
+      await reader.cancel().catch(() => undefined);
+    }
+  });
+}
+
 export async function storageRoute(req: Request, url: URL): Promise<Response> {
   // URLs de mídia podem conter conteúdo privado do usuário. Exija autenticação
   // antes de revelar se o arquivo existe ou de acessar qualquer origem remota.
@@ -74,6 +100,18 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     });
 
     if (!upstream) throw new DangerError('Não foi possível acessar a origem da mídia. Tente novamente.', 502);
+
+    // Teto de bytes da entrega por referência: sem ele, uma origem
+    // remota gigante (ou um Range abusivo) vira consumo de banda sem
+    // limite a cada acesso autenticado.
+    const maxRemoteBytes = remote.mediaType === 'image' || remote.mediaType === 'gif'
+      ? 20 * 1024 * 1024
+      : 200 * 1024 * 1024;
+    const declaredLength = Number(upstream.headers.get('content-length') || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > maxRemoteBytes) {
+      await upstream.body?.cancel().catch(() => undefined);
+      throw new DangerError('A mídia excede o limite permitido para entrega.', 502);
+    }
     if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
       throw new DangerError(`A origem da mídia respondeu com HTTP ${upstream.status}.`, 502);
     }
@@ -91,10 +129,13 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
       if (value) headers.set(name, value);
     }
 
-    return new Response(req.method === 'HEAD' ? null : upstream.body, {
-      status: upstream.status,
-      headers
-    });
+    return new Response(
+      req.method === 'HEAD' || !upstream.body ? null : capStreamBytes(upstream.body, maxRemoteBytes),
+      {
+        status: upstream.status,
+        headers
+      }
+    );
   }
 
   const file = Bun.file(filePath);

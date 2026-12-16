@@ -636,7 +636,7 @@ class YtDlpService {
 
     const result = await runCommand(
       [
-        YTDLP_BIN, '--no-playlist', '--no-warnings', '--socket-timeout', '25',
+        YTDLP_BIN, '--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '25',
         ...(NO_CHECK_CERTIFICATES ? ['--no-check-certificates'] : []),
         '--extractor-args', 'youtube:player_client=default',
         '--get-id', '--get-title', '--get-duration', `ytsearch1:${cleaned}`
@@ -725,6 +725,9 @@ class YtDlpService {
    * Último recurso para foto do Instagram e imagem do Pinterest.
    */
   async galleryDlUrls(url: string, timeoutMs: number = 20_000): Promise<string[]> {
+    // Mesmo teto de concorrência das outras extrações: sem ele, cada
+    // requisição abria um processo novo sem limite.
+    return this.semaphore.run(async () => {
     const result = await runCommand(
       [GALLERYDL_BIN, '--ignore-config', '--get-urls', '--', url],
       { timeoutMs, maxOutputBytes: 512 * 1024 }
@@ -739,6 +742,7 @@ class YtDlpService {
       .split('\n')
       .map(line => line.match(/https:\/\/[^\s]+/i)?.[0])
       .filter((line): line is string => Boolean(line));
+    });
   }
 }
 
