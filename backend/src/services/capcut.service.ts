@@ -3,6 +3,7 @@ import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import type { ResolvedMedia } from '@interface/IDownload';
+import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
 
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -91,9 +92,32 @@ export function extractCapCutMedia(html: string): {
  * do template, sem chave e sem conta. Segue redirects manualmente e
  * revalida cada destino contra os domínios do CapCut.
  */
+/**
+ * Cache de templates resolvidos (10 min) e pedidos simultâneos
+ * compartilhados: repetir o mesmo template não relê a página.
+ */
+const capcutCache = new TtlCache<ResolvedMedia>(10 * 60 * 1000, 200);
+const inflightCapcut = new Map<string, Promise<ResolvedMedia>>();
+
+/** Invalida o cache de templates (ex.: testes). */
+export function clearCapCutCache(): void {
+  capcutCache.clear();
+}
+
 class CapCutService {
   async resolveTemplate(rawUrl: string): Promise<ResolvedMedia> {
     const startUrl = validateSafeUrl(rawUrl, { platform: 'capcut', fieldName: 'url' });
+    const cacheKey = canonicalMediaUrl(startUrl);
+    const cached = capcutCache.get(cacheKey);
+    if (cached) return cached;
+    return shareInflight(inflightCapcut, cacheKey, async () => {
+      const resolved = await this.resolveTemplateInner(startUrl);
+      capcutCache.set(cacheKey, resolved);
+      return resolved;
+    });
+  }
+
+  private async resolveTemplateInner(startUrl: string): Promise<ResolvedMedia> {
     const html = await this.fetchPage(startUrl);
 
     const media = extractCapCutMedia(html);

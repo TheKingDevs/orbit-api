@@ -10,6 +10,7 @@ import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { storageService } from '@services/storage.service';
 import { cobaltService } from '@services/cobalt.service';
 import { cleanMetadata } from '@utils/metadata.util';
+import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
 
 type DownloaderName = 'threads' | 'gdrive' | 'twitter';
 type DownloaderDefinition = { label: string; platform: TrustedPlatform; method: DownloaderName; endpoint: string };
@@ -683,6 +684,33 @@ export function normalizeTwitterResponse(
   });
 }
 
+/**
+ * Cache de publicações resolvidas (10 min): repetir o mesmo link de
+ * Threads, X/Twitter ou Drive devolve a resposta pronta sem consultar
+ * a origem de novo. A resposta guardada lembra a base pública usada
+ * para montar os links de /storage/ e é reescrita para a base do
+ * pedido atual. Só sucessos são guardados.
+ */
+const btchDownloadCache = new TtlCache<{ baseUrl: string; response: Record<string, unknown> }>(10 * 60 * 1000, 200);
+const inflightBtch = new Map<string, Promise<Record<string, unknown>>>();
+
+/** Invalida o cache destas plataformas (ex.: testes). */
+export function clearBtchDownloadCache(): void {
+  btchDownloadCache.clear();
+}
+
+function rewriteBaseUrl(
+  entry: { baseUrl: string; response: Record<string, unknown> },
+  baseUrl: string
+): Record<string, unknown> {
+  if (entry.baseUrl === baseUrl) return structuredClone(entry.response);
+  const text = JSON.stringify(entry.response);
+  const rewritten = entry.baseUrl
+    ? text.split(entry.baseUrl).join(baseUrl)
+    : text.split('"/storage/').join(`"${baseUrl}/storage/`);
+  return JSON.parse(rewritten) as Record<string, unknown>;
+}
+
 class BtchDownloaderService implements IBtchDownloaderService {
   /**
    * Entrega do Threads no mesmo contrato dos demais downloads:
@@ -740,6 +768,26 @@ class BtchDownloaderService implements IBtchDownloaderService {
   ): Promise<Record<string, unknown>> {
     const downloader = DOWNLOADERS[platform];
     const url = validateSafeUrl(rawUrl, { platform: downloader.platform, fieldName: 'url' });
+    const cacheKey = hashParams(['btch', platform, type, canonicalMediaUrl(url)]);
+    const cached = btchDownloadCache.get(cacheKey);
+    if (cached) return rewriteBaseUrl(cached, baseUrl);
+    // Pedidos iguais simultâneos compartilham uma única resolução.
+    const shared = await shareInflight(inflightBtch, cacheKey, async () => {
+      const response = await this.downloadInner(platform, url, type, baseUrl);
+      btchDownloadCache.set(cacheKey, { baseUrl, response: structuredClone(response) });
+      return response;
+    });
+    const nowCached = btchDownloadCache.get(cacheKey);
+    return nowCached ? rewriteBaseUrl(nowCached, baseUrl) : shared;
+  }
+
+  private async downloadInner(
+    platform: BtchDownloadPlatform,
+    url: string,
+    type: BtchMediaKind,
+    baseUrl: string
+  ): Promise<Record<string, unknown>> {
+    const downloader = DOWNLOADERS[platform];
 
     // Documento nativo do Drive: exportação direta, sem provedor.
     if (platform === 'google-drive' && driveNativeExport(url)) {

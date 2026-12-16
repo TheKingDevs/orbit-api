@@ -107,3 +107,58 @@ describe('pedidos simultâneos iguais', () => {
     expect(fetches).toBe(1);
   });
 });
+
+import { btchDownloaderService, clearBtchDownloadCache } from '@services/btchDownloader.service';
+import { capCutService, clearCapCutCache } from '@services/capcut.service';
+
+describe('cache de Threads/X/Drive e CapCut', () => {
+  test('X/Twitter repetido não consulta a origem de novo', async () => {
+    clearBtchDownloadCache();
+    let fetches = 0;
+    globalThis.fetch = (async () => {
+      fetches += 1;
+      return Response.json({
+        tweet: {
+          text: 'foto',
+          author: { screen_name: 'autor', name: 'Autor' },
+          media: { all: [{ type: 'photo', url: 'https://pbs.twimg.com/media/foto.jpg' }] }
+        }
+      });
+    }) as typeof fetch;
+
+    const url = 'https://x.com/autor/status/123456789?s=20';
+    const first = await btchDownloaderService.download('twitter', url, 'auto', 'http://localhost:3000');
+    const second = await btchDownloaderService.download('twitter', 'https://twitter.com/autor/status/123456789', 'auto', 'http://localhost:3000');
+    expect(first.success).toBe(true);
+    expect(second.downloadUrl).toBe(first.downloadUrl);
+    expect(fetches).toBe(1);
+    clearBtchDownloadCache();
+  });
+
+  test('template repetido não relê a página', async () => {
+    clearCapCutCache();
+    // Com proxy de egresso configurado, a busca segura usa o fetch
+    // global (mockável); sem ele, o caminho fixa o DNS direto.
+    const originalProxy = process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    let fetches = 0;
+    globalThis.fetch = (async () => {
+      fetches += 1;
+      return new Response(
+        '<html><head><meta property="og:title" content="Template"></head>'
+        + '<body>{"videoUrl":"https://v16.capcutcdn-us.com/video.mp4"}</body></html>',
+        { headers: { 'Content-Type': 'text/html' } }
+      );
+    }) as typeof fetch;
+
+    const url = 'https://www.capcut.com/template-detail/7558294474535750973';
+    const first = await capCutService.resolveTemplate(url);
+    const second = await capCutService.resolveTemplate(`${url}?utm_source=x`);
+    expect(first.directUrl).toContain('video.mp4');
+    expect(second.directUrl).toBe(first.directUrl);
+    expect(fetches).toBe(1);
+    clearCapCutCache();
+    if (originalProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = originalProxy;
+  });
+});

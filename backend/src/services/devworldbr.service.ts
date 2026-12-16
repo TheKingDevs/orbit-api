@@ -8,6 +8,7 @@ import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util'
 import { readJsonWithLimit } from '@utils/responseLimit.util';
 import { youtubeService } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
+import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -185,6 +186,18 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
   }
 }
 
+/**
+ * Cache de álbuns de fotos resolvidos (10 min) e pedidos simultâneos
+ * compartilhados: repetir o mesmo link não consulta a origem de novo.
+ */
+const tiktokImagesCache = new TtlCache<SdkResponse>(10 * 60 * 1000, 200);
+const inflightTikTokImages = new Map<string, Promise<SdkResponse>>();
+
+/** Invalida o cache de imagens (ex.: testes). */
+export function clearTikTokImagesCache(): void {
+  tiktokImagesCache.clear();
+}
+
 class DevWorldBRService implements IDevWorldBRService {
   shazam(audioUrl: string | undefined | null): Promise<SdkResponse> {
     const url = requireUrl(audioUrl, 'audioUrl');
@@ -233,6 +246,17 @@ class DevWorldBRService implements IDevWorldBRService {
 
   async tiktokImages(url: string | undefined | null): Promise<SdkResponse> {
     const link = requireUrl(url, 'url', 'tiktok');
+    const cacheKey = canonicalMediaUrl(link);
+    const cached = tiktokImagesCache.get(cacheKey);
+    if (cached) return cached;
+    return shareInflight(inflightTikTokImages, cacheKey, async () => {
+      const resolved = await this.tiktokImagesInner(link);
+      tiktokImagesCache.set(cacheKey, resolved);
+      return resolved;
+    });
+  }
+
+  private async tiktokImagesInner(link: string): Promise<SdkResponse> {
     // Link de vídeo não é publicação de fotos: erro direto de tipo,
     // sem devolver a capa como se fosse a imagem da publicação.
     if (/tiktok\.com\/@[^/]+\/video\//i.test(link)) {
