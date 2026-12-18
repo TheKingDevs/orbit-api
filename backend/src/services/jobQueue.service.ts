@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { RateLimitError } from '@errors/RateLimitError';
+import { sanitizePublicErrorMessage } from '@utils/publicErrorMessage.util';
 
 /**
  * Fila de trabalhos em memória com consulta de status real.
@@ -403,11 +404,8 @@ export class JobQueue {
         // entregue (tempo limite, mídia indisponível); só detalhe
         // interno vira texto genérico, nunca mascarando a causa.
         const rawMessage = String(appError.message).slice(0, 500);
-        const internal = /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|tesseract|whisper|python|provedor|extrator|espelho|fallback|csrf|multipart|content-type|limite gratuito|servi[çc]o externo|deste servidor|checkout|OWNER_[A-Z]+|[A-Z][A-Z0-9]+_[A-Z0-9_]+|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|HTTP \d{3}|\/(?:home|tmp|var|opt|usr)\//i.test(rawMessage);
         record.error = {
-          message: internal || !rawMessage.trim()
-            ? 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.'
-            : rawMessage,
+          message: sanitizePublicErrorMessage(rawMessage),
           status: appError.statusCode
         };
       } else {

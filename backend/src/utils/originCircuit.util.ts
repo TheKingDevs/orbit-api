@@ -10,10 +10,16 @@ export class OriginCircuit {
   private consecutiveFailures = 0;
   private openUntil = 0;
   private probeInFlight = false;
+  private probeStartedAt = 0;
 
   constructor(
     private readonly failureThreshold = 2,
-    private readonly openMs = 60_000
+    private readonly openMs = 60_000,
+    // Teto da prova: se quem provava morreu sem registrar sucesso,
+    // falha ou liberação (cancelamento no meio, prazo estourado),
+    // a prova vence e outra chamada pode provar — sem isso o
+    // circuito ficava aberto para sempre, mesmo com a origem sã.
+    private readonly probeLeaseMs = 120_000
   ) {}
 
   /** Verdadeiro quando a chamada pode tentar a origem agora. */
@@ -22,8 +28,9 @@ export class OriginCircuit {
     if (this.openUntil > 0) {
       // Janela vencida: só uma prova por vez, as demais esperam o
       // resultado dela em vez de todas baterem na origem recusada.
-      if (this.probeInFlight) return false;
+      if (this.probeInFlight && now - this.probeStartedAt < this.probeLeaseMs) return false;
       this.probeInFlight = true;
+      this.probeStartedAt = now;
     }
     return true;
   }
@@ -32,10 +39,12 @@ export class OriginCircuit {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
     this.probeInFlight = false;
+    this.probeStartedAt = 0;
   }
 
   recordFailure(now = Date.now()): void {
     this.probeInFlight = false;
+    this.probeStartedAt = 0;
     this.consecutiveFailures += 1;
     if (this.consecutiveFailures >= this.failureThreshold) {
       this.openUntil = now + this.openMs;
@@ -45,6 +54,7 @@ export class OriginCircuit {
   /** Libera a prova sem contar sucesso nem falha (ex.: cancelamento). */
   releaseProbe(): void {
     this.probeInFlight = false;
+    this.probeStartedAt = 0;
   }
 
   get isOpen(): boolean {
@@ -55,6 +65,7 @@ export class OriginCircuit {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
     this.probeInFlight = false;
+    this.probeStartedAt = 0;
   }
 }
 
@@ -62,8 +73,11 @@ export class OriginCircuit {
 export const youtubeOriginCircuit = new OriginCircuit(2, 60_000);
 /** Alternativa de vídeo também recusando: falhar rápido sem tentar. */
 export const youtubeMirrorCircuit = new OriginCircuit(2, 60_000);
+/** Instância própria de resolução fora do ar: não somar o prazo dela a cada pedido. */
+export const ownInstanceCircuit = new OriginCircuit(2, 60_000);
 
 export function resetOriginCircuitsForTests(): void {
   youtubeOriginCircuit.resetForTests();
   youtubeMirrorCircuit.resetForTests();
+  ownInstanceCircuit.resetForTests();
 }

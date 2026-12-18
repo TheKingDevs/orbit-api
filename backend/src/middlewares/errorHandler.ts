@@ -1,26 +1,9 @@
 import { AppError, InvalidParameterError } from '@errors/index';
 import { Logger } from '@utils/logger';
-
-/**
- * Detalhes internos que nunca vão para o usuário: nome de serviço ou
- * ferramenta interna, configuração e autenticação de provedor. Fora
- * isso, a mensagem do erro já é escrita para o usuário (o que
- * aconteceu e o que fazer) e é entregue como está — trocar toda
- * falha 5xx por um texto genérico escondia a causa real (tempo
- * limite, mídia indisponível, vídeo não encontrado) atrás do mesmo
- * "erro temporário", sem o usuário saber se adianta tentar de novo.
- */
-const INTERNAL_DETAIL_PATTERN =
-  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|tesseract|whisper|python|provedor|extrator|espelho|fallback|csrf|multipart|content-type|limite gratuito|servi[çc]o externo|deste servidor|checkout|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|HTTP \d{3}|\/(?:home|tmp|var|opt|usr)\//i;
-
-// Nome de variável de ambiente é sempre em maiúsculas (ex.: uma chave
-// de configuração): o padrão é sensível a maiúsculas de propósito,
-// para não mascarar parâmetro público em snake_case minúsculo
-// (play_audio, negative_prompt) citado numa mensagem de validação.
-// Atribuição a nome com cara de segredo mascara em qualquer caixa.
-const ENV_VAR_PATTERN = /\b[A-Z][A-Z0-9]{1,}(?:_[A-Z0-9]+)+\b/;
-const SECRET_ASSIGNMENT_PATTERN =
-  /\b[\w-]*(?:key|token|secret|password|senha|credential)[\w-]*\s*[:=]/i;
+import {
+  GENERIC_PUBLIC_ERROR_MESSAGE,
+  hasInternalDetail
+} from '@utils/publicErrorMessage.util';
 
 /** Detalhes de validação também passam pelo mesmo filtro da mensagem. */
 function sanitizeDetails(details: unknown): unknown {
@@ -38,7 +21,7 @@ function sanitizeDetails(details: unknown): unknown {
 
 function sanitizeErrorMessage(message: string): string {
   if (!message) return 'Ocorreu uma falha no serviço.';
-  if (INTERNAL_DETAIL_PATTERN.test(message) || ENV_VAR_PATTERN.test(message) || SECRET_ASSIGNMENT_PATTERN.test(message)) {
+  if (hasInternalDetail(message)) {
     return 'Ocorreu uma falha no serviço. Tente novamente mais tarde.';
   }
   return message;
@@ -50,7 +33,7 @@ function publicErrorMessage(error: AppError): string {
     // Mensagem específica e segura passa; só o que é interno ou
     // vazio cai para o texto genérico.
     if (message !== error.message || !message.trim()) {
-      return 'Ocorreu um erro temporário no serviço. Tente novamente mais tarde.';
+      return GENERIC_PUBLIC_ERROR_MESSAGE;
     }
     return message;
   }

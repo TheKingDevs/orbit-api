@@ -15,9 +15,19 @@ export type CobaltResult =
   | { status: 'picker'; picker: CobaltPickerItem[] }
   | { status: 'error'; code: string };
 
-const COBALT_API_URL = (process.env.COBALT_API_URL || '').replace(/\/+$/, '');
-const COBALT_API_KEY = process.env.COBALT_API_KEY?.trim() || '';
 const MAX_RESPONSE_BYTES = 1 * 1024 * 1024;
+
+// Lidos na chamada, não na carga do módulo: ligar/desligar a
+// instância própria é decisão de configuração do serviço, e o
+// processo não precisa reiniciar para o caminho valer (nem um
+// teste precisa recarregar o módulo para exercitá-lo).
+function cobaltApiUrl(): string {
+  return (process.env.COBALT_API_URL || '').trim().replace(/\/+$/, '');
+}
+
+function cobaltApiKey(): string {
+  return process.env.COBALT_API_KEY?.trim() || '';
+}
 
 /**
  * Cliente da instância própria de resolução de mídia (serviço separado,
@@ -26,12 +36,19 @@ const MAX_RESPONSE_BYTES = 1 * 1024 * 1024;
  */
 export class CobaltService {
   isConfigured(): boolean {
-    return COBALT_API_URL.length > 0;
+    return cobaltApiUrl().length > 0;
   }
 
   async resolve(
     url: string,
-    options: { downloadMode?: CobaltDownloadMode; audioFormat?: string } = {}
+    options: {
+      downloadMode?: CobaltDownloadMode;
+      audioFormat?: string;
+      videoQuality?: string;
+      /** Prazo do chamador: a consulta nunca passa do orçamento dele. */
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    } = {}
   ): Promise<CobaltResult> {
     if (!this.isConfigured()) {
       throw new DangerError('Não foi possível obter a mídia deste link agora. Tente novamente mais tarde.', 502);
@@ -40,7 +57,7 @@ export class CobaltService {
     const body = {
       url,
       downloadMode: options.downloadMode ?? 'auto',
-      videoQuality: '1080',
+      videoQuality: options.videoQuality ?? '1080',
       audioFormat: options.audioFormat ?? 'mp3',
       audioBitrate: '128',
       filenameStyle: 'basic'
@@ -48,19 +65,24 @@ export class CobaltService {
 
     let response: Response;
     try {
-      response = await fetch(`${COBALT_API_URL}/`, {
+      response = await fetch(`${cobaltApiUrl()}/`, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          ...(COBALT_API_KEY ? { Authorization: `Api-Key ${COBALT_API_KEY}` } : {})
+          ...(cobaltApiKey() ? { Authorization: `Api-Key ${cobaltApiKey()}` } : {})
         },
         body: JSON.stringify(body),
         // Resolução é consulta leve: 10s já é folga larga, e o
-        // fallback local não fica esperando além disso.
-        signal: AbortSignal.timeout(10_000)
+        // fallback local não fica esperando além disso. Quem tem
+        // orçamento menor (play/spotify) manda o prazo dele e o
+        // cancelamento real chega junto.
+        signal: options.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(Math.max(1_000, Math.min(10_000, options.timeoutMs ?? 10_000)))])
+          : AbortSignal.timeout(Math.max(1_000, Math.min(10_000, options.timeoutMs ?? 10_000)))
       });
     } catch (error: any) {
+      if (options.signal?.aborted) throw error;
       if (error instanceof Error && error.name === 'TimeoutError') {
         throw new DangerError('O download demorou demais. Tente novamente.', 504);
       }
