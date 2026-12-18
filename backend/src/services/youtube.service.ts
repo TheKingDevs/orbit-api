@@ -5,9 +5,13 @@ import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 
 // Busca repetida em poucos minutos é a mesma lista: cache de 5 min
-// (antes 1 min) e dedupe de buscas idênticas simultâneas.
-const searchCache = new TtlCache<YouTubeSearchResponse>(5 * 60 * 1000, 200);
-const searchInFlight = new InFlightDedupe<YouTubeSearchResponse>();
+// (antes 1 min) e dedupe de buscas idênticas simultâneas. O cache
+// guarda a lista completa do termo (sem idioma nem limite na chave):
+// buscar com qualquer limite, em qualquer versão, aquece o play e
+// vice-versa — uma consulta só para o mesmo nome.
+const SEARCH_MAX_ITEMS = 50;
+const searchCache = new TtlCache<YouTubeSearchItem[]>(5 * 60 * 1000, 200);
+const searchInFlight = new InFlightDedupe<YouTubeSearchItem[]>();
 
 /** Invalida o cache de busca (ex.: testes ou mudança de comportamento). */
 export function clearYoutubeSearchCache(): void {
@@ -266,12 +270,41 @@ function toResponse(
   q: string,
   items: YouTubeSearchItem[],
   limit: number,
-  language: YouTubeSearchLanguage
+  language: YouTubeSearchLanguage,
+  cached = false
 ): YouTubeSearchResponse {
   const data = items
-    .slice(0, Math.max(1, Math.min(limit, 50)))
+    .slice(0, Math.max(1, Math.min(limit, SEARCH_MAX_ITEMS)))
     .map(item => localizeItem(item, language));
-  return { success: true, status: 200, query: q, total: data.length, data };
+  return {
+    success: true,
+    status: 200,
+    ...(cached ? { cached: true } : {}),
+    query: q,
+    total: data.length,
+    data
+  };
+}
+
+function normalizeQuery(query: string): string {
+  return query.trim().replace(/\s+/g, ' ').slice(0, 200);
+}
+
+/**
+ * Guarda no mesmo cache uma lista vinda da fonte alternativa da
+ * busca: quem buscou aquece o play (e a próxima busca) mesmo quando
+ * a resposta não veio do caminho direto. Não sobrescreve lista já
+ * guardada e nunca guarda lista vazia.
+ */
+export function rememberYoutubeSearch(query: string, items: YouTubeSearchItem[]): void {
+  const q = normalizeQuery(query);
+  if (!q || items.length === 0) return;
+  const key = q.toLowerCase();
+  if (searchCache.get(key)) return;
+  const clean = items
+    .filter(item => item && (item.id || item.url))
+    .slice(0, SEARCH_MAX_ITEMS);
+  if (clean.length > 0) searchCache.set(key, clean);
 }
 
 /**
@@ -342,36 +375,39 @@ export async function youtubeSearchDirect(
   limit = 20,
   language: YouTubeSearchLanguage = 'pt'
 ): Promise<YouTubeSearchResponse> {
-  const q = query.trim().replace(/\s+/g, ' ').slice(0, 200);
+  const q = normalizeQuery(query);
   if (!q) {
     return { success: true, status: 200, query: q, total: 0, data: [] };
   }
 
-  const cacheKey = `${language}|${q.toLowerCase()}|${Math.max(1, Math.min(limit, 50))}`;
+  const cacheKey = q.toLowerCase();
   const cached = searchCache.get(cacheKey);
-  if (cached) { markCacheHit(); return { ...cached, cached: true }; }
+  if (cached) { markCacheHit(); return toResponse(q, cached, limit, language, true); }
 
-  return searchInFlight.run(cacheKey, async () => {
+  // A lista completa é coletada uma vez (o custo é a consulta, não a
+  // leitura dos itens) e cada pedido corta no seu limite/idioma:
+  // busca v1, v2 e play compartilham a mesma consulta e o mesmo cache.
+  const items = await searchInFlight.run(cacheKey, async () => {
     const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
-    let items: YouTubeSearchItem[];
+    let found: YouTubeSearchItem[];
     try {
-      items = await searchViaDataApi(q, limit, Math.min(timeout, 4000));
+      found = await searchViaDataApi(q, SEARCH_MAX_ITEMS, Math.min(timeout, 4000));
     } catch (error: any) {
       // Caminho leve indisponível ou sem resultado: a página completa
       // continua sendo a reserva, com o prazo cheio.
       Logger.warning(`Busca leve de vídeos falhou (${error?.message || error}); usando a página de resultados.`, 'YouTubeSearch');
       try {
-        items = await searchViaResultsPage(q, limit, timeout);
+        found = await searchViaResultsPage(q, SEARCH_MAX_ITEMS, timeout);
       } catch (fallbackError: any) {
         Logger.warning(`Busca direta YouTube falhou: ${fallbackError?.message || fallbackError}`, 'YouTubeSearch');
         throw fallbackError;
       }
     }
-    const response = toResponse(q, items, limit, language);
     // Só resultados válidos entram no cache; erro nunca é cacheado.
-    if (response.data.length > 0) searchCache.set(cacheKey, response);
-    return response;
+    if (found.length > 0) searchCache.set(cacheKey, found);
+    return found;
   });
+  return toResponse(q, items, limit, language);
 }
 
 export const youtubeService = {

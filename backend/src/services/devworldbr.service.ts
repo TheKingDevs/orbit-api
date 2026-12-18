@@ -3,10 +3,10 @@ import { IDevWorldBRService } from '@interface/IDevWorldBR';
 import { Logger } from '@utils/logger';
 import { SdkResponse } from '@apptypes/devworldbr.type';
 import { validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
-import { firstSuccessful } from '@utils/async.util';
+import { firstSuccessful, hedgedFirstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit } from '@utils/responseLimit.util';
-import { youtubeService } from '@services/youtube.service';
+import { rememberYoutubeSearch, youtubeService, type YouTubeSearchItem } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
 import { cobaltService, type CobaltPickerItem } from '@services/cobalt.service';
@@ -247,6 +247,36 @@ export function tiktokImagesFromPicker(picker: CobaltPickerItem[]): SdkResponse 
   return { status: 200, titulo: '', autor: '', imagens } as SdkResponse;
 }
 
+/**
+ * Prazo para a fonte alternativa da busca entrar: a busca direta
+ * responde em menos de ~1s no caminho comum (medido local) e na hora
+ * quando vem do cache, então disparar as duas sempre só gastava a
+ * alternativa. Passado o prazo — ou na falha da direta — ela entra
+ * em paralelo e vence quem responder primeiro.
+ */
+const SEARCH_HEDGE_MS = 1_500;
+
+/** Itens normalizados (pt ou en) de volta ao formato interno do cache. */
+function searchItemsToCache(normalized: SdkResponse): YouTubeSearchItem[] {
+  const data = Array.isArray((normalized as { data?: unknown }).data)
+    ? (normalized as { data: Array<Record<string, any>> }).data
+    : [];
+  return data.map(entry => ({
+    tipo: 'video' as const,
+    id: String(entry.id ?? ''),
+    url: String(entry.url ?? ''),
+    titulo: String(entry.titulo ?? entry.title ?? ''),
+    descricao: String(entry.descricao ?? entry.description ?? ''),
+    duracao: String(entry.duracao ?? entry.duration ?? ''),
+    segundos: Number(entry.segundos ?? entry.seconds ?? 0) || 0,
+    views: Number(entry.views ?? 0) || 0,
+    publicado: String(entry.publicado ?? entry.published ?? ''),
+    canal: String(entry.canal ?? entry.channel ?? ''),
+    canalUrl: String(entry.canalUrl ?? entry.channelUrl ?? ''),
+    thumbnail: String(entry.thumbnail ?? '')
+  }));
+}
+
 class DevWorldBRService implements IDevWorldBRService {
   shazam(audioUrl: string | undefined | null): Promise<SdkResponse> {
     const url = requireUrl(audioUrl, 'audioUrl');
@@ -254,35 +284,52 @@ class DevWorldBRService implements IDevWorldBRService {
   }
 
   async ytSearch(query: string | undefined | null, limit = 20): Promise<SdkResponse> {
-    const text = requireText(query, 'query');
-    // Busca direta e alternativa rodam em paralelo; vence a primeira com
-    // resultados válidos, sem esperar a mais lenta.
-    try {
-      return await firstSuccessful<SdkResponse>([
-        async () => {
-          const direct = await youtubeService.search(text, limit);
-          if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
-          return direct as unknown as SdkResponse;
-        },
-        async () => normalizeYoutubeSearch(await execute('ytsearch', () => providerRequest('pesquisas/youtube/v1', { query: text })), text, 'pt', limit)
-      ]);
-    } catch {
-      throw new DangerError('Não foi possível buscar vídeos no momento.', 502);
-    }
+    return this.searchVideos(query, limit, 'pt');
   }
 
   async ytSearchV2(query: string | undefined | null, limit = 20): Promise<SdkResponse> {
+    // v2 é a mesma busca enxuta, com os campos em inglês.
+    return this.searchVideos(query, limit, 'en');
+  }
+
+  /**
+   * Busca de vídeos única: é a função do recurso de pesquisa e
+   * também a do play áudio/vídeo — mesma consulta, mesmo cache, sem
+   * caminho paralelo duplicado. A busca direta sai na frente; a
+   * fonte alternativa só entra se ela demorar ou falhar, e o
+   * resultado de qualquer uma aquece o cache das próximas.
+   */
+  private async searchVideos(
+    query: string | undefined | null,
+    limit: number,
+    language: 'pt' | 'en'
+  ): Promise<SdkResponse> {
     const text = requireText(query, 'query');
+    const label = language === 'pt' ? 'ytsearch' : 'ytsearch_v2';
+    const endpoint = language === 'pt' ? 'pesquisas/youtube/v1' : 'pesquisas/youtube/v2';
     try {
-      return await firstSuccessful<SdkResponse>([
+      return await hedgedFirstSuccessful<SdkResponse>(
         async () => {
-          // v2 é a mesma busca enxuta, com os campos em inglês.
-          const direct = await youtubeService.search(text, limit, 'en');
+          const direct = await youtubeService.search(text, limit, language);
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },
-        async () => normalizeYoutubeSearch(await execute('ytsearch_v2', () => providerRequest('pesquisas/youtube/v2', { query: text })), text, 'en', limit)
-      ]);
+        async () => {
+          // Lista completa da alternativa: entra no mesmo cache da
+          // busca direta e a resposta corta no limite pedido.
+          const normalized = normalizeYoutubeSearch(
+            await execute(label, () => providerRequest(endpoint, { query: text })),
+            text,
+            language,
+            50
+          );
+          if (Number(normalized.total ?? 0) <= 0) throw new Error('Busca alternativa retornou 0 resultados.');
+          rememberYoutubeSearch(text, searchItemsToCache(normalized));
+          const data = (normalized.data as unknown[]).slice(0, Math.max(1, Math.min(limit, 50)));
+          return { ...normalized, total: data.length, data } as SdkResponse;
+        },
+        SEARCH_HEDGE_MS
+      );
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);
     }
