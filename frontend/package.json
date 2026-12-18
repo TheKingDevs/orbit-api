@@ -1,7 +1,7 @@
 {
   "name": "@orbit/frontend",
   "description": "Frontend Orbit API",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack -p 3001",
