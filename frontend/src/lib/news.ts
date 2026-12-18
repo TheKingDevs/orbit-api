@@ -18,11 +18,11 @@ export const NEWS: NewsEntry[] = [
     date: "18 de dezembro de 2026",
     dateTime: "2026-12-18",
     version: "2.6.1",
-    title: "Menu em um item só e parâmetros como documentado",
+    title: "TikTok, Play e YTDL em um item só e parâmetros como documentado",
     summary:
-      "Recursos parecidos juntos no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
+      "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
-      "**Menu unificado**: TikTok, Play, download direto, busca, áudio, cartões e stickers em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
+      "**Menu**: TikTok, Play e download direto em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
       "**Instagram**: reel pedido como vídeo não é mais confundido com imagem; tipo incompatível continua dizendo qual tipo usar.",
       "**Parâmetros fora da faixa** (efeitos de imagem, nome de busca, fonte do sticker) agora respondem erro simples em vez de ajuste silencioso.",
       "**Sticker parado** não aceita efeito, duração nem fps: o erro aponta o sticker animado, onde eles funcionam.",
