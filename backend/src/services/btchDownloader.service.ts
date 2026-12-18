@@ -106,11 +106,26 @@ function providerFailure(response: unknown): string | undefined {
  * Extrai o id do arquivo de uma URL pública do Drive
  * (/file/d/<id>/view, /open?id=<id> ou /uc?id=<id>).
  */
-function extractDriveFileId(rawUrl: string): string | undefined {
+export function extractDriveFileId(rawUrl: string): string | undefined {
   const match =
     rawUrl.match(/\/(?:file|document|spreadsheets|presentation|drawings|forms)\/d\/([A-Za-z0-9_-]+)/)
     ?? rawUrl.match(/[?&]id=([A-Za-z0-9_-]+)/);
   return match?.[1];
+}
+
+/** Chave de recurso do link compartilhado, quando presente. */
+export function extractDriveResourceKey(rawUrl: string): string | undefined {
+  try {
+    const key = new URL(rawUrl).searchParams.get('resourcekey');
+    return key && /^[A-Za-z0-9_-]+$/.test(key) ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Link de pasta não é arquivo: erro simples dizendo o que enviar. */
+export function isDriveFolderUrl(rawUrl: string): boolean {
+  return /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders\/|embeddedfolderview)/i.test(rawUrl);
 }
 
 /**
@@ -131,82 +146,123 @@ export function driveNativeExport(rawUrl: string): { kind: string; exportUrl: st
   };
 }
 
+const DRIVE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+/** Nome real do arquivo no cabeçalho de download, com acento certo. */
+export function driveFilenameFromDisposition(disposition: string | null | undefined): string | undefined {
+  if (!disposition) return undefined;
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  const raw = (encoded ?? plain)?.trim();
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+interface DriveProbe {
+  ok: boolean;
+  name?: string;
+  size?: number;
+}
+
+/** Confere que o endereço responde o arquivo, não uma página. */
+async function probeDriveFile(url: string): Promise<DriveProbe> {
+  try {
+    const response = await fetchSafeUrl(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': DRIVE_USER_AGENT },
+      signal: AbortSignal.timeout(20_000)
+    });
+    const contentType = response.headers.get('content-type') ?? '';
+    await response.body?.cancel().catch(() => undefined);
+    if (!response.ok || contentType.includes('text/html')) return { ok: false };
+    const size = Number(response.headers.get('content-length'));
+    return {
+      ok: true,
+      name: driveFilenameFromDisposition(response.headers.get('content-disposition')),
+      size: Number.isFinite(size) && size > 0 ? size : undefined
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
- * Resolução direta de arquivo público do Drive, sem provedor: o link
- * `uc?export=download` devolve o arquivo ou, quando o Google exige
- * confirmação (aviso de verificação de vírus), uma página com o link de
- * download confirmado. Devolve metadados + link direto de download.
- * Usado como fallback quando o provedor secundário falha (502/503/504).
+ * Resolução direta de arquivo público do Drive, sem provedor. O
+ * link natural copiado do compartilhamento (/file/d/ID/view e
+ * variantes /open?id=, /uc?id=) é o caminho principal: o endereço
+ * de download devolve o arquivo ou, quando exige confirmação
+ * (aviso de verificação), uma página com o link confirmado.
+ *
+ * Documento nativo compartilhado também chega no formato de
+ * arquivo (/file/d/ID/view): nesse formato o download direto
+ * responde página de erro, e a exportação pública é quem entrega
+ * o arquivo. Sem reconhecer isso, arquivo público era recusado
+ * como "não está público" só pelo formato do link.
  */
 async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, unknown>> {
+  if (isDriveFolderUrl(rawUrl)) {
+    throw new WarningError(
+      'Este link é de uma pasta. Envie o link do arquivo dentro dela, compartilhado como "qualquer pessoa com o link".',
+      422
+    );
+  }
+  const resourceKey = extractDriveResourceKey(rawUrl);
+  const withResourceKey = (url: string) =>
+    resourceKey ? `${url}${url.includes('?') ? '&' : '?'}resourcekey=${resourceKey}` : url;
+
   const native = driveNativeExport(rawUrl);
   if (native) {
-    // Confirma que a exportação pública responde arquivo (documento
-    // privado devolve página de login): sem acesso, erro direto
-    // dizendo o que fazer, nunca 502 genérico.
-    try {
-      const probe = await fetchSafeUrl(native.exportUrl, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-        },
-        signal: AbortSignal.timeout(20_000)
-      });
-      const contentType = probe.headers.get('content-type') ?? '';
-      if (!probe.ok || contentType.includes('text/html')) {
-        throw new WarningError(
-          'Este documento não está público. Compartilhe como "qualquer pessoa com o link" ou exporte o arquivo e envie o link do arquivo exportado.',
-          422
-        );
-      }
-      const disposition = probe.headers.get('content-disposition') ?? '';
-      const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-      return {
-        status: true,
-        name: nameMatch?.[1]
-          ? decodeURIComponent(nameMatch[1].replace(/"/g, ''))
-          : `documento.${native.extension}`,
-        size: Number(probe.headers.get('content-length')) > 0
-          ? Number(probe.headers.get('content-length'))
-          : undefined,
-        download: native.exportUrl,
-        url: native.exportUrl
-      };
-    } catch (error) {
-      if (error instanceof WarningError) throw error;
+    const exportUrl = withResourceKey(native.exportUrl);
+    const probe = await probeDriveFile(exportUrl);
+    if (!probe.ok) {
       throw new WarningError(
-        'Não foi possível exportar este documento agora. Confira se ele está compartilhado como "qualquer pessoa com o link" e tente novamente.',
-        502
+        'Este documento não está público. Compartilhe como "qualquer pessoa com o link" ou exporte o arquivo e envie o link do arquivo exportado.',
+        422
       );
     }
+    return {
+      status: true,
+      name: probe.name ?? `documento.${native.extension}`,
+      size: probe.size,
+      download: exportUrl,
+      url: exportUrl
+    };
   }
 
   const fileId = extractDriveFileId(rawUrl);
   if (!fileId) {
-    throw new DangerError('Não foi possível identificar o arquivo do Google Drive.', 400);
+    throw new DangerError('Não foi possível identificar o arquivo do Google Drive. Envie o link de compartilhamento do arquivo.', 400);
   }
 
-  const directUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
-  try {
-    let response = await fetchSafeUrl(directUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-      },
-      signal: controller.signal
-    });
-    const contentType = response.headers.get('content-type') ?? '';
+  const directUrl = withResourceKey(`https://drive.google.com/uc?export=download&id=${fileId}`);
+  const directProbe = await probeDriveFile(directUrl);
+  if (directProbe.ok) {
+    return {
+      status: true,
+      name: directProbe.name ?? fileId,
+      size: directProbe.size,
+      download: directUrl,
+      url: directUrl
+    };
+  }
 
-    // Página de aviso de verificação de vírus: o download confirmado é
-    // um formulário (action + campos id/export/confirm/uuid) para o
-    // host de conteúdo do Drive. Monta a URL a partir dele.
+  // Página de confirmação (arquivo grande): o download confirmado é
+  // um formulário com os campos do pedido. Monta o endereço a
+  // partir dele e confere que responde arquivo.
+  try {
+    const page = await fetchSafeUrl(directUrl, {
+      headers: { 'User-Agent': DRIVE_USER_AGENT },
+      signal: AbortSignal.timeout(20_000)
+    });
+    const contentType = page.headers.get('content-type') ?? '';
     if (contentType.includes('text/html')) {
-      const html = await readTextWithLimit(response, 1_000_000).catch(() => '');
+      const html = await readTextWithLimit(page, 1_000_000).catch(() => '');
       const formMatch = html.match(/<form[^>]*action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/i);
-      let confirmedUrl: string | undefined;
       if (formMatch) {
         const params = new URLSearchParams();
         for (const input of formMatch[2].matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
@@ -214,64 +270,55 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
         }
         if (params.has('id') && params.has('confirm')) {
           const base = formMatch[1].startsWith('http') ? formMatch[1] : 'https://drive.google.com/uc';
-          confirmedUrl = `${base}?${params.toString()}`;
+          const confirmedUrl = `${base}?${params.toString()}`;
+          const confirmedProbe = await probeDriveFile(confirmedUrl);
+          if (confirmedProbe.ok) {
+            return {
+              status: true,
+              name: confirmedProbe.name ?? fileId,
+              size: confirmedProbe.size,
+              download: confirmedUrl,
+              url: confirmedUrl
+            };
+          }
         }
       }
-      if (!confirmedUrl) {
-        // Sem formulário de confirmação, a página é a de acesso/login:
-        // o arquivo não está compartilhado publicamente. Erro simples
-        // dizendo o que fazer, em vez de falha genérica de serviço.
-        throw new WarningError(
-          'Este arquivo não está público. Compartilhe como "qualquer pessoa com o link" e tente novamente.',
-          422
-        );
-      }
-      response = await fetchSafeUrl(confirmedUrl, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-        },
-        signal: controller.signal
-      });
-      const confirmedType = response.headers.get('content-type') ?? '';
-      if (!response.ok || confirmedType.includes('text/html')) {
-        throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
-      }
-      // Nome real do arquivo (com extensão): é ele que decide se a
-      // prévia toca/mostra aqui ou se o arquivo é apresentado limpo.
-      const confirmedDisposition = response.headers.get('content-disposition') ?? '';
-      const confirmedName = confirmedDisposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-      return {
-        status: true,
-        name: confirmedName?.[1]
-          ? decodeURIComponent(confirmedName[1].replace(/"/g, ''))
-          : fileId,
-        size: Number(response.headers.get('content-length')) > 0
-          ? Number(response.headers.get('content-length'))
-          : undefined,
-        download: confirmedUrl,
-        url: confirmedUrl
-      };
+    } else {
+      await page.body?.cancel().catch(() => undefined);
     }
+  } catch {
+    // Segue para reconhecer documento nativo no formato de arquivo.
+  }
 
-    if (!response.ok) {
-      throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
-    }
-    const disposition = response.headers.get('content-disposition') ?? '';
-    const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+  // Documento nativo no formato de arquivo: só a exportação do tipo
+  // certo responde arquivo; as outras respondem página de erro.
+  const nativeKinds = [
+    { kind: 'document', extension: 'pdf' },
+    { kind: 'spreadsheets', extension: 'xlsx' },
+    { kind: 'presentation', extension: 'pdf' },
+    { kind: 'drawings', extension: 'pdf' }
+  ] as const;
+  const probes = await Promise.all(nativeKinds.map(async ({ kind, extension }) => {
+    const exportUrl = withResourceKey(
+      `https://docs.google.com/${kind}/d/${fileId}/export?format=${extension}`
+    );
+    return { exportUrl, extension, probe: await probeDriveFile(exportUrl) };
+  }));
+  const nativeHit = probes.find(entry => entry.probe.ok);
+  if (nativeHit) {
     return {
       status: true,
-      name: nameMatch?.[1] ? decodeURIComponent(nameMatch[1].replace(/"/g, '')) : fileId,
-      size: Number(response.headers.get('content-length')) > 0
-        ? Number(response.headers.get('content-length'))
-        : undefined,
-      download: directUrl,
-      url: directUrl
+      name: nativeHit.probe.name ?? `documento.${nativeHit.extension}`,
+      size: nativeHit.probe.size,
+      download: nativeHit.exportUrl,
+      url: nativeHit.exportUrl
     };
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  throw new WarningError(
+    'Este arquivo não está público. Compartilhe como "qualquer pessoa com o link" e tente novamente.',
+    422
+  );
 }
 
 export interface NormalizedMediaItem {
@@ -1177,30 +1224,35 @@ class BtchDownloaderService implements IBtchDownloaderService {
    */
   private async deliverDrive(
     normalized: Record<string, unknown>,
-    baseUrl: string
+    baseUrl: string,
+    alreadyProbed = false
   ): Promise<Record<string, unknown>> {
     const mediaType = normalized.mediaType as DriveFileKind | undefined;
     const downloadUrl = asHttpUrl(normalized.downloadUrl);
     if (!mediaType || mediaType === 'file' || !downloadUrl) return normalized;
     const filename = typeof normalized.filename === 'string' ? normalized.filename : '';
     const extension = filename.split('.').pop()?.toLowerCase();
-    try {
-      const stored = await storageService.registerRemote(downloadUrl, mediaType, extension);
-      const signed = storageService.signedUrl(baseUrl, stored.filename);
-      const data = asRecord(normalized.data);
-      return {
-        ...normalized,
-        downloadUrl: signed,
-        previewUrl: signed,
-        download: signed,
-        url: signed,
-        data: { ...data, downloadUrl: signed, previewUrl: signed }
-      };
-    } catch {
-      // Sem o link assinado, o download direto continua válido e o
-      // player usa ele mesmo; nunca trocar por prévia incorporada.
-      return normalized;
+    // Mídia só sai com o arquivo provado: endereço que responde
+    // página (confirmação, login) viraria prévia quebrada com
+    // sucesso na resposta.
+    const probe = alreadyProbed ? { ok: true } : await probeDriveFile(downloadUrl);
+    if (!probe.ok) {
+      throw new WarningError(
+        'Não foi possível obter o arquivo agora. Confira se ele está compartilhado como "qualquer pessoa com o link" e tente novamente.',
+        502
+      );
     }
+    const stored = await storageService.registerRemote(downloadUrl, mediaType, extension);
+    const signed = storageService.signedUrl(baseUrl, stored.filename);
+    const data = asRecord(normalized.data);
+    return {
+      ...normalized,
+      downloadUrl: signed,
+      previewUrl: signed,
+      download: signed,
+      url: signed,
+      data: { ...data, downloadUrl: signed, previewUrl: signed }
+    };
   }
 
   async download(
@@ -1232,9 +1284,21 @@ class BtchDownloaderService implements IBtchDownloaderService {
   ): Promise<Record<string, unknown>> {
     const downloader = DOWNLOADERS[platform];
 
-    // Documento nativo do Drive: exportação direta, sem provedor.
-    if (platform === 'google-drive' && driveNativeExport(url)) {
-      return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
+    // Drive: o link natural de compartilhamento resolve direto,
+    // sem provedor — arquivo comum, documento nativo e documento
+    // nativo no formato de arquivo. O provedor secundário é só a
+    // reserva quando a resolução direta não reconhece o arquivo.
+    let driveDirectError: unknown;
+    if (platform === 'google-drive') {
+      try {
+        return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl, true);
+      } catch (error) {
+        if (error instanceof WarningError && error.statusCode === 422 && isDriveFolderUrl(url)) {
+          throw error;
+        }
+        driveDirectError = error;
+        Logger.warning('Resolução direta do Drive falhou; usando provedor secundário.', 'Provedor');
+      }
     }
 
     // Threads: a página pública é lida em paralelo com a instância
@@ -1383,24 +1447,13 @@ class BtchDownloaderService implements IBtchDownloaderService {
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
 
-      // Google Drive: quando o provedor secundário falha, resolve o
-      // arquivo público direto (sem provedor). Se o fallback também
-      // falhar, devolve o erro original do provedor.
-      if (platform === 'google-drive') {
-        try {
-          Logger.info('Provedor do Google Drive falhou; tentando resolução direta do arquivo público.', 'Provedor');
-          return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
-        } catch (fallbackError) {
-          // Arquivo não público é resposta definitiva e acionável:
-          // ela vale mais que o erro genérico do provedor.
-          if (fallbackError instanceof WarningError && fallbackError.statusCode === 422) {
-            throw fallbackError;
-          }
-          Logger.error(
-            `Falha na resolução direta do Google Drive: ${fallbackError instanceof Error ? fallbackError.message : 'erro desconhecido'}`,
-            'Provedor'
-          );
-        }
+      // Drive: provedor também falhou. Arquivo não público é
+      // resposta definitiva e acionável: ela vale mais que o erro
+      // genérico do provedor.
+      if (platform === 'google-drive'
+        && driveDirectError instanceof WarningError
+        && driveDirectError.statusCode === 422) {
+        throw driveDirectError;
       }
 
       // A página pública confirmou a mídia, só não é do tipo

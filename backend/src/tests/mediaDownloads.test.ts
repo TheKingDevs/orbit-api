@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { isInstagramVideoUrl, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { extractShortcode } from '@services/instagramPhoto.service';
 import { isFacebookVideoUrl, parseFacebookPublicPage } from '@utils/facebookPublic.util';
-import { pickTwitterVideoVariant } from '@services/btchDownloader.service';
+import { driveFilenameFromDisposition, extractDriveFileId, extractDriveResourceKey, isDriveFolderUrl, pickTwitterVideoVariant } from '@services/btchDownloader.service';
 
 describe('Instagram foto e álbum', () => {
   test('carrossel pedido como imagem é 422 simples de álbum', () => {
@@ -82,5 +82,25 @@ describe('Twitter/X vídeo reproduzível', () => {
         { bitrate: 20000000, content_type: 'video/mp4', url: `${base}/3840x2160/b.mp4` }
       ]
     })).toBe(`${base}/1920x1080/a.mp4`);
+  });
+});
+
+describe('Google Drive link natural', () => {
+  test('formatos de link do mesmo arquivo', () => {
+    const id = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    expect(extractDriveFileId(`https://drive.google.com/file/d/${id}/view?usp=sharing`)).toBe(id);
+    expect(extractDriveFileId(`https://drive.google.com/open?id=${id}`)).toBe(id);
+    expect(extractDriveFileId(`https://drive.google.com/uc?export=download&id=${id}`)).toBe(id);
+    expect(extractDriveResourceKey(`https://drive.google.com/file/d/${id}/view?resourcekey=abc-123`))
+      .toBe('abc-123');
+    expect(isDriveFolderUrl('https://drive.google.com/drive/folders/abc123')).toBe(true);
+    expect(isDriveFolderUrl(`https://drive.google.com/file/d/${id}/view`)).toBe(false);
+  });
+
+  test('nome real do arquivo com acento', () => {
+    expect(driveFilenameFromDisposition("attachment; filename*=UTF-8''relat%C3%B3rio%20final.pdf"))
+      .toBe('relatório final.pdf');
+    expect(driveFilenameFromDisposition('attachment; filename="daily-20220516.csv"'))
+      .toBe('daily-20220516.csv');
   });
 });
