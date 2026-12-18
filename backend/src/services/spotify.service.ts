@@ -63,6 +63,32 @@ export function spotifyOriginFailureMessage(
 }
 
 /**
+ * Causa final quando os candidatos falham, já na primeira falha —
+ * sem esperar o disjuntor abrir para a mensagem dizer a verdade:
+ * - alternativa nem tentada por falta de prazo: é prazo, mesmo que
+ *   o candidato tenha sido recusado antes de o tempo acabar;
+ * - candidatos recusados na extração e alternativa também sem
+ *   entregar: é recusa conhecida da origem;
+ * - candidato estourando o próprio teto: é prazo;
+ * - o resto (conversão, conteúdo indisponível, causa desconhecida)
+ *   continua genérico: não se inventa recusa sem evidência.
+ */
+export function spotifyFinalFailureKind(
+  candidateErrors: unknown[],
+  alternativeTried: boolean
+): 'refused' | 'timeout' | 'failed' {
+  if (!alternativeTried) return 'timeout';
+  const kinds = candidateErrors.map(
+    error => (error as { failureKind?: string } | null)?.failureKind
+  );
+  if (kinds.includes('extraction')) return 'refused';
+  const timedOut = candidateErrors.some(
+    error => (error as { statusCode?: number } | null)?.statusCode === 504
+  );
+  return timedOut ? 'timeout' : 'failed';
+}
+
+/**
  * Cache de faixas resolvidas (25 min, 200 entradas): repetir o mesmo
  * link devolve o mesmo arquivo sem tocar na origem de novo. O arquivo
  * em /storage/ vive 30 min, então a entrada do cache sempre aponta
@@ -352,6 +378,9 @@ class SpotifyService {
     // e cancelamento real do perdedor: em série, três candidatos sem
     // teto consumiam o prazo inteiro antes do erro.
     const top = ranked.slice(0, 2);
+    // Causa de cada candidato guardada para a mensagem final dizer
+    // a verdade já na primeira falha (recusa/prazo), sem genérico.
+    const candidateErrors: unknown[] = [];
     const controllers = top.map(() => new AbortController());
     const onAbort = () => controllers.forEach(c => c.abort());
     if (signal?.aborted) onAbort();
@@ -376,6 +405,7 @@ class SpotifyService {
             },
             error => {
               if (settled) return;
+              candidateErrors.push(error);
               failures += 1;
               const next = launched.findIndex(done => !done);
               if (next >= 0 && !signal?.aborted) launch(next);
@@ -419,6 +449,7 @@ class SpotifyService {
             youtubeOriginCircuit.releaseProbe();
             throw thirdError;
           }
+          candidateErrors.push(thirdError);
           Logger.warning('Candidatos de áudio do Spotify falharam.', 'Spotify');
         }
       }
@@ -426,12 +457,17 @@ class SpotifyService {
       // Última tentativa pela alternativa de rede, se ainda há tempo:
       // é ela que dá ao trabalho uma chance real quando a origem
       // recusa o IP deste servidor.
-      if (remainingMs() >= 12_000) {
+      const alternativeTried = remainingMs() >= 12_000;
+      if (alternativeTried) {
         const mirrored = await this.tryAlternativeDownload(ranked, meta, remainingMs(), signal, isJob);
         if (mirrored) return mirrored;
         if (signal?.aborted) throw new Error('Operação cancelada.');
       }
-      throw new WarningError(spotifyOriginFailureMessage(isJob, 'failed'), 502);
+      const failureKind = spotifyFinalFailureKind(candidateErrors, alternativeTried);
+      throw new WarningError(
+        spotifyOriginFailureMessage(isJob, failureKind),
+        failureKind === 'timeout' ? 504 : 502
+      );
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }

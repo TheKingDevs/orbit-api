@@ -6,7 +6,7 @@ import { Logger } from '@utils/logger';
 import { MediaType, StoredMedia, storageService } from '@services/storage.service';
 import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { devWorldBRService } from '@services/devworldbr.service';
-import { cobaltService } from '@services/cobalt.service';
+import { cobaltService, ownInstanceAudioBitrate, ownInstanceVideoQuality } from '@services/cobalt.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { invidiousService } from '@services/invidious.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
@@ -156,6 +156,30 @@ export function youtubeFailureMessage(
   return `Não foi possível baixar ${subject} agora. Tente novamente ${isJob ? 'mais tarde' : 'em instantes'}.`;
 }
 
+/**
+ * Orçamento total do play/download por link, já descontando o que
+ * a busca do play gastou. No trabalho, o vídeo fica abaixo do teto
+ * da fila de downloads (90s) com folga: com os dois vencendo
+ * juntos, a fila ganhava a corrida e o erro virava o genérico
+ * "trabalho excedeu o tempo limite", perdendo a mensagem do
+ * recurso. A folga é só de relógio — concorrência e memória da
+ * fila não mudam.
+ */
+export function youtubeDownloadBudgetMs(
+  isJob: boolean,
+  mediaType: 'audio' | 'video',
+  elapsedMs = 0
+): number {
+  const capMs = isJob
+    ? (mediaType === 'audio' ? 60_000 : 80_000)
+    : (mediaType === 'audio' ? 35_000 : 45_000);
+  const budgetMs = Math.max(12_000, capMs - elapsedMs);
+  // O piso de 12s não pode empurrar o total para cima do teto da
+  // fila quando a busca já gastou quase tudo: no trabalho, o total
+  // (busca + orçamento) fica em 85s no máximo, com 5s de folga.
+  return isJob ? Math.min(budgetMs, Math.max(3_000, 85_000 - elapsedMs)) : budgetMs;
+}
+
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
@@ -272,7 +296,6 @@ class BaseDownloaderService implements IDownloaderService {
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
           return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal, 'play', Date.now() - searchStartedAt, quality);
-          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal, 'play', Date.now() - searchStartedAt);
         }
 
         if (platform === 'youtube' && url) {
@@ -491,15 +514,17 @@ class BaseDownloaderService implements IDownloaderService {
     quality?: string
   ): Promise<DownloadResponseDTO> {
     const isJob = Boolean(signal);
-    // Orçamento síncrono total bem menor que o antigo empilhamento de
+    // Orçamento total bem menor que o antigo empilhamento de
     // tentativas (73-82s medidos): origem recusando falha rápido e
-    // honesto, apontando o trabalho assíncrono. No trabalho, o teto
-    // é maior, mas ainda finito — nenhum slot fica preso por minutos.
-    // O prazo total inclui o que já foi gasto (a busca do play):
-    // sem isso, busca lenta + download somavam além do teto.
-    const totalBudgetMs = Math.max(12_000, (isJob
-      ? (mediaType === 'audio' ? 60_000 : 90_000)
-      : (mediaType === 'audio' ? 35_000 : 45_000)) - elapsedMs);
+    // honesto, com a causa do recurso — recusa não aponta trabalho
+    // (repetiria o mesmo caminho); só o prazo fora do trabalho
+    // aponta, porque lá o teto é maior. No trabalho, o teto é
+    // maior, mas ainda finito e com folga sob o teto da fila —
+    // nenhum slot fica preso por minutos e a mensagem do recurso
+    // vence o genérico da fila. O prazo total inclui o que já foi
+    // gasto (a busca do play): sem isso, busca lenta + download
+    // somavam além do teto.
+    const totalBudgetMs = youtubeDownloadBudgetMs(isJob, mediaType, elapsedMs);
     const mirrorReserveMs = isJob ? 25_000 : 15_000;
     // Teto próprio da alternativa de rede: quando a origem falha
     // rápido, ela não herda o orçamento inteiro e pendura a
@@ -704,7 +729,7 @@ class BaseDownloaderService implements IDownloaderService {
     const remaining = () => deadline - Date.now();
     if (cobaltService.isConfigured() && remaining() >= 8_000) {
       const own = await this.downloadYouTubeViaOwnInstance(
-        videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining()
+        videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining(), quality
       ).catch(error => {
         if (signal.aborted) throw error;
         Logger.warning(
@@ -726,7 +751,11 @@ class BaseDownloaderService implements IDownloaderService {
   /**
    * Download pela instância própria configurada: resolve lá e baixa
    * o arquivo agora (entrega por referência expiraria com o túnel),
-   * conferindo que o arquivo veio íntegro antes de entregar.
+   * conferindo que o arquivo veio íntegro antes de entregar. A
+   * qualidade pedida vai junto, mapeada para os valores que a
+   * instância aceita — sem isso ela fixava 720/128k e o contrato
+   * de qualidade era ignorado justo no caminho que pode garantir
+   * sucesso.
    */
   private async downloadYouTubeViaOwnInstance(
     videoUrl: string,
@@ -734,7 +763,8 @@ class BaseDownloaderService implements IDownloaderService {
     baseUrl: string,
     fallbackMeta: MediaMetadata,
     signal: AbortSignal,
-    budgetMs: number
+    budgetMs: number,
+    quality?: string
   ): Promise<DownloadResponseDTO | null> {
     if (!ownInstanceCircuit.allow()) return null;
     const controller = new AbortController();
@@ -749,7 +779,8 @@ class BaseDownloaderService implements IDownloaderService {
       const result = await cobaltService.resolve(videoUrl, {
         downloadMode: mediaType === 'audio' ? 'audio' : 'auto',
         audioFormat: 'mp3',
-        videoQuality: '720',
+        audioBitrate: ownInstanceAudioBitrate(mediaType === 'audio' ? quality : undefined),
+        videoQuality: ownInstanceVideoQuality(mediaType === 'video' ? quality : undefined),
         timeoutMs: Math.min(10_000, budgetMs),
         signal: controller.signal
       });
