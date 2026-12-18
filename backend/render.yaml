@@ -34,10 +34,15 @@ services:
         value: orbit
       # Segredos e chaves estáveis: informe os valores no painel do
       # serviço. Sem OWNER_API_KEY/ADMIN_API_KEY/PUBLIC_API_KEY (e
-      # OWNER_EMAIL para a conta proprietária), nenhuma conta é semeada
-      # em produção. A IA de texto funciona sem chave (fontes gratuitas
-      # sem chave + resumo no próprio servidor); OPENROUTER_APIKEY é só
-      # uma reserva opcional. IMAGE_GEN_API_KEY
+      # OWNER_EMAIL para a conta proprietária), nenhuma conta é
+      # semeada em produção. A IA de texto tenta sem chave
+      # (fontes gratuitas sem chave + resumo no próprio servidor),
+      # mas o teto anônimo é por rede e a saída da nuvem é
+      # compartilhada: informe ao menos uma chave gratuita de
+      # reserva (GROQ_API_KEY, a de teto diário generoso, ou
+      # OVH_AI_ENDPOINTS_ACCESS_TOKEN, que autentica os modelos
+      # gratuitos da fonte europeia; OPENROUTER_APIKEY é a reserva
+      # de teto pequeno). IMAGE_GEN_API_KEY
       # (chave registrada gratuita do serviço de geração) libera a
       # geração de imagem sem limite por IP.
       - key: MONGO_URI
@@ -55,6 +60,10 @@ services:
       - key: PROVIDER_API_KEY
         sync: false
       - key: IMAGE_GEN_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OVH_AI_ENDPOINTS_ACCESS_TOKEN
         sync: false
       - key: OPENROUTER_APIKEY
         sync: false

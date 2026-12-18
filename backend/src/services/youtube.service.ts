@@ -6,12 +6,29 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 
 // Busca repetida em poucos minutos é a mesma lista: cache de 5 min
 // (antes 1 min) e dedupe de buscas idênticas simultâneas. O cache
-// guarda a lista completa do termo (sem idioma nem limite na chave):
-// buscar com qualquer limite, em qualquer versão, aquece o play e
+// guarda a lista do termo (sem idioma nem limite na chave): buscar
+// com qualquer limite, em qualquer versão, aquece o play e
 // vice-versa — uma consulta só para o mesmo nome.
+//
+// A fonte entrega ~20 vídeos por página: limite maior que isso
+// pagina pela continuação da própria busca até o limite pedido
+// (teto 50). A entrada do cache sabe se está completa e guarda a
+// continuação para retomar de onde parou; lista curta vinda da
+// fonte alternativa nunca é tratada como completa, senão um limite
+// maior depois dela ficaria preso no tamanho dela.
 const SEARCH_MAX_ITEMS = 50;
-const searchCache = new TtlCache<YouTubeSearchItem[]>(5 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
-const searchInFlight = new InFlightDedupe<YouTubeSearchItem[]>();
+const SEARCH_MAX_PAGES = 4;
+
+interface SearchCacheEntry {
+  items: YouTubeSearchItem[];
+  /** Token da próxima página, quando a fonte ainda tem mais. */
+  continuation?: string;
+  /** A fonte esgotou: lista menor que o limite é o total real. */
+  complete: boolean;
+}
+
+const searchCache = new TtlCache<SearchCacheEntry>(5 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
+const searchInFlight = new InFlightDedupe<SearchCacheEntry>();
 
 /** Invalida o cache de busca (ex.: testes ou mudança de comportamento). */
 export function clearYoutubeSearchCache(): void {
@@ -51,6 +68,12 @@ export interface YouTubeSearchResponse {
   success: true;
   status: number;
   cached?: boolean;
+  /**
+   * Uso interno: a fonte esgotou e `total` menor que o limite é o
+   * total real. Não vai para a resposta pública (quem monta a
+   * resposta do endpoint remove o campo).
+   */
+  complete?: boolean;
   query: string;
   total: number;
   data: YouTubeSearchItem[];
@@ -204,6 +227,32 @@ function collectVideoRenderers(
   }
 }
 
+/**
+ * Token da próxima página de resultados, quando a fonte oferece
+ * continuação. Sem ele, a lista coletada é tudo o que há.
+ */
+function findContinuationToken(root: unknown, depth = 0): string | undefined {
+  if (!root || typeof root !== 'object' || depth > 14) return undefined;
+  if (Array.isArray(root)) {
+    for (const item of root) {
+      const token = findContinuationToken(item, depth + 1);
+      if (token) return token;
+    }
+    return undefined;
+  }
+  const obj = root as Record<string, unknown>;
+  const renderer = obj.continuationItemRenderer as Record<string, any> | undefined;
+  const token = renderer?.continuationEndpoint?.continuationCommand?.token;
+  if (typeof token === 'string' && token) return token;
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === 'object') {
+      const found = findContinuationToken(value, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 function extractYtInitialData(html: string): unknown {
   for (const re of [YT_INITIAL_DATA_RE, YT_INITIAL_DATA_ALT_RE]) {
     const m = html.match(re);
@@ -268,18 +317,19 @@ const SEARCH_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit
 
 function toResponse(
   q: string,
-  items: YouTubeSearchItem[],
+  entry: SearchCacheEntry,
   limit: number,
   language: YouTubeSearchLanguage,
   cached = false
 ): YouTubeSearchResponse {
-  const data = items
+  const data = entry.items
     .slice(0, Math.max(1, Math.min(limit, SEARCH_MAX_ITEMS)))
     .map(item => localizeItem(item, language));
   return {
     success: true,
     status: 200,
     ...(cached ? { cached: true } : {}),
+    ...(entry.complete ? { complete: true } : {}),
     query: q,
     total: data.length,
     data
@@ -293,26 +343,41 @@ function normalizeQuery(query: string): string {
 /**
  * Guarda no mesmo cache uma lista vinda da fonte alternativa da
  * busca: quem buscou aquece o play (e a próxima busca) mesmo quando
- * a resposta não veio do caminho direto. Não sobrescreve lista já
- * guardada e nunca guarda lista vazia.
+ * a resposta não veio do caminho direto. A lista entra como
+ * incompleta — ela pode ser só a primeira página da alternativa,
+ * e um limite maior depois precisa completar pela fonte direta em
+ * vez de ficar preso no tamanho dela. Nunca sobrescreve lista
+ * maior ou completa, e nunca guarda lista vazia.
  */
 export function rememberYoutubeSearch(query: string, items: YouTubeSearchItem[]): void {
   const q = normalizeQuery(query);
   if (!q || items.length === 0) return;
   const key = q.toLowerCase();
-  if (searchCache.get(key)) return;
   const clean = items
     .filter(item => item && (item.id || item.url))
     .slice(0, SEARCH_MAX_ITEMS);
-  if (clean.length > 0) searchCache.set(key, clean);
+  if (clean.length === 0) return;
+  const existing = searchCache.get(key);
+  if (existing && (existing.complete || existing.items.length >= clean.length)) return;
+  searchCache.set(key, { items: clean, complete: false });
 }
 
 /**
  * Caminho leve: a mesma consulta que a página de resultados faz por
  * dentro, devolvendo só os dados da busca em JSON — sem baixar e
  * varrer a página HTML inteira (megabytes) a cada busca.
+ *
+ * A fonte entrega ~20 vídeos por página (medido: 20, depois 19).
+ * Limite maior pagina pela continuação da própria busca até juntar
+ * o pedido, sem repetir vídeo entre páginas; a primeira página é
+ * sempre coletada inteira, porque ela já foi baixada e aquece o
+ * cache para limites maiores e para o play.
  */
-async function searchViaDataApi(q: string, limit: number, timeoutMs: number): Promise<YouTubeSearchItem[]> {
+async function searchPageViaDataApi(
+  q: string,
+  continuation: string | undefined,
+  timeoutMs: number
+): Promise<unknown> {
   const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
     method: 'POST',
     signal: AbortSignal.timeout(timeoutMs),
@@ -330,25 +395,79 @@ async function searchViaDataApi(q: string, limit: number, timeoutMs: number): Pr
           gl: 'BR'
         }
       },
-      query: q,
-      // Filtro "somente vídeos" da própria busca.
-      params: 'EgIQAQ=='
+      ...(continuation
+        ? { continuation }
+        : {
+            query: q,
+            // Filtro "somente vídeos" da própria busca.
+            params: 'EgIQAQ=='
+          })
     })
   });
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
     throw new Error(`Busca de vídeos respondeu ${res.status}`);
   }
-  const text = await readTextWithLimit(res, 4 * 1024 * 1024);
-  const data: unknown = JSON.parse(text);
-  const out: YouTubeSearchItem[] = [];
-  collectVideoRenderers(data, out, new Set<string>(), 0, Math.max(1, Math.min(limit, 50)));
-  if (out.length === 0) throw new Error('Busca de vídeos sem resultados no caminho leve.');
-  return out;
+  return JSON.parse(await readTextWithLimit(res, 4 * 1024 * 1024)) as unknown;
+}
+
+/**
+ * Completa a lista a partir de `start` (vazia ou vinda do cache)
+ * até `want` vídeos, paginando dentro do prazo. Página seguinte
+ * que falha não derruba o que já foi coletado: a lista volta com a
+ * continuação guardada para a próxima tentativa retomar dela.
+ */
+async function searchViaDataApi(
+  q: string,
+  want: number,
+  deadlineMs: number,
+  start?: SearchCacheEntry
+): Promise<SearchCacheEntry> {
+  const items = [...(start?.items ?? [])];
+  const seen = new Set(items.map(item => item.id));
+  let continuation = start?.continuation;
+  let complete = start?.complete ?? false;
+  const deadline = Date.now() + deadlineMs;
+
+  for (let page = 0; page < SEARCH_MAX_PAGES && !complete; page += 1) {
+    if (items.length >= want && page > 0) break;
+    if (page > 0 && !continuation) { complete = true; break; }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    let data: unknown;
+    try {
+      // Primeira leitura sem continuação guardada é a consulta;
+      // com continuação (cache ou página anterior), é a próxima
+      // página dela.
+      data = await searchPageViaDataApi(q, continuation, remaining);
+    } catch (error) {
+      // Sem progresso nesta coleta, a falha é da fonte: quem chama
+      // usa a reserva (página completa ou lista guardada). Com
+      // páginas já coletadas, entrega o que juntou.
+      if (items.length === (start?.items.length ?? 0)) throw error;
+      Logger.warning(
+        `Página seguinte da busca de vídeos falhou (${error instanceof Error ? error.message : error}); entregando ${items.length} vídeos.`,
+        'YouTubeSearch'
+      );
+      break;
+    }
+    const before = items.length;
+    collectVideoRenderers(data, items, seen, 0, SEARCH_MAX_ITEMS);
+    continuation = findContinuationToken(data);
+    complete = !continuation;
+    if (items.length === before && !complete) {
+      // Página sem vídeo novo (só repetidos ou ao vivo): seguir
+      // paginando gastaria o prazo sem mudar a lista.
+      break;
+    }
+    if (items.length >= want) break;
+  }
+  if (items.length === 0) throw new Error('Busca de vídeos sem resultados no caminho leve.');
+  return { items: items.slice(0, SEARCH_MAX_ITEMS), continuation, complete };
 }
 
 /** Reserva: página de resultados completa, como antes. */
-async function searchViaResultsPage(q: string, limit: number, timeoutMs: number): Promise<YouTubeSearchItem[]> {
+async function searchViaResultsPage(q: string, timeoutMs: number): Promise<SearchCacheEntry> {
   const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=pt&gl=BR`;
   const res = await fetch(url, {
     signal: AbortSignal.timeout(timeoutMs),
@@ -365,9 +484,10 @@ async function searchViaResultsPage(q: string, limit: number, timeoutMs: number)
   const html = await readTextWithLimit(res, 10 * 1024 * 1024);
   const data = extractYtInitialData(html);
   if (!data) throw new Error('Não foi possível extrair dados da busca do YouTube.');
-  const out: YouTubeSearchItem[] = [];
-  collectVideoRenderers(data, out, new Set<string>(), 0, Math.max(1, Math.min(limit, 50)));
-  return out;
+  const items: YouTubeSearchItem[] = [];
+  collectVideoRenderers(data, items, new Set<string>(), 0, SEARCH_MAX_ITEMS);
+  const continuation = findContinuationToken(data);
+  return { items, continuation, complete: !continuation };
 }
 
 export async function youtubeSearchDirect(
@@ -377,37 +497,68 @@ export async function youtubeSearchDirect(
 ): Promise<YouTubeSearchResponse> {
   const q = normalizeQuery(query);
   if (!q) {
-    return { success: true, status: 200, query: q, total: 0, data: [] };
+    return { success: true, status: 200, query: q, total: 0, data: [], complete: true };
   }
-
+  const want = Math.max(1, Math.min(limit, SEARCH_MAX_ITEMS));
   const cacheKey = q.toLowerCase();
-  const cached = searchCache.get(cacheKey);
-  if (cached) { markCacheHit(); return toResponse(q, cached, limit, language, true); }
 
-  // A lista completa é coletada uma vez (o custo é a consulta, não a
-  // leitura dos itens) e cada pedido corta no seu limite/idioma:
-  // busca v1, v2 e play compartilham a mesma consulta e o mesmo cache.
-  const items = await searchInFlight.run(cacheKey, async () => {
-    const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
-    let found: YouTubeSearchItem[];
-    try {
-      found = await searchViaDataApi(q, SEARCH_MAX_ITEMS, Math.min(timeout, 4000));
-    } catch (error: any) {
-      // Caminho leve indisponível ou sem resultado: a página completa
-      // continua sendo a reserva, com o prazo cheio.
-      Logger.warning(`Busca leve de vídeos falhou (${error?.message || error}); usando a página de resultados.`, 'YouTubeSearch');
-      try {
-        found = await searchViaResultsPage(q, SEARCH_MAX_ITEMS, timeout);
-      } catch (fallbackError: any) {
-        Logger.warning(`Busca direta YouTube falhou: ${fallbackError?.message || fallbackError}`, 'YouTubeSearch');
-        throw fallbackError;
-      }
+  // No máximo duas voltas: a segunda só existe se um pedido
+  // simultâneo com limite menor coletou menos do que este precisa
+  // e ainda há continuação para completar.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const cached = searchCache.get(cacheKey);
+    if (cached && (cached.complete || cached.items.length >= want)) {
+      markCacheHit();
+      return toResponse(q, cached, want, language, true);
     }
-    // Só resultados válidos entram no cache; erro nunca é cacheado.
-    if (found.length > 0) searchCache.set(cacheKey, found);
-    return found;
-  });
-  return toResponse(q, items, limit, language);
+
+    let entry: SearchCacheEntry;
+    try {
+      entry = await searchInFlight.run(cacheKey, async () => {
+        const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));
+        // Paginar até 50 são até três páginas: o prazo do caminho
+        // leve acompanha o limite pedido, sem passar do teto geral.
+        const dataApiDeadline = want > 20 ? timeout : Math.min(timeout, 4000);
+        let found: SearchCacheEntry;
+        try {
+          found = await searchViaDataApi(q, want, dataApiDeadline, cached);
+        } catch (error: any) {
+          // Caminho leve indisponível ou sem resultado: a página
+          // completa continua sendo a reserva, com o prazo cheio, e
+          // a continuação dela completa o limite pelo caminho leve.
+          Logger.warning(`Busca leve de vídeos falhou (${error?.message || error}); usando a página de resultados.`, 'YouTubeSearch');
+          try {
+            found = await searchViaResultsPage(q, timeout);
+            if (found.items.length < want && found.continuation) {
+              found = await searchViaDataApi(q, want, dataApiDeadline, found)
+                .catch(() => found);
+            }
+          } catch (fallbackError: any) {
+            Logger.warning(`Busca direta YouTube falhou: ${fallbackError?.message || fallbackError}`, 'YouTubeSearch');
+            throw fallbackError;
+          }
+        }
+        // Lista maior/completa substitui a curta da alternativa;
+        // erro nunca é cacheado.
+        if (found.items.length > 0) searchCache.set(cacheKey, found);
+        return found;
+      });
+    } catch (error) {
+      // Com lista curta guardada (fonte alternativa), entregar o
+      // que há é melhor que erro: o limite maior tentou completar
+      // e a fonte direta não respondeu agora.
+      if (cached && cached.items.length > 0) {
+        markCacheHit();
+        return toResponse(q, cached, want, language, true);
+      }
+      throw error;
+    }
+    if (entry.complete || entry.items.length >= want || !entry.continuation) {
+      return toResponse(q, entry, want, language);
+    }
+  }
+  const last = searchCache.get(cacheKey);
+  return toResponse(q, last ?? { items: [], complete: true }, want, language, Boolean(last));
 }
 
 export const youtubeService = {

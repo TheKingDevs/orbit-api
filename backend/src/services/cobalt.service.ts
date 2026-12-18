@@ -17,6 +17,39 @@ export type CobaltResult =
 
 const MAX_RESPONSE_BYTES = 1 * 1024 * 1024;
 
+/**
+ * Valores que a instância própria aceita, do maior para o menor.
+ * O contrato público pede vídeo 360/480/720/1080 e áudio
+ * 128/192/320: o vídeo mapeia exato, mas o áudio não tem 192 na
+ * instância — nesse caso entra o maior valor dentro do teto
+ * pedido (128), nunca o seguinte acima dele (256 entregaria
+ * arquivo maior que o pedido). Qualidade pedida é teto, não
+ * sugestão trocada em silêncio para cima nem para baixo havendo
+ * opção maior dentro do teto.
+ */
+const OWN_INSTANCE_VIDEO_QUALITIES = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
+const OWN_INSTANCE_AUDIO_BITRATES = [320, 256, 128, 96, 64, 8];
+
+function closestWithinCeiling(accepted: number[], requested: string | undefined, fallback: number): string {
+  const wanted = Number(requested);
+  if (!Number.isFinite(wanted) || wanted <= 0) return String(fallback);
+  const within = accepted.find(value => value <= wanted);
+  return String(within ?? accepted[accepted.length - 1]);
+}
+
+/** Altura pedida (ou o padrão 720) no valor que a instância aceita. */
+export function ownInstanceVideoQuality(quality?: string): string {
+  return closestWithinCeiling(OWN_INSTANCE_VIDEO_QUALITIES, quality, 720);
+}
+
+/**
+ * Bitrate pedido (ou o padrão 192 do recurso) no valor que a
+ * instância aceita: 320→320, 192→128, 128→128.
+ */
+export function ownInstanceAudioBitrate(quality?: string): string {
+  return closestWithinCeiling(OWN_INSTANCE_AUDIO_BITRATES, quality ?? '192', 128);
+}
+
 // Lidos na chamada, não na carga do módulo: ligar/desligar a
 // instância própria é decisão de configuração do serviço, e o
 // processo não precisa reiniciar para o caminho valer (nem um
@@ -44,6 +77,7 @@ export class CobaltService {
     options: {
       downloadMode?: CobaltDownloadMode;
       audioFormat?: string;
+      audioBitrate?: string;
       videoQuality?: string;
       /** Prazo do chamador: a consulta nunca passa do orçamento dele. */
       timeoutMs?: number;
@@ -59,7 +93,7 @@ export class CobaltService {
       downloadMode: options.downloadMode ?? 'auto',
       videoQuality: options.videoQuality ?? '1080',
       audioFormat: options.audioFormat ?? 'mp3',
-      audioBitrate: '128',
+      audioBitrate: options.audioBitrate ?? '128',
       filenameStyle: 'basic'
     };
 

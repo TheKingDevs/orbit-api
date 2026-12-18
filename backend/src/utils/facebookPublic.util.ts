@@ -80,6 +80,88 @@ export function isFacebookVideoUrl(url: string): boolean {
 }
 
 /**
+ * Identificador da foto nos formatos que apontam direto para ela:
+ * photo/?fbid=, photo.php?fbid= e /<página>/photos/[a.<álbum>/]<id>.
+ * Só número entra: é o que vira endereço de leitura abaixo, sem
+ * deixar texto livre do link montar caminho novo.
+ */
+export function facebookPhotoId(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (!/(?:^|\.)facebook\.com$/i.test(parsed.hostname)) return undefined;
+  const path = parsed.pathname.replace(/\/+$/, '');
+  if (/^\/(?:photo|photo\.php)$/i.test(path)) {
+    const fbid = parsed.searchParams.get('fbid') ?? '';
+    return /^\d{5,}$/.test(fbid) ? fbid : undefined;
+  }
+  const photos = path.match(/^\/[^/]+\/photos\/(?:a\.\d+\/)?(\d{5,})$/i)
+    ?? path.match(/^\/photos\/(\d{5,})$/i);
+  return photos?.[1];
+}
+
+/** Link que por si só aponta para uma foto (não para a publicação). */
+export function isFacebookPhotoUrl(url: string): boolean {
+  return facebookPhotoId(url) !== undefined;
+}
+
+export interface FacebookPublicAttempt {
+  url: string;
+  /** preview: leitura como prévia de link; mobile: navegador móvel. */
+  reader: 'preview' | 'mobile';
+}
+
+/**
+ * Endereços de leitura pública da mesma publicação, na ordem.
+ *
+ * Medido num link público real: photo/?fbid= (e photo.php, e o
+ * formato /photos/) redireciona para a página de login em qualquer
+ * leitura, sem metadado algum — era por isso que a foto falhava e
+ * o link da publicação funcionava. O mesmo identificador no
+ * endereço móvel básico (mbasic.../photo.php?fbid=), lido como
+ * prévia de link, responde a página da foto com og:image no
+ * tamanho da publicação, legenda e autor. Ele vai primeiro nesse
+ * formato; os demais endereços continuam como reserva.
+ */
+export function facebookPublicAttempts(url: string): FacebookPublicAttempt[] {
+  const attempts: FacebookPublicAttempt[] = [];
+  const photoId = facebookPhotoId(url);
+  if (photoId) {
+    attempts.push({
+      url: `https://mbasic.facebook.com/photo.php?fbid=${photoId}`,
+      reader: 'preview'
+    });
+  } else {
+    // Publicação antiga por permalink: com os dois identificadores
+    // numéricos, o endereço móvel básico lê a mesma publicação.
+    try {
+      const parsed = new URL(url);
+      const storyFbid = parsed.searchParams.get('story_fbid') ?? '';
+      const ownerId = parsed.searchParams.get('id') ?? '';
+      if (/^\/(?:permalink|story)\.php$/i.test(parsed.pathname)
+        && /^\d{5,}$/.test(storyFbid) && /^\d{5,}$/.test(ownerId)) {
+        attempts.push({
+          url: `https://mbasic.facebook.com/permalink.php?story_fbid=${storyFbid}&id=${ownerId}`,
+          reader: 'preview'
+        });
+      }
+    } catch { /* endereço já validado antes */ }
+  }
+  attempts.push({ url, reader: 'preview' });
+  try {
+    const parsed = new URL(url);
+    if (/^(?:www\.)?facebook\.com$/i.test(parsed.hostname)) {
+      parsed.hostname = 'm.facebook.com';
+      attempts.push({ url: parsed.toString(), reader: 'mobile' });
+    }
+  } catch { /* endereço já validado antes */ }
+  return attempts;
+}
+
+/**
  * A imagem de compartilhamento vem recortada para a prévia
  * (ctp=p600x600 medido); sem esse parâmetro a mesma URL assinada
  * entrega a foto no tamanho da publicação (1241×1280 medido).
@@ -116,14 +198,32 @@ export function parseFacebookPublicPage(html: string): FacebookPublicMedia {
   // Na foto, og:title e og:image:alt trazem o nome do autor e a
   // legenda fica na descrição. Sem essa igualdade, o título é o
   // título mesmo (ex.: vídeo de página).
-  const author = declaredTitle && imageAlt && declaredTitle === imageAlt
+  let author = declaredTitle && imageAlt && declaredTitle === imageAlt
     ? declaredTitle.slice(0, 200)
     : undefined;
-  const title = (description && description !== declaredTitle
+  let title = (description && description !== declaredTitle
     ? description
     : author
       ? undefined
       : declaredTitle)?.slice(0, 500);
+  // Na página da foto pelo endereço móvel básico (medido), a
+  // descrição é a frase genérica "<autor> adicionou uma nova
+  // foto." e og:title junta "<autor> - <legenda>". A frase
+  // genérica não é título: autor e legenda reais saem da junção,
+  // e sem legenda o título fica vazio em vez de inventado.
+  const genericPhoto = description?.match(
+    /^(.+?)\s+(?:adicionou uma nova foto|added a new photo|agregó una foto nueva)\.?$/i
+  );
+  if (genericPhoto && declaredTitle) {
+    const name = genericPhoto[1].trim();
+    if (declaredTitle === name) {
+      author = name.slice(0, 200);
+      title = undefined;
+    } else if (declaredTitle.startsWith(`${name} - `)) {
+      author = name.slice(0, 200);
+      title = declaredTitle.slice(name.length + 3).trim().slice(0, 500) || undefined;
+    }
+  }
   const ogType = metaContent(html, 'og:type') ?? '';
   const canonicalUrl = metaContent(html, 'og:url');
   return {

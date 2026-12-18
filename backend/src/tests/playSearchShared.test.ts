@@ -170,10 +170,20 @@ describe('play e busca de vídeos na mesma função', () => {
     expect(counts.alternative).toBe(1);
 
     const directAfterFirst = counts.direct;
-    const second = await devWorldBRService.ytSearchV2('musica compartilhada quatro');
+    // Limite que a lista guardada já cobre vem do cache aquecido
+    // pela alternativa, sem nova consulta.
+    const second = await devWorldBRService.ytSearchV2('musica compartilhada quatro', 1);
     expect(second.total).toBe(1);
-    // Segunda busca vem do cache aquecido pela alternativa.
     expect(counts.direct).toBe(directAfterFirst);
+    expect(counts.alternative).toBe(1);
+
+    // Limite maior que a lista guardada tenta completar pela fonte
+    // direta em vez de ficar preso no tamanho da alternativa; ela
+    // falhando, entrega a lista guardada sem chamar a alternativa
+    // de novo.
+    const third = await devWorldBRService.ytSearch('musica compartilhada quatro', 50);
+    expect(third.total).toBe(1);
+    expect(counts.direct).toBeGreaterThan(directAfterFirst);
     expect(counts.alternative).toBe(1);
   });
 });
@@ -211,6 +221,34 @@ describe('hedgedFirstSuccessful', () => {
     );
     expect(result).toBe('alternativa');
     expect(performance.now() - start).toBeLessThan(250);
+  });
+
+  test('resposta curta da alternativa não vence a principal completa', async () => {
+    const result = await hedgedFirstSuccessful(
+      () => new Promise<string>(resolve => setTimeout(() => resolve('principal completa'), 120)),
+      async () => 'alternativa curta',
+      20,
+      value => value.includes('completa')
+    );
+    expect(result).toBe('principal completa');
+  });
+
+  test('as duas curtas entregam a da principal; curta com a outra falhando é entregue', async () => {
+    const bothShort = await hedgedFirstSuccessful(
+      async () => 'principal curta',
+      async () => 'alternativa curta',
+      5_000,
+      () => false
+    );
+    expect(bothShort).toBe('principal curta');
+
+    const fallback = await hedgedFirstSuccessful(
+      async () => { throw new Error('principal indisponível'); },
+      async () => 'alternativa curta',
+      5_000,
+      () => false
+    );
+    expect(fallback).toBe('alternativa curta');
   });
 
   test('as duas falhando rejeita com o erro da principal', async () => {
