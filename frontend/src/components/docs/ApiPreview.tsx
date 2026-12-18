@@ -86,6 +86,23 @@ function safeHttpUrl(value: string | null | undefined): string | null {
   return value && isHttpUrl(value) ? value : null;
 }
 
+/**
+ * Link do botão Baixar: mídia hospedada aqui baixa como anexo (com
+ * o título como nome do arquivo quando houver); link de fora fica
+ * como veio, sem parâmetro nosso mexendo na URL alheia.
+ */
+function downloadHref(url: string, name?: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("/storage/")) {
+      parsed.searchParams.set("download", "1");
+      if (name) parsed.searchParams.set("name", name);
+      return parsed.toString();
+    }
+  } catch {}
+  return url;
+}
+
 function formatDuration(value: string | null): string | null {
   if (!value) return null;
 
@@ -543,45 +560,11 @@ function RemoteImageCarousel({ images, alt, links }: { images: string[]; alt: st
       }
       footer={
         <div className="flex justify-end">
-          <a href={links?.[current] ?? src} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+          <a href={links?.[current] ?? downloadHref(src)} target="_blank" rel="noreferrer" className={downloadButtonClass}>
             <Icon name="download" className="h-3.5 w-3.5" />
             Baixar esta imagem
           </a>
         </div>
-      }
-    />
-  );
-}
-
-function AuthedImageCarousel({ urls, alt }: { urls: string[]; alt: string }) {
-  const [index, setIndex] = useState(0);
-  const current = Math.min(index, urls.length - 1);
-  const media = useAuthedMediaUrl(urls[current]);
-  return (
-    <CarouselShell
-      total={urls.length}
-      index={current}
-      onIndexChange={setIndex}
-      label={alt}
-      viewport={
-        <div className="relative flex aspect-[3/4] max-h-[520px] w-full items-center justify-center sm:aspect-[4/3]">
-          {media.src ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={urls[current]} src={media.src} alt={`${alt} ${current + 1} de ${urls.length}`} className="max-h-full max-w-full object-contain" />
-          ) : (
-            <span className="text-sm text-zinc-500">{media.loading ? "Carregando..." : media.error || "Não foi possível carregar a imagem."}</span>
-          )}
-        </div>
-      }
-      footer={
-        media.src ? (
-          <div className="flex justify-end">
-            <a href={media.src} download target="_blank" rel="noreferrer" className={downloadButtonClass}>
-              <Icon name="download" className="h-3.5 w-3.5" />
-              Baixar esta imagem
-            </a>
-          </div>
-        ) : undefined
       }
     />
   );
@@ -862,6 +845,7 @@ function parsePinterest(data: unknown): { query: string | null; count: number | 
 function DownloadMediaResult({ data }: { data: unknown }) {
   const url = safeHttpUrl(getText(data, "downloadUrl"));
   const mediaType = getText(data, "mediaType");
+  const [failed, setFailed] = useState(false);
 
   if (!url) {
     return <EmptyResult message="Nenhuma mídia retornada para este link." />;
@@ -871,10 +855,10 @@ function DownloadMediaResult({ data }: { data: unknown }) {
     <div className="space-y-3">
       <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
         {mediaType === "video" ? (
-          <video controls src={url} className="max-h-[420px] w-full bg-black" />
+          <video controls preload="metadata" src={url} onError={() => setFailed(true)} className="max-h-[420px] w-full bg-black" />
         ) : mediaType === "audio" ? (
           <div className="p-4">
-            <audio controls src={url} className="w-full" />
+            <audio controls preload="metadata" src={url} onError={() => setFailed(true)} className="w-full" />
           </div>
         ) : (
           <div className="relative aspect-[3/4] max-h-[520px] w-full sm:aspect-[4/3]">
@@ -882,8 +866,9 @@ function DownloadMediaResult({ data }: { data: unknown }) {
           </div>
         )}
       </div>
+      {failed && <p className="text-xs text-red-400">Não foi possível carregar a mídia.</p>}
       <div className="flex justify-end">
-        <a href={url} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+        <a href={downloadHref(url)} target="_blank" rel="noreferrer" className={downloadButtonClass}>
           <Icon name="download" className="h-3.5 w-3.5" />
           Baixar
         </a>
@@ -906,60 +891,22 @@ function PinterestResult({ data }: { data: unknown }) {
   return <RemoteImageCarousel images={images} alt="Pin" links={pins.map((pin) => pin.pinUrl)} />;
 }
 
-function toApiPath(url: string): string {
-  try {
-    const parsed = new URL(url, window.location.origin);
-    if (parsed.origin === window.location.origin) return `${parsed.pathname}${parsed.search}`;
-  } catch {}
-  return url;
-}
-
-function useAuthedMediaUrl(url: string | null): { src: string | null; loading: boolean; error: string | null } {
-  const [state, setState] = useState<{ src: string | null; loading: boolean; error: string | null }>({ src: null, loading: Boolean(url), error: null });
-
-  useEffect(() => {
-    if (!url) { setState({ src: null, loading: false, error: null }); return; }
-    let active = true;
-    let objectUrl: string | null = null;
-    setState({ src: null, loading: true, error: null });
-
-    apiFetch<{ blobUrl: string }>(toApiPath(url))
-      .then((res) => {
-        if (!active) { if (res?.blobUrl) URL.revokeObjectURL(res.blobUrl); return; }
-        objectUrl = res.blobUrl;
-        setState({ src: res.blobUrl, loading: false, error: null });
-      })
-      .catch((err) => {
-        if (!active) return;
-        const message = err instanceof ApiError ? err.message : "Não foi possível carregar a mídia.";
-        setState({ src: null, loading: false, error: message });
-      });
-
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [url]);
-
-  return state;
-}
-
+/**
+ * Resultado de mídia (Instagram, TikTok, Facebook, SoundCloud,
+ * CapCut, Pinterest e demais downloads): o link devolvido já abre
+ * direto no navegador, então o player toca por partes, sem baixar
+ * o arquivo inteiro antes, e o botão Baixar entrega o anexo.
+ */
 function MediaResult({ data }: { data: unknown }) {
   const downloadUrl = getText(data, "downloadUrl") || getText(data, "url");
   const mediaType = getText(data, "mediaType");
   const title = getText(data, "metadata", "title") ?? getText(data, "title") ?? "Mídia";
   const thumbnail = safeHttpUrl(getText(data, "metadata", "thumbnail") || getText(data, "thumbnail"));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   const isAudio = mediaType === "audio" || /\.(mp3|m4a|ogg|opus)($|\?)/i.test(downloadUrl || "");
   const isVideo = mediaType === "video" || /\.(mp4|webm|mkv|mov)($|\?)/i.test(downloadUrl || "");
   const isImage = !isAudio && !isVideo;
-  // A extensão do arquivo é a da URL devolvida (o áudio pode ser MP3
-  // ou M4A, conforme a origem): baixar com a extensão errada corrompe
-  // o nome do arquivo no dispositivo do usuário.
-  const urlExt = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(downloadUrl || "")?.[1]?.toLowerCase();
-  const fileExt = isAudio
-    ? (urlExt && ["mp3", "m4a", "ogg", "opus", "wav"].includes(urlExt) ? urlExt : "mp3")
-    : isVideo
-      ? "mp4"
-      : "jpg";
-  const media = useAuthedMediaUrl(downloadUrl);
   const albumImages = getArray(data, "images").filter(
     (value): value is string => typeof value === "string" && isHttpUrl(value)
   );
@@ -969,22 +916,33 @@ function MediaResult({ data }: { data: unknown }) {
     return (
       <div className="space-y-3">
         <p className="text-sm font-medium text-zinc-200">{title}</p>
-        <AuthedImageCarousel urls={albumImages} alt={title} />
+        <RemoteImageCarousel
+          images={albumImages}
+          alt={title}
+          links={albumImages.map((image) => downloadHref(image, title))}
+        />
       </div>
     );
   }
 
-  if (!downloadUrl) {
+  const src = safeHttpUrl(downloadUrl);
+  if (!src) {
     return <EmptyResult message="Não foi possível resolver o link de download." />;
   }
-
-  const src = media.src || undefined;
+  const failed = failedSrc === src;
 
   return (
     <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517] p-4 flex flex-col sm:flex-row gap-4">
       {isImage ? (
         <div className="relative aspect-square max-h-[360px] w-full shrink-0 overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03]">
-          {src ? <img src={src} alt={title} className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-zinc-500 text-sm">{media.loading ? "Carregando..." : media.error || "Erro"}</div>}
+          {failed ? (
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-zinc-500">
+              Não foi possível carregar a mídia.
+            </div>
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={src} alt={title} onError={() => setFailedSrc(src)} className="h-full w-full object-contain" />
+          )}
         </div>
       ) : (
         <div className="relative h-44 w-full sm:h-36 sm:w-36 shrink-0 overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03]">
@@ -1005,28 +963,21 @@ function MediaResult({ data }: { data: unknown }) {
       <div className="min-w-0 flex-1">
         <h3 className="text-base font-semibold text-white sm:text-lg">{title}</h3>
 
-        {media.loading && <p className="mt-3 text-xs text-zinc-500">Carregando mídia...</p>}
-        {media.error && <p className="mt-3 text-xs text-red-400">{media.error}</p>}
+        {failed && !isImage && <p className="mt-3 text-xs text-red-400">Não foi possível carregar a mídia.</p>}
 
-        {isAudio && src ? (
-          <audio controls preload="metadata" src={src} className="mt-4 h-9 w-full">
+        {isAudio ? (
+          <audio controls preload="metadata" src={src} onError={() => setFailedSrc(src)} className="mt-4 h-9 w-full">
             Seu navegador não suporta a reprodução de áudio.
           </audio>
-        ) : isVideo && src ? (
-          <video controls preload="metadata" src={src} className="mt-4 max-h-[360px] w-full rounded-lg bg-black" />
+        ) : isVideo ? (
+          <video controls preload="metadata" src={src} poster={thumbnail ?? undefined} onError={() => setFailedSrc(src)} className="mt-4 max-h-[360px] w-full rounded-lg bg-black" />
         ) : null}
 
         <div className="mt-4 flex flex-wrap gap-2">
-          {src && (
-            <a
-              href={src}
-              download={`${title}.${fileExt}`}
-              className={downloadButtonClass}
-            >
-              <Icon name="download" className="h-3.5 w-3.5" />
-              Baixar
-            </a>
-          )}
+          <a href={downloadHref(src, title)} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+            <Icon name="download" className="h-3.5 w-3.5" />
+            Baixar
+          </a>
         </div>
       </div>
     </div>
@@ -1220,7 +1171,7 @@ function DownloadResult({ data }: { data: unknown }) {
           />
           <div className="flex justify-end p-3">
             <a
-              href={item.url}
+              href={downloadHref(item.url)}
               target="_blank"
               rel="noreferrer"
               className={downloadButtonClass}
@@ -1232,7 +1183,7 @@ function DownloadResult({ data }: { data: unknown }) {
         </div>
       ))}
       {images.length > 0 && (
-        <RemoteImageCarousel images={images.map((item) => item.url)} alt="Imagem da publicação" />
+        <RemoteImageCarousel images={images.map((item) => item.url)} alt="Imagem da publicação" links={images.map((item) => downloadHref(item.url))} />
       )}
     </div>
   );

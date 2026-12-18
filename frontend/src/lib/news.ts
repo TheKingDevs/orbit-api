@@ -44,7 +44,8 @@ export const NEWS: NewsEntry[] = [
       "Texto equilibrado e resumo com prazos menores; resumo curto sintetiza o conteúdo inteiro em vez de copiar a abertura.",
       "GIF do Pinterest mais leve e rápido, e o mesmo pin reaproveitado entre imagem, gif e vídeo.",
       "Busca de vídeos com success nas duas versões (v1 em português, v2 em inglês), saldo com tipos estáveis, metadados sempre com os mesmos campos e imagem gerada com link que abre direto por tempo curto.",
-      "Repetir o mesmo pedido já respondido do cache não consome cota de novo."
+      "Repetir o mesmo pedido já respondido do cache não consome cota de novo.",
+      "Preview dos downloads tocando de verdade: Instagram, TikTok (vídeo e áudio), Facebook, SoundCloud e CapCut reproduzem no player e a imagem do Pinterest aparece, porque o link da mídia agora abre direto no navegador por tempo curto, sem baixar o arquivo inteiro antes. O botão Baixar entrega o arquivo com o título da mídia como nome, e o álbum continua em carrossel."
     ]
   },
   {
