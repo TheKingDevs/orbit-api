@@ -110,22 +110,41 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(seen.slice(0, 2).every(c => c.authorization === 'Bearer chave-fonte-teste')).toBe(true);
   });
 
-  test('reserva rápida com chave entra antes da fonte escassa e da reserva de teto pequeno', async () => {
+  test('com chave, a reserva rápida é a primeira: anônimas esgotadas não consomem o orçamento', async () => {
     process.env.GROQ_API_KEY = 'chave-reserva-rapida-teste';
     process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
-    const seen = mockFetch(async call =>
-      call.model === 'openai/gpt-oss-20b'
-        ? chatResponse('resposta da reserva rápida')
-        : new Response('rate limited', { status: 429 }));
+    const seen = mockFetch(async call => {
+      if (call.model === 'openai/gpt-oss-20b') {
+        return chatResponse('resposta da reserva rápida');
+      }
+      // Fontes anônimas esgotadas e lentas, como na primeira chamada
+      // após a subida em rede compartilhada: se a reserva ficasse
+      // atrás delas, o orçamento acabaria antes de ela concluir.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return new Response('rate limited', { status: 429 });
+    });
+    const started = performance.now();
     expect(await askTextAi('Diga olá')).toBe('resposta da reserva rápida');
-    expect(seen.map(c => c.model)).toEqual([
-      'Olala-v1.0-mini-7A1B',
-      'Olala-v1.0-summarise',
-      'openai/gpt-oss-20b'
-    ]);
+    expect(performance.now() - started).toBeLessThan(300);
+    // Nenhuma fonte anônima foi chamada: a autenticada não espera
+    // hedge nem orçamento de reserva para entrar.
+    expect(seen.map(c => c.model)).toEqual(['openai/gpt-oss-20b']);
     const fast = seen[seen.length - 1];
     expect(fast.authorization).toBe('Bearer chave-reserva-rapida-teste');
     expect(fast.body.reasoning_effort).toBe('low');
+  });
+
+  test('reserva rápida com chave falhando, a fonte sem chave assume na mesma chamada', async () => {
+    process.env.GROQ_API_KEY = 'chave-reserva-rapida-teste';
+    const seen = mockFetch(async call =>
+      call.model === 'openai/gpt-oss-20b'
+        ? new Response('indisponível', { status: 503 })
+        : chatResponse('resposta da fonte sem chave'));
+    expect(await askTextAi('Diga olá')).toBe('resposta da fonte sem chave');
+    expect(seen.map(c => c.model)).toEqual([
+      'openai/gpt-oss-20b',
+      'Olala-v1.0-mini-7A1B'
+    ]);
   });
 
   test('reserva rápida no equilibrado usa o modelo maior dela', async () => {
