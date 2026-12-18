@@ -93,8 +93,8 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
     timeoutMs: 90_000,
     resultTtlMs: 30 * 60_000
   },
-  // Transcrição: o motor local já serializa a decodificação; 1 worker
-  // evita empilhar conversões e arquivos esperando em memória/disco.
+  // Transcrição: os trechos de um áudio já decodificam em paralelo no
+  // motor; 1 worker evita empilhar conversões e arquivos em memória.
   // Áudio longo leva minutos em instância pequena — é trabalho por
   // natureza, com resposta 202 imediata e estado real na consulta.
   transcription: {
