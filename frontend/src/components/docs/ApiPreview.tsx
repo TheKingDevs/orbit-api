@@ -1488,7 +1488,16 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: DocPreview }) {
+export default function ApiPreview({
+  doc,
+  preview,
+  onValuesChange
+}: {
+  doc: ApiDoc;
+  preview: DocPreview;
+  /** Estado atual dos campos, para o exemplo de código acompanhar. */
+  onValuesChange?: (values: Record<string, string>) => void;
+}) {
   const fields = fieldsFor(doc, preview);
   const [values, setValues] = useState<Record<string, string>>(() => defaultsFor(doc, preview));
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -1515,6 +1524,14 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     };
   }, []);
 
+  const onValuesChangeRef = useRef(onValuesChange);
+  useEffect(() => {
+    onValuesChangeRef.current = onValuesChange;
+  });
+  useEffect(() => {
+    onValuesChangeRef.current?.(values);
+  }, [values]);
+
   async function cancelImageJob(): Promise<void> {
     const jobId = jobIdRef.current;
     if (!jobId) return;
@@ -1529,7 +1546,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
   }
 
   if (preview === "jobs") {
-    return <JobsPlayground renderResult={renderJobResult} />;
+    return <JobsPlayground renderResult={renderJobResult} onValuesChange={onValuesChange} />;
   }
 
   // Play, Spotify e YTDL: a origem recusa este servidor com frequência.

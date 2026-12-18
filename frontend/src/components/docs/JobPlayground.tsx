@@ -278,7 +278,14 @@ const MEDIA_TYPE_LABELS: Record<string, string> = {
   gif: "GIF"
 };
 
-export default function JobsPlayground({ renderResult }: { renderResult: JobResultRenderer }) {
+export default function JobsPlayground({
+  renderResult,
+  onValuesChange
+}: {
+  renderResult: JobResultRenderer;
+  /** Estado atual dos campos, para o exemplo de código acompanhar. */
+  onValuesChange?: (values: Record<string, string>) => void;
+}) {
   const [kind, setKind] = useState<JobKind>("image");
   const [image, setImage] = useState({
     prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
@@ -309,6 +316,33 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
   const runnerKeyRef = useRef(0);
 
   const platform = jobPlatform(download.platform);
+
+  const onValuesChangeRef = useRef(onValuesChange);
+  useEffect(() => {
+    onValuesChangeRef.current = onValuesChange;
+  });
+  useEffect(() => {
+    const platformCode =
+      platform?.variants
+        ? download.variant || platform.variants[0].value
+        : download.platform;
+    onValuesChangeRef.current?.({
+      kind,
+      prompt: image.prompt,
+      width: image.width,
+      height: image.height,
+      seed: image.seed,
+      model: image.model,
+      platform: platformCode,
+      url: download.url,
+      name: download.name,
+      mediaType: download.mediaType,
+      quality: download.quality,
+      language: audio.language,
+      style: audio.style,
+      length: audio.length
+    });
+  }, [kind, image, download, audio, platform]);
 
   const loadJobs = useCallback(async (initial = false): Promise<void> => {
     if (!initial) setListLoading(true);
