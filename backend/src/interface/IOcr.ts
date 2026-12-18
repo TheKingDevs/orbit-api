@@ -1,4 +1,4 @@
-import type { TranscribeLanguage } from '@apptypes/transcribe.type';
+import type { OcrLanguage } from '@apptypes/ai.type';
 
 export interface OcrResult {
   text: string;
@@ -6,5 +6,5 @@ export interface OcrResult {
 }
 
 export interface IOcrService {
-  recognize(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult>;
+  recognize(data: Uint8Array, language: OcrLanguage): Promise<OcrResult>;
 }

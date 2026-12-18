@@ -11,6 +11,9 @@ const DEFAULT_MEDIA_FETCH_TIMEOUT_MS = 10_000;
 // válidas que só chegam depois.
 const DEFAULT_SLOW_MEDIA_FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_LOCAL_PROCESS_TIMEOUT_MS = 20_000;
+// OCR com três idiomas em instância pequena passa dos 20s genéricos
+// mesmo com imagem comum; prazo próprio, ainda síncrono e honesto.
+const DEFAULT_OCR_TIMEOUT_MS = 30_000;
 const DEFAULT_EXTRACTOR_TIMEOUT_MS = 30_000;
 const DEFAULT_SPOTDL_TIMEOUT_MS = 300_000;
 
@@ -67,6 +70,10 @@ export function slowMediaFetchTimeoutMs(): number {
 
 export function localProcessTimeoutMs(): number {
   return readTimeout('LOCAL_PROCESS_TIMEOUT_MS', DEFAULT_LOCAL_PROCESS_TIMEOUT_MS, 1_000);
+}
+
+export function ocrTimeoutMs(): number {
+  return readTimeout('OCR_TIMEOUT_MS', DEFAULT_OCR_TIMEOUT_MS, 1_000);
 }
 
 export function extractorTimeoutMs(): number {
