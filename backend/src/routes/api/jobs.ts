@@ -267,13 +267,13 @@ async function parseAudioJobForm(req: Request): Promise<ParsedJob> {
   try {
     form = await req.formData();
   } catch {
-    throw new InvalidParameterError('Não foi possível ler o formulário multipart.');
+    throw new InvalidParameterError('Não foi possível ler o arquivo enviado. Tente novamente.');
   }
   const typeValue = form.get('type');
   const jobType = typeof typeValue === 'string' ? AUDIO_JOB_TYPES[typeValue.trim().toLowerCase()] : undefined;
   if (!jobType) {
     throw new InvalidParameterError(
-      'Para trabalho com arquivo, o campo "type" deve ser "transcription" ou "audio-summary".'
+      'Com arquivo, o campo "type" deve ser "transcription" ou "audio-summary".'
     );
   }
   const file = form.get('file') ?? form.get('audio') ?? form.get('media');
@@ -304,7 +304,7 @@ async function parseAudioJobForm(req: Request): Promise<ParsedJob> {
     await Bun.write(filePath, file);
   } catch {
     cleanup();
-    throw new DangerError('Não foi possível guardar o arquivo do trabalho.', 500);
+    throw new DangerError('Não foi possível iniciar o trabalho agora. Tente novamente.', 500);
   }
 
   const filename = file instanceof File ? file.name : undefined;
@@ -367,7 +367,7 @@ function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob
     };
   }
   throw new InvalidParameterError(
-    'O campo "type" deve ser "image" (geração de imagem; "image-generation" também é aceito), "download" ou, com arquivo em multipart, "transcription"/"audio-summary".'
+    'O campo "type" deve ser "image", "download", "transcription" ou "audio-summary".'
   );
 }
 
@@ -454,7 +454,7 @@ export async function cancelJobRoute(req: Request, url: URL): Promise<Response> 
 /** Rotas antigas por recurso: removidas, respondem 410 apontando para o endpoint único. */
 export function legacyJobsRoute(): never {
   throw new DangerError(
-    'Este endereço foi removido. Crie trabalhos em POST /api/jobs (JSON com "type": "image"/"download" ou multipart com "type": "transcription"/"audio-summary" e o arquivo), liste em GET /api/jobs e consulte ou cancele em GET/DELETE /api/jobs/:id.',
+    'Este endereço foi removido. Crie trabalhos em POST /api/jobs e consulte em GET /api/jobs/:id.',
     410
   );
 }

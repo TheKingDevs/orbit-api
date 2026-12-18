@@ -956,7 +956,7 @@ function MediaResult({ data }: { data: unknown }) {
 
   const src = safeHttpUrl(downloadUrl);
   if (!src) {
-    return <EmptyResult message="Não foi possível resolver o link de download." />;
+    return <EmptyResult message="Não foi possível baixar esta mídia." />;
   }
   const failed = failedSrc === src;
 
@@ -1708,7 +1708,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
       setError(
         requestError instanceof ApiError
           ? requestError.message
-          : "Não foi possível executar a pré-visualização."
+          : "Não foi possível concluir o teste. Tente novamente."
       );
     } finally {
       setLoading(false);

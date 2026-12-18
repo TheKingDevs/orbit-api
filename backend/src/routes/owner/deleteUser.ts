@@ -27,7 +27,7 @@ export async function deleteUserRoute(req: Request, url: URL): Promise<Response>
     throw new ForbiddenError('Você não pode excluir a sua própria conta.');
   }
   if (target.role === 'owner') {
-    throw new ForbiddenError('Você não pode excluir a conta de outro owner.');
+    throw new ForbiddenError('Você não pode excluir a conta proprietária.');
   }
   const deleted = await db.deleteUserById(normalizedId);
 

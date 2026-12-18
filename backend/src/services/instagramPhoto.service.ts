@@ -38,13 +38,13 @@ async function fetchFixedUrl(url: string, headers: Record<string, string>): Prom
     }, { platform: 'instagram', maxRedirects: 0 });
   } catch (error: any) {
     if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new DangerError('A página do Instagram excedeu o tempo limite.', 504);
+      throw new DangerError('Não foi possível obter a foto deste post agora. Tente novamente.', 504);
     }
-    throw new WarningError('Não foi possível carregar a página do Instagram.', 502);
+    throw new WarningError('Não foi possível obter a foto deste post agora. Tente novamente.', 502);
   }
 
   if (!response.ok) {
-    throw new WarningError('Não foi possível carregar a página do Instagram.', 502);
+    throw new WarningError('Não foi possível obter a foto deste post agora. Tente novamente.', 502);
   }
 
   return readTextWithLimit(response, MAX_PAGE_BYTES);
@@ -99,7 +99,7 @@ class InstagramPhotoService {
   async resolvePhoto(url: string): Promise<ResolvedMedia> {
     const shortcode = extractShortcode(url);
     if (!shortcode) {
-      throw new WarningError('URL do Instagram inválida para foto.', 400);
+      throw new WarningError('Informe o link de uma publicação do Instagram.', 400);
     }
 
     // oEmbed (metadados) e página de incorporação (foto em tamanho

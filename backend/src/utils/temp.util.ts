@@ -31,5 +31,5 @@ export function getTempDir(): string {
     return candidate;
   }
 
-  throw new DangerError('Nenhum diretório temporário gravável foi encontrado.');
+  throw new DangerError('Não foi possível concluir agora. Tente novamente mais tarde.');
 }

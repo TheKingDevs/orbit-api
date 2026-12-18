@@ -719,14 +719,14 @@ class YtDlpService {
         this.downloadFormat(url, AUDIO_SELECTOR, audioPath, options)
       ]);
       const ffmpeg = Bun.which('ffmpeg');
-      if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar o vídeo.', 502);
+      if (!ffmpeg) throw new DangerError('Não foi possível preparar este vídeo agora. Tente novamente mais tarde.', 502);
       const mux = await runCommand(
         [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
           '-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath],
         { timeoutMs: 60_000, maxOutputBytes: 512 * 1024, signal: options.signal }
       );
       if (mux.timedOut || mux.code !== 0 || !existsSync(outputPath)) {
-        throw new WarningError('Não foi possível montar o vídeo com som.', 502);
+        throw new WarningError('Não foi possível preparar este vídeo agora. Tente novamente.', 502);
       }
       return outputPath;
     } finally {

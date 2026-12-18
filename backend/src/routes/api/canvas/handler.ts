@@ -45,8 +45,8 @@ export async function processImageRoute(
         form = await req.formData();
       } catch {
         throw new InvalidParameterError(
-          'Não foi possível ler o formulário multipart.',
-          [{ field: 'file', message: 'Envie um multipart/form-data válido.' }]
+          'Não foi possível ler o arquivo enviado. Tente novamente.',
+          [{ field: 'file', message: 'Envie o arquivo no campo "file".' }]
         );
       }
 
@@ -112,7 +112,7 @@ export async function processImageRoute(
       source = new Uint8Array(body);
     } else if (contentLength > 0) {
       throw new InvalidParameterError(
-        'Envie multipart/form-data com o campo "file", JSON com "url" ou a imagem bruta no corpo.'
+        'Envie a imagem no campo "file" ou um link em "url".'
       );
     }
   }
@@ -130,7 +130,7 @@ export async function processImageRoute(
 
   if (!source) {
     throw new InvalidParameterError(
-      'Informe uma imagem no buffer (multipart/corpo bruto) ou um link em "url".'
+      'Envie a imagem no campo "file" ou um link em "url".'
     );
   }
 

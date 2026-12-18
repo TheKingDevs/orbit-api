@@ -157,7 +157,7 @@ describe('Saldo pago acumulativo', () => {
     });
     db.refreshUserPlan(free);
     expect(free.requestCredits).toBe(0);
-    expect(() => consume(free)).toThrow('sem saldo pago disponível');
+    expect(() => consume(free)).toThrow('Você usou as 100 requisições de hoje do plano Free');
 
     const basic = await makeUser({
       plan: 'basic', monthlyRequests: 10,
@@ -179,7 +179,7 @@ describe('Saldo pago acumulativo', () => {
     });
     consume(user); consume(user);
     expect(user.requestCredits).toBe(0);
-    expect(() => consume(user)).toThrow('Saldo de requisições do plano Basic esgotado');
+    expect(() => consume(user)).toThrow('Seu saldo de requisições acabou');
     expect(user.requestCredits).toBe(0);
   });
 

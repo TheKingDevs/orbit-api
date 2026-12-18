@@ -1563,12 +1563,12 @@ class UserDatabase implements IUserService {
     const credits = sanitizeCredits(user.requestCredits);
     if (user.plan === 'basic') {
       if (credits <= 0) {
-        throw new ForbiddenError('Saldo de requisições do plano Basic esgotado. Renove o plano para somar 1.500 requisições ao saldo.');
+        throw new ForbiddenError('Seu saldo de requisições acabou. Renove o plano para continuar.');
       }
       user.requestCredits = credits - 1;
     } else if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
       if (credits <= 0) {
-        throw new ForbiddenError('Limite diário de 100 requisições do plano Free atingido e sem saldo pago disponível. Reseta às 00:00.');
+        throw new ForbiddenError('Você usou as 100 requisições de hoje do plano Free. Elas renovam à meia-noite.');
       }
       user.requestCredits = credits - 1;
     }
@@ -1601,7 +1601,7 @@ class UserDatabase implements IUserService {
     }
 
     if ((user.docsPreviewCount ?? 0) >= limit) {
-      throw new ForbiddenError(`Limite diário de ${limit} pré-visualizações da documentação atingido. Tente novamente amanhã.`);
+      throw new ForbiddenError('Você atingiu o limite de testes de hoje. Tente novamente amanhã.');
     }
 
     user.docsPreviewCount = (user.docsPreviewCount ?? 0) + 1;

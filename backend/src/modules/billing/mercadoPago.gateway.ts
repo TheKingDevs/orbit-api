@@ -34,23 +34,16 @@ export interface MercadoPagoOrder {
 function readAccessToken(): string {
   const accessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim();
   if (!accessToken) {
-    throw new DangerError('O pagamento online ainda não está configurado.', 503);
+    throw new DangerError('O pagamento online está indisponível no momento.', 503);
   }
   return accessToken;
-}
-
-function apiMessage(payload: unknown): string | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const value = payload as Record<string, unknown>;
-  return typeof value.message === 'string' ? value.message : null;
 }
 
 async function readApiResponse<T>(response: Response): Promise<T> {
   const payload = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
   if (!response.ok) {
-    const message = apiMessage(payload);
     throw new DangerError(
-      message ? `Mercado Pago: ${message}` : 'Não foi possível iniciar o pagamento no Mercado Pago.',
+      'Não foi possível iniciar o pagamento agora. Tente novamente.',
       response.status >= 500 ? 502 : 400
     );
   }
@@ -59,14 +52,14 @@ async function readApiResponse<T>(response: Response): Promise<T> {
 
 function safeCheckoutUrl(value: unknown): string {
   if (typeof value !== 'string') {
-    throw new DangerError('O Mercado Pago não retornou o endereço de checkout.', 502);
+    throw new DangerError('Não foi possível iniciar o pagamento agora. Tente novamente.', 502);
   }
 
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new DangerError('O Mercado Pago retornou um endereço de checkout inválido.', 502);
+    throw new DangerError('Não foi possível iniciar o pagamento agora. Tente novamente.', 502);
   }
 
   const trustedHost =
@@ -77,7 +70,7 @@ function safeCheckoutUrl(value: unknown): string {
       url.hostname.endsWith('.mercadopago.com'));
 
   if (!trustedHost) {
-    throw new DangerError('O Mercado Pago retornou um endereço de checkout não confiável.', 502);
+    throw new DangerError('Não foi possível iniciar o pagamento agora. Tente novamente.', 502);
   }
 
   return url.toString();

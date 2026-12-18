@@ -18,7 +18,7 @@ export async function userManagerRoute(req: Request): Promise<Response> {
     const dto = ValidatorUtil.validateUserCreation(body);
 
     if (dto.role === 'admin' && adminUser.role !== 'owner') {
-      throw new ForbiddenError('Somente o owner pode criar contas administrativas.');
+      throw new ForbiddenError('Somente a conta proprietária pode criar contas administrativas.');
     }
 
     const ownerEmailReserved = process.env.OWNER_EMAIL?.trim().toLowerCase();
@@ -32,7 +32,7 @@ export async function userManagerRoute(req: Request): Promise<Response> {
     if (dto.role === 'owner') {
       const ownerEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
       if (adminUser.role !== 'owner' || !ownerEmail || dto.email.trim().toLowerCase() !== ownerEmail) {
-        throw new ForbiddenError('O cargo owner é reservado ao e-mail configurado em OWNER_EMAIL.');
+        throw new ForbiddenError('O cargo owner é reservado à conta proprietária.');
       }
     }
 

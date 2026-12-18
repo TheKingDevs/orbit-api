@@ -74,7 +74,7 @@ async function readInput(req: Request): Promise<Uint8Array> {
 
 async function convertToGif(input: Uint8Array): Promise<Buffer> {
   const ffmpeg = Bun.which('ffmpeg');
-  if (!ffmpeg) throw new DangerError('ffmpeg não encontrado.');
+  if (!ffmpeg) throw new DangerError('Não foi possível converter a imagem para GIF agora. Tente novamente mais tarde.');
 
   const dir = mkdtempSync(join(getTempDir(), 'orbit-to-gif-'));
   try {

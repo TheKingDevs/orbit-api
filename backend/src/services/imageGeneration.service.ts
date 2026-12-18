@@ -175,7 +175,7 @@ async function acquireGenerationSlot(maxQueueWaitMs: number = IMAGE_LIMITS.maxQu
     // dezenas de segundos só para entrar na fila é pior que responder
     // já e deixar o cliente repetir ou enviar como trabalho.
     throw new RateLimitError(
-      'O limite gratuito de geração de imagem foi atingido. Aguarde antes de tentar novamente ou envie como trabalho em POST /api/jobs.',
+      'A geração de imagem está muito pedida agora. Aguarde um pouco, tente novamente ou envie como trabalho em POST /api/jobs.',
       Math.ceil(waitMs / 1000)
     );
   }
@@ -234,7 +234,7 @@ async function fetchGeneratedImage(
       throw new DangerError(
         timedOut
           ? 'O serviço de geração de imagem excedeu o tempo limite.'
-          : 'Não foi possível consultar o serviço de geração de imagem.',
+          : 'Não foi possível gerar a imagem agora. Tente novamente.',
         timedOut ? 504 : 502
       );
     }
@@ -243,10 +243,10 @@ async function fetchGeneratedImage(
       const extension = EXTENSION_BY_CONTENT_TYPE[contentType];
       if (!extension) {
         await response.body?.cancel().catch(() => undefined);
-        throw new DangerError('O serviço de geração de imagem retornou um formato inesperado.', 502);
+        throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente.', 502);
       }
       const bytes = Buffer.from(await readBodyWithLimit(response, IMAGE_LIMITS.maxResponseBytes));
-      if (bytes.byteLength === 0) throw new DangerError('O serviço de geração de imagem retornou uma imagem vazia.', 502);
+      if (bytes.byteLength === 0) throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente.', 502);
       if (bytes.byteLength > IMAGE_LIMITS.maxResponseBytes) {
         throw new DangerError('A imagem gerada excede o limite permitido.', 502);
       }
@@ -261,10 +261,10 @@ async function fetchGeneratedImage(
     const retryAfterSeconds =
       response.status === 402 || response.status === 429 ? await parseUpstreamRetryAfterSeconds(response) : undefined;
     if (retryAfterSeconds !== undefined) {
-      throw new RateLimitError('O limite gratuito de geração de imagem foi atingido. Aguarde antes de tentar novamente.', retryAfterSeconds);
+      throw new RateLimitError('A geração de imagem está muito pedida agora. Aguarde um pouco e tente novamente.', retryAfterSeconds);
     }
     if (response.status === 401) {
-      throw new DangerError('A chave registrada de geração de imagem foi rejeitada pelo serviço.', 502);
+      throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
     }
     const data = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
     const message =
@@ -276,12 +276,12 @@ async function fetchGeneratedImage(
       response.status >= 500 ? 502 : response.status
     );
   }
-  throw new DangerError('Não foi possível consultar o serviço de geração de imagem.', 502);
+  throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente.', 502);
 }
 
 async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
   const ffmpeg = Bun.which('ffmpeg');
-  if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para processar a imagem gerada.', 502);
+  if (!ffmpeg) throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
   const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', ...args], {
     stdout: 'ignore',
     stderr: 'pipe',
@@ -308,7 +308,7 @@ async function probeImageDimensions(filePath: string, bytes?: Buffer): Promise<{
   const fromHeader = bytes ? imageDimensions(bytes) : undefined;
   if (fromHeader) return fromHeader;
   const ffprobe = Bun.which('ffprobe');
-  if (!ffprobe) throw new DangerError('ffprobe não encontrado para medir a imagem gerada.', 502);
+  if (!ffprobe) throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
   const proc = Bun.spawn(
     [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath],
     { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv() }

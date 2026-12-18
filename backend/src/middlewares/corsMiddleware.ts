@@ -39,7 +39,7 @@ export function handleCorsRequest(req: Request): Response | null {
   const origin = req.headers.get('origin');
   if (!origin || !isAllowedOriginForRequest(req, origin)) {
     return Response.json(
-      { success: false, message: 'Origem não permitida.' },
+      { success: false, message: 'Acesso não permitido a partir desta origem.' },
       { status: 403, headers: { Vary: 'Origin' } }
     );
   }
@@ -47,7 +47,7 @@ export function handleCorsRequest(req: Request): Response | null {
   const requestedMethod = req.headers.get('access-control-request-method') || '';
   if (!isCorsMethodAllowed(requestedMethod)) {
     return Response.json(
-      { success: false, message: 'Método CORS não permitido.' },
+      { success: false, message: 'Método não permitido.' },
       { status: 403, headers: { Vary: 'Origin' } }
     );
   }
@@ -58,7 +58,7 @@ export function handleCorsRequest(req: Request): Response | null {
     .filter(Boolean);
   if (requestedHeaders.some(header => !isCorsHeaderAllowed(header))) {
     return Response.json(
-      { success: false, message: 'Header CORS não permitido.' },
+      { success: false, message: 'Acesso não permitido.' },
       { status: 403, headers: { Vary: 'Origin' } }
     );
   }

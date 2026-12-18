@@ -36,7 +36,7 @@ function assertTrustedOrigin(req: Request): void {
   // requisição (frontend que encaminha ao backend). O token CSRF,
   // verificado em seguida, é a barreira principal das escritas.
   if (!isAllowedOriginForRequest(req, origin)) {
-    throw new ForbiddenError('Origem da requisição não permitida.');
+    throw new ForbiddenError('Acesso não permitido a partir desta origem.');
   }
 }
 
@@ -70,7 +70,7 @@ export function sessionAuthMiddleware(req: Request, requiredRoles?: UserRole[]):
     const csrfCookie = parseCookies(req.headers.get('cookie'))[CSRF_COOKIE] ?? '';
 
     if (!csrfToken || csrfToken !== csrfCookie || !sessionManager.verifyCsrf(csrfToken, authenticated.record.csrfHash)) {
-      throw new ForbiddenError('Token CSRF inválido ou ausente.');
+      throw new ForbiddenError('Sua sessão expirou. Faça login novamente.');
     }
   }
 
@@ -93,7 +93,7 @@ export function sessionAuthMiddleware(req: Request, requiredRoles?: UserRole[]):
   db.refreshUserPlan(sessionUser);
 
   if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(sessionUser.role)) {
-    throw new ForbiddenError(`Seu cargo (${sessionUser.role}) não possui autorização para este recurso.`);
+    throw new ForbiddenError('Você não tem permissão para acessar este recurso.');
   }
 
   return sessionUser;
@@ -132,7 +132,7 @@ export function authMiddleware(req: Request, requiredRoles?: UserRole[], consume
       const csrfCookie = parseCookies(req.headers.get('cookie'))[CSRF_COOKIE] ?? '';
 
       if (!csrfToken || csrfToken !== csrfCookie || !sessionManager.verifyCsrf(csrfToken, authenticated.record.csrfHash)) {
-        throw new ForbiddenError('Token CSRF inválido ou ausente.');
+        throw new ForbiddenError('Sua sessão expirou. Faça login novamente.');
       }
     }
 
@@ -155,7 +155,7 @@ export function authMiddleware(req: Request, requiredRoles?: UserRole[], consume
     }
 
     if (preview.requested) {
-      throw new ForbiddenError('A pré-visualização da documentação exige uma sessão autenticada.');
+      throw new ForbiddenError('Faça login para testar este endpoint.');
     }
 
     try {
@@ -166,7 +166,7 @@ export function authMiddleware(req: Request, requiredRoles?: UserRole[], consume
     }
 
     if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(user.role)) {
-      throw new ForbiddenError(`Seu cargo (${user.role}) não possui autorização para este recurso.`);
+      throw new ForbiddenError('Você não tem permissão para acessar este recurso.');
     }
 
     if (consumeToken) {
@@ -178,13 +178,13 @@ export function authMiddleware(req: Request, requiredRoles?: UserRole[], consume
 
   if (requiredRoles && requiredRoles.length > 0) {
     if (!requiredRoles.includes(user.role)) {
-      throw new ForbiddenError(`Seu cargo (${user.role}) não possui autorização para este recurso.`);
+      throw new ForbiddenError('Você não tem permissão para acessar este recurso.');
     }
   }
 
   if (preview.requested) {
     if (!preview.allowed) {
-      throw new ForbiddenError('Pré-visualização disponível apenas para endpoints de imagem da documentação.');
+      throw new ForbiddenError('A pré-visualização está disponível só nos endpoints de imagem.');
     }
 
     return db.validatePreviewAccess(user, req);

@@ -160,9 +160,9 @@ class CapCutService {
         }, { platform: 'capcut', maxRedirects: 0 });
       } catch (error: any) {
         if (error instanceof Error && error.name === 'TimeoutError') {
-          throw new DangerError('A página do CapCut excedeu o tempo limite.', 504);
+          throw new DangerError('Não foi possível obter o vídeo deste template agora. Tente novamente.', 504);
         }
-        throw new WarningError('Não foi possível carregar a página do CapCut.', 502);
+        throw new WarningError('Não foi possível obter o vídeo deste template agora. Tente novamente.', 502);
       }
 
       const location = [301, 302, 303, 307, 308].includes(response.status)
@@ -170,20 +170,20 @@ class CapCutService {
         : null;
       if (!location) {
         if (!response.ok) {
-          throw new WarningError('Não foi possível carregar a página do CapCut.', 502);
+          throw new WarningError('Não foi possível obter o vídeo deste template agora. Tente novamente.', 502);
         }
         return readTextWithLimit(response, MAX_PAGE_BYTES);
       }
 
       await response.body?.cancel().catch(() => undefined);
       if (redirects >= MAX_REDIRECTS) {
-        throw new WarningError('A URL do CapCut excedeu o limite de redirecionamentos.', 502);
+        throw new WarningError('Não foi possível obter o vídeo deste template. Confira o link.', 502);
       }
       // Cada destino é revalidado contra os domínios do CapCut.
       currentUrl = validateSafeUrl(new URL(location, currentUrl).toString(), { platform: 'capcut', fieldName: 'url' });
     }
 
-    throw new WarningError('A URL do CapCut excedeu o limite de redirecionamentos.', 502);
+    throw new WarningError('Não foi possível obter o vídeo deste template. Confira o link.', 502);
   }
 }
 

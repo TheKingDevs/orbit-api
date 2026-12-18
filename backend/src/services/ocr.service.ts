@@ -87,7 +87,7 @@ class OcrServiceImpl implements IOcrService {
     if (!extension) {
       throw new InvalidParameterError(
         'Formato de imagem não suportado. Envie PNG, JPEG, GIF, WebP, BMP ou TIFF.',
-        [{ field: 'file', message: 'O conteúdo enviado não corresponde a um formato de imagem aceito.' }]
+        [{ field: 'file', message: 'O arquivo enviado não é uma imagem válida.' }]
       );
     }
 
@@ -95,7 +95,7 @@ class OcrServiceImpl implements IOcrService {
     const executable = Bun.which(binary) ?? (existsSync(binary) ? binary : undefined);
 
     if (!executable) {
-      throw new DangerError('Tesseract OCR não encontrado. Instale o Tesseract ou configure TESSERACT_PATH.', 503);
+      throw new DangerError('Não foi possível ler o texto desta imagem agora. Tente novamente mais tarde.', 503);
     }
 
     const directory = mkdtempSync(join(getTempDir(), 'orbit-ocr-'));
@@ -115,7 +115,7 @@ class OcrServiceImpl implements IOcrService {
           { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: '2' }) }
         );
       } catch {
-        throw new DangerError('Não foi possível iniciar o Tesseract OCR.', 503);
+        throw new DangerError('Não foi possível ler o texto desta imagem agora. Tente novamente mais tarde.', 503);
       }
 
       let timedOut = false;
@@ -133,12 +133,12 @@ class OcrServiceImpl implements IOcrService {
       clearTimeout(timeout);
 
       if (timedOut) {
-        throw new DangerError('O OCR excedeu o tempo máximo de processamento.', 504);
+        throw new DangerError('A leitura do texto demorou demais. Tente com uma imagem menor.', 504);
       }
 
       if (exitCode !== 0) {
         if (/failed loading language|error opening data file|tessdata/i.test(stderr)) {
-          throw new DangerError(`Dados do idioma OCR não encontrados (${engineLanguage}).`, 503);
+          throw new DangerError('Não foi possível ler o texto neste idioma. Tente com language=auto.', 503);
         }
 
         throw new InvalidParameterError('Não foi possível ler o conteúdo desta imagem.');

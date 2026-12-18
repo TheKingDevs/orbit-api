@@ -105,7 +105,7 @@ class FfmpegServiceImpl {
     const ffmpeg = Bun.which('ffmpeg');
 
     if (!ffmpeg) {
-      throw new DangerError('ffmpeg não encontrado. Instale o ffmpeg para processar imagens.');
+      throw new DangerError('Não foi possível processar a imagem agora. Tente novamente mais tarde.');
     }
 
     const format = options.format ?? 'png';
@@ -178,7 +178,7 @@ class FfmpegServiceImpl {
       if (exitCode !== 0) {
         throw new InvalidParameterError(
           'Não foi possível processar a imagem.',
-          [{ field: 'file', message: 'O conteúdo enviado não é uma imagem processável.' }]
+          [{ field: 'file', message: 'O arquivo enviado não é uma imagem válida.' }]
         );
       }
 
@@ -189,7 +189,7 @@ class FfmpegServiceImpl {
       const output = Buffer.from(await outputFile.arrayBuffer());
 
       if (output.length === 0) {
-        throw new DangerError('ffmpeg não gerou a imagem processada.');
+        throw new DangerError('Não foi possível processar esta imagem. Tente com outra imagem.');
       }
 
       return output;
@@ -295,11 +295,11 @@ class FfmpegServiceImpl {
         signal: AbortSignal.timeout(mediaFetchTimeoutMs())
       });
     } catch (error: any) {
-      throw new DangerError(`Falha ao baixar a imagem: ${error.message}`, 502);
+      throw new DangerError('Não foi possível baixar a imagem deste link. Confira o link e tente novamente.', 502);
     }
 
     if (!response.ok) {
-      throw new DangerError(`Falha ao baixar a imagem (HTTP ${response.status}).`, 502);
+      throw new DangerError('Não foi possível baixar a imagem deste link. Confira o link e tente novamente.', 502);
     }
 
     const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();

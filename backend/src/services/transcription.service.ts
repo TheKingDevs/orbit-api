@@ -148,14 +148,14 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     if (!extension) {
       throw new InvalidParameterError(
         'Formato não suportado. Envie um arquivo MP3 ou MP4.',
-        [{ field: 'file', message: 'Extensão ou Content-Type não reconhecido.' }]
+        [{ field: 'file', message: 'Envie um arquivo MP3 ou MP4.' }]
       );
     }
 
     const ffmpeg = Bun.which('ffmpeg');
 
     if (!ffmpeg) {
-      throw new DangerError('ffmpeg não encontrado. Instale o ffmpeg para transcrever áudio.');
+      throw new DangerError('Não foi possível transcrever agora. Tente novamente mais tarde.');
     }
 
     const ffprobe = Bun.which('ffprobe');
@@ -340,14 +340,14 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     if (exitCode !== 0) {
       throw new InvalidParameterError(
         'Não foi possível processar o arquivo de áudio/vídeo.',
-        [{ field: 'file', message: 'O conteúdo enviado não é um áudio/vídeo processável.' }]
+        [{ field: 'file', message: 'O arquivo enviado não é um áudio ou vídeo válido.' }]
       );
     }
   }
 
   private readWav(buffer: Buffer): WavData {
     if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new InvalidParameterError('O áudio convertido não está em um formato WAV válido.');
+      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
     }
 
     let offset = 12;
@@ -378,7 +378,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     }
 
     if (audioFormat !== 1 || channels < 1 || bitsPerSample !== 16 || dataOffset < 0 || sampleRate < 1) {
-      throw new InvalidParameterError('O áudio convertido não está em PCM 16-bit válido.');
+      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
     }
 
     if (dataSize % 2 !== 0) dataSize -= 1;
@@ -447,7 +447,7 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
         try {
           sherpa = await import('sherpa-onnx-node');
         } catch {
-          throw new DangerError('O motor local de transcrição não está disponível neste ambiente.', 503);
+          throw new DangerError('Não foi possível transcrever agora. Tente novamente mais tarde.', 503);
         }
         const modelDirectory = await this.ensureModel();
         const recognizer = await sherpa.OfflineRecognizer.createAsync(
@@ -510,7 +510,7 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
 
     if (process.env.WHISPER_AUTO_DOWNLOAD === 'false') {
       throw new DangerError(
-        `Modelo Whisper local não encontrado em "${directory}". Defina WHISPER_MODEL_DIR ou permita o download automático.`,
+        'Não foi possível transcrever agora. Tente novamente mais tarde.',
         503
       );
     }
@@ -566,14 +566,14 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
         if (existsSync(temporary)) rmSync(temporary, { force: true });
 
         throw new DangerError(
-          `Falha ao baixar o modelo Whisper local (${filename}): ${error.message}`,
+          'Não foi possível transcrever agora. Tente novamente mais tarde.',
           503
         );
       }
     }
 
     if (!this.hasModel(directory)) {
-      throw new DangerError('O modelo Whisper local está incompleto.', 503);
+      throw new DangerError('Não foi possível transcrever agora. Tente novamente mais tarde.', 503);
     }
 
     Logger.success('Modelo Whisper Tiny pronto para uso local.', 'Transcription');

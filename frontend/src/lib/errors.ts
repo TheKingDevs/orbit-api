@@ -7,7 +7,7 @@ const ERROR_COPY: Record<number, ErrorCopy> = {
   400: {
     title: "Requisição inválida",
     message:
-      "Os dados enviados não puderam ser processados. Verifique as informações e tente novamente."
+      "Confira os dados enviados e tente novamente."
   },
   401: {
     title: "Acesso não autorizado",
@@ -20,7 +20,7 @@ const ERROR_COPY: Record<number, ErrorCopy> = {
   404: {
     title: "Página não encontrada",
     message:
-      "O endereço acessado não existe, foi movido ou não está mais disponível."
+      "Esta página não existe ou foi movida."
   },
   405: {
     title: "Método não permitido",
@@ -33,7 +33,7 @@ const ERROR_COPY: Record<number, ErrorCopy> = {
   409: {
     title: "Conflito na solicitação",
     message:
-      "Não foi possível concluir a ação porque o recurso já foi alterado. Tente novamente."
+      "Isso já foi alterado. Atualize a página e tente novamente."
   },
   410: {
     title: "Conteúdo indisponível",
@@ -50,7 +50,7 @@ const ERROR_COPY: Record<number, ErrorCopy> = {
   422: {
     title: "Dados inválidos",
     message:
-      "Não foi possível validar as informações enviadas. Revise os dados e tente novamente."
+      "Confira os dados enviados e tente novamente."
   },
   429: {
     title: "Muitas requisições",
@@ -101,6 +101,6 @@ export function getErrorCopy(code: number): ErrorCopy {
   return {
     title: "Não foi possível concluir",
     message:
-      "A solicitação não pôde ser processada. Verifique os dados e tente novamente."
+      "Confira os dados enviados e tente novamente."
   };
 }

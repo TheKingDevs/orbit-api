@@ -49,7 +49,7 @@ export async function authLogoutRoute(req: Request): Promise<Response> {
         sessionManager.verifyCsrf(csrfToken, authenticated.record.csrfHash);
 
       if (!validCsrf) {
-        throw new ForbiddenError('Token CSRF inválido ou ausente.');
+        throw new ForbiddenError('Sua sessão expirou. Faça login novamente.');
       }
     }
 
