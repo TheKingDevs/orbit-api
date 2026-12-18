@@ -22,7 +22,7 @@ import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { isDegenerateTranscript } from '@utils/transcriptionQuality.util';
 import { runWithCacheHitTracking } from '@utils/cacheHit.util';
-import { db } from '@utils/db.util';
+import { db, type ChargeReceipt } from '@utils/db.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { SPOTIFY_JOB_DEADLINE_MS } from '@services/spotify.service';
 
@@ -379,9 +379,16 @@ function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob
   );
 }
 
-async function runTracked(parsed: ParsedJob, signal: AbortSignal, user: User): Promise<unknown> {
+async function runTracked(
+  parsed: ParsedJob,
+  signal: AbortSignal,
+  user: User,
+  receipt: ChargeReceipt | undefined
+): Promise<unknown> {
   const { result, cacheHit } = await runWithCacheHitTracking(() => parsed.run(signal));
-  if (cacheHit) db.refundRequest(user);
+  // O estorno devolve exatamente o que a criação consumiu, com o
+  // recibo guardado no envio — o contador do dia não cai ao terminar.
+  if (cacheHit) db.refundRequest(user, receipt);
   return result;
 }
 
@@ -403,10 +410,11 @@ export async function submitJobRoute(req: Request): Promise<Response> {
       throw error;
     }
     authMiddleware(req);
+    const receipt = db.takeChargeReceipt(req);
     const job = jobQueue.submit(
       parsed.jobType,
       owner,
-      ({ signal }) => runTracked(parsed, signal, user),
+      ({ signal }) => runTracked(parsed, signal, user, receipt),
       parsed.onDiscard
     );
     return jsonResponse({ success: true, job }, 202);
@@ -431,7 +439,12 @@ export async function submitJobRoute(req: Request): Promise<Response> {
   // Sem nenhum await entre a checagem de capacidade, o consumo e o
   // enfileiramento: nenhum outro envio ocupa a vaga no meio do caminho.
   authMiddleware(req);
-  const job = jobQueue.submit(parsed.jobType, owner, ({ signal }) => runTracked(parsed, signal, user));
+  const receipt = db.takeChargeReceipt(req);
+  const job = jobQueue.submit(
+    parsed.jobType,
+    owner,
+    ({ signal }) => runTracked(parsed, signal, user, receipt)
+  );
   return jsonResponse({ success: true, job }, 202);
 }
 

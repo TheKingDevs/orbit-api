@@ -126,6 +126,7 @@ export async function authSessionRoute(req: Request): Promise<Response> {
         plan: user.plan,
         role: user.role,
         dailyRequests: user.dailyRequests,
+        dailyQuotaUsed: user.dailyQuotaUsed ?? 0,
         monthlyRequests: user.monthlyRequests,
         requestsUsed: user.plan === 'free' ? user.dailyRequests : user.monthlyRequests,
         limit: user.plan === 'free' ? FREE_DAILY_LIMIT : user.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,

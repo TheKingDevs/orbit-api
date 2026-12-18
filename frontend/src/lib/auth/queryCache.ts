@@ -51,6 +51,16 @@ export function fetchQuery<T>(
   return request;
 }
 
+/** Descarta entradas por prefixo (ex.: uso após execução que consome). */
+export function invalidateQueryPrefix(prefix: string): void {
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) cache.delete(key);
+  }
+  for (const key of inflight.keys()) {
+    if (key.startsWith(prefix)) inflight.delete(key);
+  }
+}
+
 /** Grava um valor já conhecido no cache (ex.: resposta de uma mutação). */
 export function setQuery<T>(key: string, data: T): void {
   cache.delete(key);

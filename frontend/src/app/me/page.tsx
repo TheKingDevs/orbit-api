@@ -376,6 +376,7 @@ function AccountContent() {
   );
   const limit = summary?.limit ?? user?.limit ?? null;
   const credits = summary?.requestCredits ?? user?.requestCredits ?? 0;
+  const dailyQuotaUsed = summary?.dailyQuotaUsed ?? user?.dailyQuotaUsed;
   const creditExpiresAt = summary?.creditExpiresAt ?? user?.creditExpiresAt ?? null;
   const remaining =
     summary?.remainingRequests ?? user?.remainingRequests ??
@@ -481,10 +482,8 @@ function AccountContent() {
                 ? `Sem limite; ${credits.toLocaleString('pt-BR')} de saldo pago preservado`
                 : 'Sem limite mensal'
               : plan === 'basic'
-                ? `Saldo acumulativo${creditExpiresAt ? ` válido até ${new Date(creditExpiresAt).toLocaleDateString('pt-BR')}` : ''}; ${used} usados no mês`
-                : credits > 0
-                  ? `${used} usados hoje; inclui ${credits.toLocaleString('pt-BR')} de saldo pago`
-                  : `${used} usados de ${limit} hoje`
+                ? `Saldo acumulativo${creditExpiresAt ? ` válido até ${new Date(creditExpiresAt).toLocaleDateString('pt-BR')}` : ''}; ${used} requests no mês`
+                : `${used} requests hoje${dailyQuotaUsed !== undefined ? `; ${dailyQuotaUsed} da cota de ${limit}` : ` de ${limit}`}${credits > 0 ? `; inclui ${credits.toLocaleString('pt-BR')} de saldo pago` : ''}`
           }
         />
         <SummaryCard

@@ -8,7 +8,14 @@ export interface User {
   token?: string;
   plan: PlanType;
   role: UserRole;
+  /** Requests feitas no dia (estatística monotônica: só sobe até a virada). */
   dailyRequests: number;
+  /**
+   * Cota diária gratuita consumida no dia (0..100). Separada de
+   * dailyRequests: repetir pedido em cache estorna a cota, mas o
+   * contador do dia não cai. Ausente só em registros antigos.
+   */
+  dailyQuotaUsed?: number;
   lastResetDate: string;
   monthlyRequests: number;
   lastMonthlyResetMonth: string;

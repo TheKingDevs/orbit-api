@@ -54,22 +54,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // diária). Nenhum número é estimado aqui: só o que o servidor diz.
   const statusRef = useRef<AuthStatus>("loading");
   const refreshingRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
   const refreshTimerRef = useRef<number | null>(null);
+  // Só a leitura de sessão mais recente pode aplicar o resultado:
+  // resposta antiga chegando depois da nova faria o contador cair
+  // para o número de antes da execução.
+  const sessionSeqRef = useRef(0);
+  const applySessionUser = useCallback((user: AuthUser, seq: number) => {
+    if (seq !== sessionSeqRef.current) return;
+    writeSessionSnapshot(user);
+    setState({ status: "authenticated", user, suspensionReason: null });
+  }, []);
+  const refreshSessionRef = useRef<(() => void) | null>(null);
   const refreshSession = useCallback(() => {
-    if (statusRef.current !== "authenticated" || refreshingRef.current) return;
+    if (statusRef.current !== "authenticated") return;
+    if (refreshingRef.current) {
+      // Execução durante uma releitura não é descartada: relê de
+      // novo ao terminar, para o contador não ficar para trás.
+      refreshQueuedRef.current = true;
+      return;
+    }
     refreshingRef.current = true;
+    const seq = ++sessionSeqRef.current;
     fetchSession()
-      .then(({ user }) => {
-        writeSessionSnapshot(user);
-        setState({ status: "authenticated", user, suspensionReason: null });
-      })
+      .then(({ user }) => applySessionUser(user, seq))
       .catch(() => {
         // Falha passageira mantém o último saldo real conhecido.
       })
       .finally(() => {
         refreshingRef.current = false;
+        if (refreshQueuedRef.current) {
+          refreshQueuedRef.current = false;
+          refreshSessionRef.current?.();
+        }
       });
-  }, []);
+  }, [applySessionUser]);
+  useEffect(() => {
+    refreshSessionRef.current = refreshSession;
+  }, [refreshSession]);
   useEffect(() => {
     statusRef.current = state.status;
   }, [state.status]);
@@ -108,10 +130,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearSessionSnapshot();
       clearQueryCache();
       if (!active) return;
+      const seq = ++sessionSeqRef.current;
       void fetchSession()
         .then(({ user }) => {
-          writeSessionSnapshot(user);
-          setState({ status: "authenticated", user, suspensionReason: null });
+          if (active) applySessionUser(user, seq);
         })
         .catch((sessionError: unknown) => {
           if (sessionError instanceof ApiError && sessionError.code === "PermanentSuspension") {
@@ -126,16 +148,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
     });
 
+    const initialSeq = ++sessionSeqRef.current;
     fetchSession()
       .then(({ user }) => {
-        if (active) {
+        if (active && initialSeq === sessionSeqRef.current) {
           sessionStorage.removeItem("orbit-permanent-suspension");
-          writeSessionSnapshot(user);
-          setState({ status: "authenticated", user, suspensionReason: null });
+          applySessionUser(user, initialSeq);
         }
       })
       .catch((error: unknown) => {
-        if (!active) return;
+        if (!active || initialSeq !== sessionSeqRef.current) return;
         if (error instanceof ApiError && error.code === "PermanentSuspension") {
           clearSessionSnapshot();
           clearQueryCache();
@@ -167,9 +189,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUnauthorizedHandler(null);
       setSuspensionHandler(null);
     };
-  }, [router]);
+  }, [router, applySessionUser]);
 
   const login = useCallback(() => {
+    sessionSeqRef.current += 1;
     sessionStorage.removeItem("orbit-permanent-suspension");
     clearSessionSnapshot();
     clearQueryCache();
@@ -184,6 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    sessionSeqRef.current += 1;
     try {
       await performLogout();
     } catch {

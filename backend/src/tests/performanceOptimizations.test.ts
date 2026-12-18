@@ -7,7 +7,7 @@ import { pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { youtubeService } from '@services/youtube.service';
 import { storageService } from '@services/storage.service';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import { firstSuccessful } from '@utils/async.util';
 import type { User } from '@models/User';
 
@@ -38,9 +38,9 @@ function testUser(id: string): User {
     plan: 'free',
     role: 'public',
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().split('T')[0],
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
 }

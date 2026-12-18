@@ -11,7 +11,7 @@ import { clearYoutubeSearchCache, youtubeSearchDirect } from '@services/youtube.
 import { toGifRoute } from '@routes/api/utility/to-gif';
 import { getJobRoute, submitJobRoute } from '@routes/api/jobs';
 import { jobQueue } from '@services/jobQueue.service';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import type { User } from '@models/User';
 
 const originalFetch = globalThis.fetch;
@@ -43,9 +43,9 @@ function makeUser(): { apiKey: string; userAgent: string } {
     plan: 'gold',
     role: 'public',
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().split('T')[0],
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
   void db.addUser(user);

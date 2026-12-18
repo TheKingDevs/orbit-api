@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import { User } from '@models/User';
 import {
   OAuthError,
@@ -75,9 +75,10 @@ async function resolveUser(profile: {
       plan: isConfiguredOwner ? 'gold' : 'free',
       role: isConfiguredOwner ? 'owner' : 'public',
       dailyRequests: 0,
-      lastResetDate: new Date().toISOString().split('T')[0],
+      dailyQuotaUsed: 0,
+      lastResetDate: getDayKey(),
       monthlyRequests: 0,
-      lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+      lastMonthlyResetMonth: getMonthKey(),
       violationCount: 0,
       name: profile.name,
       picture: profile.picture,

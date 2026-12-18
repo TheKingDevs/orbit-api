@@ -43,6 +43,8 @@ function isAuthUser(value: unknown): value is AuthUser {
     (candidate.plan === "free" || candidate.plan === "basic" || candidate.plan === "gold") &&
     (candidate.role === "public" || candidate.role === "admin" || candidate.role === "owner") &&
     typeof candidate.dailyRequests === "number" &&
+    (candidate.dailyQuotaUsed === undefined ||
+      typeof candidate.dailyQuotaUsed === "number") &&
     typeof candidate.monthlyRequests === "number" &&
     typeof candidate.requestsUsed === "number" &&
     (candidate.limit === null || typeof candidate.limit === "number") &&

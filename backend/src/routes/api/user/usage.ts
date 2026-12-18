@@ -30,6 +30,8 @@ export async function userUsageRoute(req: Request, url: URL): Promise<Response> 
       plan: user.plan,
       role: user.role,
       dailyRequestsUsed: user.dailyRequests,
+      dailyQuotaUsed: user.dailyQuotaUsed ?? 0,
+      dailyQuotaRemaining: balance.dailyRemaining,
       monthlyRequestsUsed: user.monthlyRequests,
       requestsUsed,
       limit,

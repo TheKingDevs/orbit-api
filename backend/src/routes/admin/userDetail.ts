@@ -30,6 +30,7 @@ function serializeUser(user: NonNullable<ReturnType<typeof db.findById>>) {
     suspendedUntil: current.isSuspended && current.suspensionType === 'temporary' ? current.suspendedUntil ?? null : null,
     suspensionReason: current.suspensionReason ?? '',
     dailyRequests: current.dailyRequests,
+    dailyQuotaUsed: current.dailyQuotaUsed ?? 0,
     monthlyRequests: current.monthlyRequests,
     requestsUsed: current.plan === 'free' ? current.dailyRequests : current.monthlyRequests,
     limit: current.plan === 'free' ? FREE_DAILY_LIMIT : current.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,
@@ -136,6 +137,15 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
       if (!Number.isSafeInteger(value) || value < 0) throw new InvalidParameterError(`Valor inválido para ${field}.`);
       target[field] = value;
     }
+  }
+  if (body.dailyQuotaUsed !== undefined) {
+    const value = Number(body.dailyQuotaUsed);
+    if (!Number.isSafeInteger(value) || value < 0) throw new InvalidParameterError('Valor inválido para dailyQuotaUsed.');
+    target.dailyQuotaUsed = Math.min(FREE_DAILY_LIMIT, value);
+  } else if (body.dailyRequests !== undefined) {
+    // Liberar/ajustar o contador do dia ajusta junto a cota consumida,
+    // senão a liberação não teria efeito no limite do plano Free.
+    target.dailyQuotaUsed = Math.min(FREE_DAILY_LIMIT, target.dailyRequests);
   }
 
   if (body.requestCredits !== undefined) {

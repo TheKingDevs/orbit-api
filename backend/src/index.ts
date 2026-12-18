@@ -96,7 +96,7 @@ async function start(): Promise<void> {
         const { result: response, cacheHit } = await runWithCacheHitTracking(() => router(req));
         if (cacheHit && response.status < 400) {
           const user = tracedUser(req);
-          if (user) db.refundRequest(user);
+          if (user) db.refundRequest(user, db.takeChargeReceipt(req));
         }
         finalizeAuthenticatedRequest(req, response.status);
         const corsResponse = applyCorsHeaders(req, response);

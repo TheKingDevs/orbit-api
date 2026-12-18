@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { adminUserDetailRoute } from '@routes/admin/userDetail';
 import { SESSION_COOKIE, CSRF_COOKIE, sessionManager } from '@services/session.service';
 import { getDatabase } from '@services/mongo.service';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import type { User } from '@models/User';
 
 const createdIds: string[] = [];
@@ -17,9 +17,9 @@ function testUser(role: User['role'], email: string): User {
     plan: 'free',
     role,
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().slice(0, 10),
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
 }

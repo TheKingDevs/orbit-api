@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { db } from '@utils/db.util';
+import { db, getMonthKey } from '@utils/db.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { readJsonBodyLimited } from '@utils/request.util';
 import { Semaphore } from '@utils/semaphore.util';
@@ -26,7 +26,7 @@ function testUser(role: User['role'], email: string, plan: User['plan'] = 'free'
     dailyRequests: 0,
     lastResetDate: new Date().toISOString().slice(0, 10),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
   createdIds.push(user.id);

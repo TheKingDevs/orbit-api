@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch } from "./http";
+import { apiFetch, QUOTA_CHANGED_EVENT } from "./http";
 import { fetchQuery, invalidateQuery, peekQuery } from "./queryCache";
 
 const USAGE_CACHE_TTL_MS = 5_000;
@@ -39,6 +39,8 @@ export interface UsageSummary {
   plan: string;
   role: string;
   dailyRequestsUsed: number;
+  dailyQuotaUsed: number;
+  dailyQuotaRemaining: number;
   monthlyRequestsUsed: number;
   requestsUsed: number;
   limit: number | null;
@@ -119,6 +121,24 @@ export function useUsageStats(days = 14, options: UsageStatsOptions = {}) {
     setError(false);
     setReloadToken((token) => token + 1);
   }, [requestKey]);
+
+  // Execução que consome (ou trabalho que estorna em cache) e volta
+  // para a página relêem o uso: o contador exibido é sempre o do
+  // servidor, nunca o de uma consulta anterior à execução.
+  useEffect(() => {
+    const onQuota = () => reload();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    window.addEventListener(QUOTA_CHANGED_EVENT, onQuota);
+    window.addEventListener("focus", reload);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener(QUOTA_CHANGED_EVENT, onQuota);
+      window.removeEventListener("focus", reload);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [reload]);
 
   return { data, loading, refreshing, error, reload };
 }
