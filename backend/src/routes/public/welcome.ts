@@ -1,10 +1,11 @@
-import { APP_VERSION } from '@utils/appVersion';
+import { APP_VERSION, BEHAVIOR_VERSION } from '@utils/appVersion';
 
 export async function publicWelcomeRoute(): Promise<Response> {
   return Response.json({
     message: '🚀 Bem-vindo à Orbit API!',
     status: 'online',
     version: APP_VERSION,
+    behavior_version: BEHAVIOR_VERSION,
     authentication: 'Envie sua chave de API no header x-apikey ou x-api-key.',
     storage_authentication: 'Os links de mídia valem por pouco tempo; depois, peça a mídia de novo.',
     endpoints: {
