@@ -54,6 +54,9 @@ export const NEWS: NewsEntry[] = [
       "Trabalhos ganharam playground: crie trabalho de imagem ou download, acompanhe o estado real, cancele e veja o resultado na mesma tela, com a lista dos seus trabalhos. Só criar consome request.",
       "Play Audio, Play Video, Spotify, YTDL Áudio e YTDL Vídeo oferecem enviar como trabalho quando a origem recusa, com o custo dito antes: o trabalho roda em segundo plano com mais tempo e uma nova tentativa, e o erro real aparece se nem assim resolver.",
       "IA de texto e resumo sem depender de chave: quando uma fonte está ocupada, outra assume na hora, e o resumo sempre responde. Se a IA estiver temporariamente indisponível, a mensagem é simples e traz o tempo de espera real."
+      "Threads: foto do exemplo em tamanho real, com texto e autor.",
+      "Drive sem prévia bloqueada: mídia toca aqui; documento aparece limpo, com botão de baixar.",
+      "TikTok Video com a descrição real como título; sem descrição, mostra o autor."
     ]
   },
   {

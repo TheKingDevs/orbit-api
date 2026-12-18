@@ -924,7 +924,12 @@ function PinterestResult({ data }: { data: unknown }) {
 function MediaResult({ data }: { data: unknown }) {
   const downloadUrl = getText(data, "downloadUrl") || getText(data, "url");
   const mediaType = getText(data, "mediaType");
-  const title = getText(data, "metadata", "title") ?? getText(data, "title") ?? "Mídia";
+  // Título real quando a origem informa; sem ele, o autor real.
+  // Nada de título genérico inventado na tela.
+  const title = getText(data, "metadata", "title")
+    ?? getText(data, "title")
+    ?? getText(data, "metadata", "author")
+    ?? getText(data, "author");
   const thumbnail = safeHttpUrl(getText(data, "metadata", "thumbnail") || getText(data, "thumbnail"));
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
@@ -939,11 +944,11 @@ function MediaResult({ data }: { data: unknown }) {
   if (albumImages.length > 1) {
     return (
       <div className="space-y-3">
-        <p className="text-sm font-medium text-zinc-200">{title}</p>
+        {title && <p className="text-sm font-medium text-zinc-200">{title}</p>}
         <RemoteImageCarousel
           images={albumImages}
-          alt={title}
-          links={albumImages.map((image) => downloadHref(image, title))}
+          alt={title ?? "Imagem do álbum"}
+          links={albumImages.map((image) => downloadHref(image, title ?? undefined))}
         />
       </div>
     );
@@ -965,13 +970,13 @@ function MediaResult({ data }: { data: unknown }) {
             </div>
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={src} alt={title} onError={() => setFailedSrc(src)} className="h-full w-full object-contain" />
+            <img src={src} alt={title ?? "Imagem baixada"} onError={() => setFailedSrc(src)} className="h-full w-full object-contain" />
           )}
         </div>
       ) : (
         <div className="relative h-44 w-full sm:h-36 sm:w-36 shrink-0 overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03]">
           {thumbnail ? (
-            <RemoteImage src={thumbnail} alt={title} />
+            <RemoteImage src={thumbnail} alt={title ?? "Capa da mídia"} />
           ) : isAudio ? (
             <div className="flex h-full items-center justify-center text-zinc-600">
               <Icon name="mic" className="h-8 w-8" />
@@ -985,7 +990,7 @@ function MediaResult({ data }: { data: unknown }) {
       )}
 
       <div className="min-w-0 flex-1">
-        <h3 className="text-base font-semibold text-white sm:text-lg">{title}</h3>
+        {title && <h3 className="text-base font-semibold text-white sm:text-lg">{title}</h3>}
 
         {failed && !isImage && <p className="mt-3 text-xs text-red-400">Não foi possível carregar a mídia.</p>}
 
@@ -998,7 +1003,7 @@ function MediaResult({ data }: { data: unknown }) {
         ) : null}
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <a href={downloadHref(src, title)} target="_blank" rel="noreferrer" className={downloadButtonClass}>
+          <a href={downloadHref(src, title ?? undefined)} target="_blank" rel="noreferrer" className={downloadButtonClass}>
             <Icon name="download" className="h-3.5 w-3.5" />
             Baixar
           </a>
@@ -1126,47 +1131,76 @@ function parseDownloadMedia(data: unknown): DownloadMediaItem[] {
   return items;
 }
 
+/** Tamanho do arquivo em texto curto; número é bytes, texto vem pronto. */
+function formatFileSize(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  const units = ["B", "KB", "MB", "GB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size >= 100 || unit === 0 ? Math.round(size) : size.toFixed(1).replace(".", ",")} ${units[unit]}`;
+}
+
 /**
  * Resultado de download (Threads, X/Twitter, Google Drive): mostra a
- * mídia de verdade — vídeo tocável, grade de imagens ou prévia do
- * arquivo — em vez dos metadados em JSON.
+ * mídia de verdade — vídeo tocável, imagem ou arquivo limpo — em
+ * vez dos metadados em JSON.
  */
 function DownloadResult({ data }: { data: unknown }) {
   const filename = getText(data, "filename") ?? getText(data, "data", "filename");
-  const rawPreviewUrl = safeHttpUrl(getText(data, "previewUrl") ?? getText(data, "data", "previewUrl"));
-  const previewUrl = rawPreviewUrl && /^https:\/\/drive\.google\.com\//i.test(rawPreviewUrl)
-    ? rawPreviewUrl
-    : null;
   const downloadUrl = safeHttpUrl(getText(data, "downloadUrl") ?? getText(data, "data", "downloadUrl"));
 
-  // Arquivo do Drive: prévia incorporada + download.
-  if (filename && previewUrl) {
+  // Arquivo do Drive: mídia toca/mostra aqui mesmo, com o link
+  // devolvido; documento e planilha aparecem limpos, com nome,
+  // tamanho e download. Prévia incorporada de terceiro não entra:
+  // o navegador bloqueia esse conteúdo.
+  if (filename && downloadUrl) {
+    const rawPreviewUrl = safeHttpUrl(getText(data, "previewUrl") ?? getText(data, "data", "previewUrl"));
+    const previewUrl = rawPreviewUrl && !/^https:\/\/drive\.google\.com\/file\/d\/[^/]+\/preview/i.test(rawPreviewUrl)
+      ? rawPreviewUrl
+      : downloadUrl;
+    const declaredKind = getText(data, "mediaType") ?? getText(data, "data", "mediaType");
+    const extension = filename.split(".").pop()?.toLowerCase() ?? "";
+    const kind = declaredKind && declaredKind !== "file"
+      ? declaredKind
+      : ["mp4", "webm", "mov", "mkv"].includes(extension)
+        ? "video"
+        : ["mp3", "m4a", "ogg", "oga", "opus"].includes(extension)
+          ? "audio"
+          : ["jpg", "jpeg", "png", "webp", "gif"].includes(extension)
+            ? "image"
+            : "file";
+    const size = formatFileSize(get(data, "filesize") ?? get(data, "size") ?? get(data, "data", "filesize"));
     return (
       <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#151517]">
-        <iframe
-          src={previewUrl}
-          title={`Prévia de ${filename}`}
-          className="h-[420px] w-full bg-white"
-          loading="lazy"
-          sandbox="allow-scripts allow-same-origin allow-popups"
-          referrerPolicy="no-referrer"
-          allow="autoplay"
-        />
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+        {kind === "video" ? (
+          <video controls preload="metadata" src={previewUrl} className="max-h-[420px] w-full bg-black" />
+        ) : kind === "audio" ? (
+          <div className="p-4">
+            <audio controls preload="metadata" src={previewUrl} className="w-full" />
+          </div>
+        ) : kind === "image" ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={previewUrl} alt={filename} className="max-h-[420px] w-full object-contain" />
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-zinc-200">{filename}</p>
+            {size && <p className="mt-0.5 text-xs text-zinc-500">{size}</p>}
           </div>
-          {downloadUrl && (
-            <a
-              href={downloadUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/20 bg-violet-400/[0.08] px-3 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-400/15 hover:text-white"
-            >
-              <Icon name="download" className="h-3.5 w-3.5" />
-              Baixar arquivo
-            </a>
-          )}
+          <a
+            href={downloadHref(downloadUrl, filename)}
+            target="_blank"
+            rel="noreferrer"
+            className={downloadButtonClass}
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+            Baixar arquivo
+          </a>
         </div>
       </div>
     );
