@@ -149,7 +149,7 @@ describe('IA de texto com hedge', () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return chatResponse('A cidade decidiu modernizar o ponto de embarque das balsas, com nova cobertura, bilheteria reorganizada e acesso mais simples para quem chega de ônibus ou a pé. Quem vende no mercado percebeu sábados e domingos bem mais cheios, com filas nas bancas de peixe, frutas e artesanato durante quase toda a manhã. Os moradores acompanham as obras com expectativa, porque o entorno também ganhará iluminação, bancos e ciclovia contínua. O ajardinamento da beira-mar tem entrega prevista para junho de 2028, fechando o conjunto de melhorias anunciado para a orla.');
+      return chatResponse('A cidade decidiu modernizar o ponto de embarque das balsas, com nova cobertura, bilheteria reorganizada e acesso mais simples para quem chega de ônibus ou a pé. Os vendedores do mercado perceberam sábados e domingos bem mais cheios, com filas nas bancas de peixe, frutas e artesanato durante quase toda a manhã. Os moradores acompanham as obras com expectativa, porque o entorno também ganhará iluminação, bancos e ciclovia contínua. O ajardinamento da beira-mar tem entrega prevista para junho de 2028, fechando o conjunto de melhorias anunciado para a orla.');
     }) as unknown as typeof fetch;
 
     const text = (
