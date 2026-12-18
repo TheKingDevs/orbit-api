@@ -7,7 +7,7 @@ import { MediaType, StoredMedia, storageService } from '@services/storage.servic
 import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { devWorldBRService } from '@services/devworldbr.service';
 import { cobaltService, ownInstanceAudioBitrate, ownInstanceVideoQuality } from '@services/cobalt.service';
-import { ytDlpService } from '@services/ytdlp.service';
+import { extractorFailureDetailOf, ytDlpService } from '@services/ytdlp.service';
 import { invidiousService } from '@services/invidious.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
@@ -48,6 +48,16 @@ const resolvedDownloadCache = new TtlCache<{
 
 /** Resoluções em andamento, por chave: pedidos iguais compartilham uma só. */
 const inflightDownloads = new Map<string, Promise<DownloadResponseDTO>>();
+
+/**
+ * Ocupação real do serviço (429 do orçamento global): nunca vira
+ * erro genérico de download nos caminhos de reserva. Quem recebe
+ * precisa saber que é espera, não que a mídia falhou — e tentar de
+ * novo pelo caminho de reserva só disputaria o mesmo orçamento.
+ */
+function isBusyError(error: unknown): boolean {
+  return (error as { statusCode?: number } | null)?.statusCode === 429;
+}
 
 /**
  * Pin resolvido reaproveitado entre tipos: pedir imagem e depois gif
@@ -668,11 +678,17 @@ class BaseDownloaderService implements IDownloaderService {
 
   /** Duração real do arquivo baixado (metadado de consulta nem sempre traz). */
   private async probeStoredDuration(stored: StoredMedia): Promise<number | undefined> {
+    const seconds = await this.probeFileDuration(stored.path);
+    return seconds === undefined ? undefined : Math.round(seconds);
+  }
+
+  /** Duração real de um arquivo local, em segundos (sem arredondar). */
+  private async probeFileDuration(filePath: string): Promise<number | undefined> {
     const ffprobe = Bun.which('ffprobe');
     if (!ffprobe) return undefined;
     try {
       const proc = Bun.spawn(
-        [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'format=duration', '-of', 'csv=p=0', stored.path],
+        [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'format=duration', '-of', 'csv=p=0', filePath],
         { stdout: 'pipe', stderr: 'ignore', env: childProcessEnv() }
       );
       const timeout = setTimeout(() => proc.kill(), 10_000);
@@ -681,7 +697,7 @@ class BaseDownloaderService implements IDownloaderService {
       await proc.exited;
       clearTimeout(timeout);
       const seconds = Number.parseFloat(output.trim());
-      return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : undefined;
+      return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
     } catch {
       return undefined;
     }
@@ -1281,9 +1297,14 @@ class BaseDownloaderService implements IDownloaderService {
       // começava depois da extração do álbum terminar, mesmo quando
       // a publicação tinha uma imagem só (o caso comum).
       const [codes, single] = await Promise.all([
-        shortcode ? ytDlpService.carouselChildCodes(url, shortcode).catch(() => [] as string[]) : Promise.resolve([] as string[]),
+        shortcode
+          ? ytDlpService.carouselChildCodes(url, shortcode).catch(error => {
+              if (isBusyError(error)) throw error;
+              return [] as string[];
+            })
+          : Promise.resolve([] as string[]),
         this.resolveInstagramImage(url).catch(error => {
-          if (isMediaTypeMismatch(error)) throw error;
+          if (isMediaTypeMismatch(error) || isBusyError(error)) throw error;
           return undefined;
         })
       ]);
@@ -1464,7 +1485,13 @@ class BaseDownloaderService implements IDownloaderService {
     // em série depois da galeria.
     const [urls, hasVideo] = await Promise.all([
       ytDlpService.galleryDlUrls(url),
-      ytDlpService.resolve(url, 'video').then(() => true, () => false)
+      ytDlpService.resolve(url, 'video').then(
+        () => true,
+        error => {
+          if (isBusyError(error)) throw error;
+          return false;
+        }
+      )
     ]);
     const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
     if (imageUrl) {
@@ -1518,6 +1545,7 @@ class BaseDownloaderService implements IDownloaderService {
     try {
       return await ytDlpService.resolve(url, 'video');
     } catch (error) {
+      if (isBusyError(error)) throw error;
       // Publicação de foto pedida como vídeo: confirma a foto e
       // responde o tipo certo em vez do erro genérico do extrator.
       // Em link de reel/vídeo a capa responde como foto: confirmar
@@ -1593,19 +1621,28 @@ class BaseDownloaderService implements IDownloaderService {
     // Foto pedida como vídeo (o padrão do endpoint): a página
     // pública já lida em paralelo confirma a imagem sem fluxo e o
     // erro de tipo responde sem uma extração longa condenada.
-    const earlyPublic = await Promise.race([
-      publicPage.catch(() => undefined),
-      new Promise<undefined>(resolve => {
-        const timer = setTimeout(() => resolve(undefined), 1_500);
-        timer.unref?.();
-      })
-    ]);
-    if (earlyPublic?.imageUrl && !earlyPublic.hasVideoStream && !isFacebookVideoUrl(url)) {
-      throw mediaTypeMismatch('image');
+    // Link que já é de vídeo (watch, reel, share/v) não espera a
+    // página pública: a espera de 1,5s só fazia o pedido perder a
+    // vaga na fila do orçamento global sob carga paralela — os
+    // outros pedidos entravam antes e este caía no 429 mascarado
+    // de erro genérico. A página continua lida em paralelo para a
+    // reserva e os metadados.
+    if (!isFacebookVideoUrl(url)) {
+      const earlyPublic = await Promise.race([
+        publicPage.catch(() => undefined),
+        new Promise<undefined>(resolve => {
+          const timer = setTimeout(() => resolve(undefined), 1_500);
+          timer.unref?.();
+        })
+      ]);
+      if (earlyPublic?.imageUrl && !earlyPublic.hasVideoStream) {
+        throw mediaTypeMismatch('image');
+      }
     }
     try {
       return await ytDlpService.resolve(url, 'video');
     } catch (error) {
+      if (isBusyError(error)) throw error;
       // Publicação de foto pedida como vídeo (o padrão do endpoint):
       // a página pública confirma a imagem e responde o tipo certo;
       // se ela declara o fluxo de vídeo, entrega esse fluxo.
@@ -1622,7 +1659,10 @@ class BaseDownloaderService implements IDownloaderService {
       // vídeo, a imagem exposta confirma o tipo certo (og:type pode
       // declarar vídeo mesmo numa foto).
       if (publicMedia?.imageUrl && !isFacebookVideoUrl(url)) throw mediaTypeMismatch('image');
-      const urls = await ytDlpService.galleryDlUrls(url).catch(() => [] as string[]);
+      const urls = await ytDlpService.galleryDlUrls(url).catch(error => {
+        if (isBusyError(error)) throw error;
+        return [] as string[];
+      });
       if (urls.some(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate))) {
         throw mediaTypeMismatch('image');
       }
@@ -1653,6 +1693,15 @@ class BaseDownloaderService implements IDownloaderService {
         writeInfoJson: true
       });
     } catch (error) {
+      // Faixa protegida ou só com prévia curta: não é falha
+      // passageira nem link errado — a faixa completa não está
+      // disponível para download, e a resposta diz isso direto.
+      if (extractorFailureDetailOf(error)) {
+        throw new WarningError(
+          'Esta faixa não está disponível para download completo.',
+          422
+        );
+      }
       if (error instanceof WarningError && error.statusCode === 502) {
         throw new WarningError(
           'Não foi possível obter esta faixa agora. Confira se ela é pública e tente novamente.',
@@ -1661,7 +1710,25 @@ class BaseDownloaderService implements IDownloaderService {
       }
       throw error;
     }
-    const metadata = await this.readInfoJsonMetadata(`${tmpBase}.info.json`);
+    const metadata = await this.readInfoJsonMetadata(tmpBase, produced.path);
+    // Conferência da faixa entregue: a duração real do arquivo
+    // precisa acompanhar a duração esperada da faixa. Arquivo bem
+    // mais curto é prévia ou download truncado — nunca sai como
+    // faixa completa. A duração entregue é a real, medida.
+    const actualDuration = await this.probeFileDuration(produced.path);
+    if (
+      actualDuration !== undefined
+      && metadata.duration !== undefined
+      && metadata.duration - actualDuration > 15
+      && actualDuration < metadata.duration * 0.8
+    ) {
+      this.removeQuietly(produced.path);
+      throw new WarningError(
+        'Esta faixa não está disponível para download completo.',
+        422
+      );
+    }
+    if (actualDuration !== undefined) metadata.duration = Math.round(actualDuration);
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
       success: true,
@@ -1702,11 +1769,27 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   /** Metadados reais gravados pela própria extração (sem segunda chamada). */
-  private async readInfoJsonMetadata(infoPath: string): Promise<MediaMetadata> {
+  private async readInfoJsonMetadata(tmpBase: string, producedPath: string): Promise<MediaMetadata> {
     try {
       const { readFileSync, unlinkSync } = await import('node:fs');
-      const data = JSON.parse(readFileSync(infoPath, 'utf8')) as Record<string, unknown>;
-      try { unlinkSync(infoPath); } catch { /* já removido */ }
+      // O nome do JSON acompanha o modelo de saída: com extensão no
+      // destino ele sai como "<arquivo>.info.json", sem ela como
+      // "<base>.info.json". Ler só um dos dois perdia título e
+      // duração justamente no caminho com conversão.
+      const candidates = [
+        `${tmpBase}.info.json`,
+        `${producedPath}.info.json`,
+        producedPath.replace(/\.[a-z0-9]+$/i, '.info.json')
+      ];
+      let data: Record<string, unknown> | undefined;
+      for (const candidate of candidates) {
+        try {
+          data = JSON.parse(readFileSync(candidate, 'utf8')) as Record<string, unknown>;
+          try { unlinkSync(candidate); } catch { /* já removido */ }
+          break;
+        } catch { /* próximo nome */ }
+      }
+      if (!data) return {};
       return {
         title: typeof data.title === 'string' ? data.title : undefined,
         duration: typeof data.duration === 'number' && data.duration > 0 ? Math.round(data.duration) : undefined,

@@ -27,8 +27,22 @@ const NO_CHECK_CERTIFICATES = process.env.YTDLP_NO_CHECK_CERTIFICATES === 'true'
  * Sem fluxo em fragmentos, cai para o mesmo teto por HTTPS.
  */
 /** Áudio AAC preferindo fragmentos paralelos (mais rápido medido). */
+// Prévia curta nunca é a faixa: algumas faixas só expõem um trecho
+// de ~30s para quem não assina o serviço, marcado com o sufixo
+// _preview no identificador do formato. Sem excluir, o seletor
+// entregava esse trecho como se fosse a faixa completa. Havendo
+// formato completo ao lado da prévia, ele é o escolhido; havendo só
+// prévia, a extração falha e quem chama recusa com a causa certa.
 export const AUDIO_SELECTOR =
-  'ba[ext=m4a][protocol*=m3u8]/ba[ext=m4a][abr<=160]/ba[ext=m4a]/ba/b';
+  'ba[ext=m4a][protocol*=m3u8][format_id!*=_preview]'
+  + '/ba[ext=m4a][abr<=160][format_id!*=_preview]'
+  + '/ba[ext=m4a][format_id!*=_preview]'
+  + '/ba[format_id!*=_preview]/b[format_id!*=_preview]';
+
+/** Formato de prévia curta (trecho), nunca a mídia completa. */
+export function isPreviewFormatId(formatId: unknown): boolean {
+  return typeof formatId === 'string' && /_preview(?:$|_)/i.test(formatId);
+}
 
 export const VIDEO_720_SELECTOR =
   'bv*[ext=mp4][height<=720][vcodec^=avc1][protocol*=m3u8]'
@@ -120,23 +134,38 @@ export type ExtractorFailureKind = 'definitive' | 'extraction' | 'conversion' | 
 export function extractorFailureKind(stderr: string): ExtractorFailureKind {
   const text = stderr.toLowerCase();
   if (
-    /http error 404|http error 410|there is no video|no video in this post|no media found|video unavailable|private video|this video is private|removed by the uploader|account.*terminated|does not exist|page not found|post not found/.test(text)
+    /http error 404|http error 410|there is no video|no video in this post|no media found|video unavailable|private video|this video is private|removed by the uploader|account.*terminated|does not exist|page not found|post not found|drm protected|geo.?restrict|not available in your country/.test(text)
     && !/http error 403|http error 429/.test(text)
   ) return 'definitive';
   if (/postprocess|conversion failed|ffmpeg|invalid data found|moov atom|unable to convert|error opening output/.test(text)) {
     return 'conversion';
   }
-  if (/unable to download|http error|403|429|timed out|timeout|connection|network|ssl|certificate|sign in|bot|rate.?limit|throttl/.test(text)) {
+  if (/unable to download|http error|403|429|timed out|timeout|connection|network|ssl|certificate|sign in|bot|rate.?limit|throttl|requested format is not available/.test(text)) {
     return 'extraction';
   }
   return 'unknown';
 }
 
+export type ExtractorFailureDetail = 'drm' | 'format-unavailable';
+
 /** Erro de download com a classificação da falha anexada. */
 function downloadFailure(message: string, stderr: string): WarningError {
-  const error = new WarningError(message, 502) as WarningError & { failureKind?: ExtractorFailureKind };
+  const error = new WarningError(message, 502) as WarningError & {
+    failureKind?: ExtractorFailureKind;
+    failureDetail?: ExtractorFailureDetail;
+  };
   error.failureKind = extractorFailureKind(stderr);
+  // Detalhe para quem chama traduzir a causa sem expor o extrator:
+  // faixa protegida ou só com prévia (nenhum formato completo
+  // disponível) não é falha passageira de rede.
+  if (/drm protected/i.test(stderr)) error.failureDetail = 'drm';
+  else if (/requested format is not available/i.test(stderr)) error.failureDetail = 'format-unavailable';
   return error;
+}
+
+/** Detalhe da falha do extrator, quando ele muda a resposta ao usuário. */
+export function extractorFailureDetailOf(error: unknown): ExtractorFailureDetail | undefined {
+  return (error as { failureDetail?: ExtractorFailureDetail } | null)?.failureDetail;
 }
 
 function failureKindOf(error: unknown): ExtractorFailureKind | undefined {
@@ -269,7 +298,9 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
   // compatibilidade (mp3/m4a) antes de opus/webm; um formato combinado
   // (vídeo+áudio, ex.: mp4 progressivo) só serve para baixar e extrair
   // o áudio, nunca para entrega por referência — audioOnly marca isso.
-  const withAudio = withUrl.filter((format: any) => format.acodec && format.acodec !== 'none');
+  const withAudio = withUrl.filter(
+    (format: any) => format.acodec && format.acodec !== 'none' && !isPreviewFormatId(format.format_id)
+  );
   const audioOnly = withAudio.filter((format: any) => !format.vcodec || format.vcodec === 'none');
   const universal = (list: any[]) => list.filter((format: any) => format.ext === 'mp3' || format.ext === 'm4a');
   const byAbr = (a: any, b: any) => (b.abr || 0) - (a.abr || 0);
@@ -278,7 +309,7 @@ export function pickFormat(data: any, kind: 'video' | 'audio'): AudioFormatChoic
     ...[...audioOnly].sort(byAbr),
     ...[...withAudio].sort(byAbr)
   ];
-  const best = candidates[0] ?? withUrl[0];
+  const best = candidates[0] ?? withUrl.find((format: any) => !isPreviewFormatId(format.format_id));
   if (!best) return undefined;
   return {
     url: best.url,
@@ -490,6 +521,12 @@ class YtDlpService {
         return await this.resolveOnce(url, kind, 'default', signal);
       } catch (error) {
         if (failureKindOf(error) === 'definitive') throw error;
+        // Tempo limite sob carga não melhora repetindo na hora: a
+        // segunda extração segurava o orçamento global por outro
+        // ciclo inteiro e empurrava quem esperava na fila para o
+        // 429. Falha rápida (recusa passageira da origem) ainda
+        // repete uma vez; estouro de prazo responde já.
+        if ((error as { statusCode?: number } | null)?.statusCode === 504) throw error;
         Logger.warning('Extração local falhou; repetindo uma vez.', 'YtDlp');
         return this.resolveOnce(url, kind, 'default', signal);
       }

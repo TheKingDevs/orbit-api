@@ -48,6 +48,33 @@ describe('Orçamento pesado sem bloqueio de cabeça', () => {
     await expect(budget.run(2, async () => 'ok')).resolves.toBe('ok');
   });
 
+  test('429 de ocupação traz tempo de espera real', async () => {
+    const budget = createHeavyWorkBudget(1, 1);
+    const first = budget.run(1, async () => { await sleep(60); });
+    const second = budget.run(1, async () => undefined);
+    const error = await budget.run(1, async () => undefined).catch(e => e);
+    expect(error.statusCode).toBe(429);
+    expect(error.retryAfterSeconds).toBeGreaterThanOrEqual(5);
+    await Promise.all([first, second]);
+  });
+
+  test('admissão recusa já quando a espera estimada passa do prazo', async () => {
+    const budget = createHeavyWorkBudget(1, 8, { maxWaitMs: 100 });
+    // Três trabalhos de ~80ms ensinam a duração típica do orçamento.
+    for (let i = 0; i < 3; i += 1) {
+      await budget.run(1, async () => { await sleep(80); });
+    }
+    const running = budget.run(1, async () => { await sleep(80); });
+    const queued = budget.run(1, async () => { await sleep(10); });
+    const startedAt = Date.now();
+    // Espera estimada (2 rodadas de ~80ms) passa do prazo de 100ms:
+    // recusa imediata com 429 em vez de enfileirar para morrer nele.
+    await expect(budget.run(1, async () => undefined))
+      .rejects.toMatchObject({ statusCode: 429 });
+    expect(Date.now() - startedAt).toBeLessThan(80);
+    await Promise.all([running, queued]);
+  });
+
   test('teto de peso nunca é excedido com passagens', async () => {
     const budget = createHeavyWorkBudget(2, 16);
     let active = 0;
