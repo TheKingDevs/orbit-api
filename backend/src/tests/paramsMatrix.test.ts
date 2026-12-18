@@ -128,6 +128,7 @@ describe('Matriz de parâmetros', () => {
   });
 
   test('busca: limit fora da faixa é erro e limit corta a lista', async () => {
+    db.resetRateLimitsForTests();
     const req = new Request('http://localhost/api/search/youtube?query=gatos&limit=999', { headers: auth });
     const error = await ytSearchRoute(req, new URL(req.url)).catch((e) => e);
     expect(error.message).toContain('limit');

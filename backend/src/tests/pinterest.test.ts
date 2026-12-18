@@ -16,6 +16,7 @@ afterEach(() => {
 
 describe('Endpoint /api/download/pinterest', () => {
   test('Deve aceitar com o parâmetro type=image', async () => {
+    db.resetRateLimitsForTests();
     basePrototype.resolvePinterestMedia = async () => ({
       mediaType: 'image',
       directUrl: 'https://i.pinimg.com/736x/aa/bb/cc.jpg',
