@@ -194,8 +194,8 @@ export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
   // Prazo e tentativa acompanham o tempo real de geração desse
   // perfil; o próximo modelo entra na corrida sem queimar o ritmo
   // anônimo da rede à toa.
-  equilibrado: { maxOutputTokens: 1_800, primaryAttemptMs: 17_000, hedgeMs: 6_000, reserveAfterMs: 11_000, reserveAttemptMs: 8_000, deadlineMs: 22_000 },
-  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 12_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 }
+  equilibrado: { maxOutputTokens: 1_800, primaryAttemptMs: 15_000, hedgeMs: 6_000, reserveAfterMs: 11_000, reserveAttemptMs: 8_000, deadlineMs: 20_000 },
+  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 11_000, hedgeMs: 5_000, reserveAfterMs: 8_000, reserveAttemptMs: 5_000, deadlineMs: 13_000 }
 };
 
 const KEYLESS_A_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions';
