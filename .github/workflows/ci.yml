@@ -112,4 +112,4 @@ jobs:
           push: false
           load: false
           tags: orbit-backend:ci
-          cache-from: type=gha
+          no-cache: true
