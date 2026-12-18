@@ -149,7 +149,7 @@ describe('IA de texto com hedge', () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return chatResponse('resumo pronto');
+      return chatResponse('O texto repete a mesma frase de teste sobre conteúdo suficiente para resumir do começo ao fim, sem acrescentar informações novas, exemplos diferentes ou conclusões ao longo dos nove mil caracteres apresentados para análise.');
     }) as unknown as typeof fetch;
 
     const text = 'Frase de teste com conteúdo suficiente para resumir. '.repeat(170).slice(0, 9000);
@@ -158,7 +158,7 @@ describe('IA de texto com hedge', () => {
       style: 'paragraph',
       length: 'medium'
     } as never);
-    expect(summary).toBe('resumo pronto');
+    expect(summary).toContain('repete a mesma frase');
     expect(calls).toBe(1);
   });
 });

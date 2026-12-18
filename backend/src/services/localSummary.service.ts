@@ -30,7 +30,7 @@ const STOPWORDS = new Set([
   'will', 'would', 'should', 'may', 'might', 'have', 'has', 'had', 'do', 'does'
 ]);
 
-const ABBREVIATIONS = /\b(dr|dra|sr|sra|srta|prof|profa|etc|ex|p\.ex|obs|art|cap|pág|pag|vol|ed|fig|nº|no)\.$/i;
+const ABBREVIATIONS = /\b(dr|dra|sr|sra|srta|prof|profa|etc|ex|p\.ex|obs|art|cap|pág|pag|vol|ed|fig|nº|no|st|sta|sto|mr|mrs|ms|jr|gen|sen|gov|univ|dept|approx|vs)\.$/i;
 
 function normalizeWord(word: string): string {
   const base = word
@@ -170,9 +170,14 @@ function scoreSentences(sentences: string[]): ScoredSentence[] {
 }
 
 function targetCount(total: number, options: SummarizeOptions): number {
+  // Sem piso que engula a fonte: numa transcrição curta, pedir 3 ou 4
+  // frases de um total de 5 ou 6 devolvia quase o texto inteiro,
+  // palavra por palavra. A quantidade cresce com o conteúdo e o teto
+  // relativo abaixo garante a compressão mesmo quando todas as
+  // unidades entram (fonte de 2 ou 3 frases).
   if (options.length === 'short') return Math.min(total, 2);
-  if (options.length === 'detailed') return Math.min(total, Math.max(4, Math.ceil(total * 0.4)));
-  return Math.min(total, Math.max(3, Math.ceil(total * 0.25)));
+  if (options.length === 'detailed') return Math.min(total, Math.max(3, Math.ceil(total * 0.5)));
+  return Math.min(total, Math.max(3, Math.ceil(total * 0.35)));
 }
 
 const MAX_SUMMARY_CHARS: Record<SummarizeOptions['length'], number> = {
@@ -181,32 +186,189 @@ const MAX_SUMMARY_CHARS: Record<SummarizeOptions['length'], number> = {
   detailed: 1_900
 };
 
-/** Resume o texto no próprio servidor, sem serviço externo nem cota. */
-export function summarizeLocally(text: string, options: SummarizeOptions): string {
-  const sentences = splitSentences(text);
-  if (sentences.length === 0) return text.trim();
+// Teto relativo ao tamanho da fonte: resumo equilibrado de uma fala de
+// 400 caracteres não pode ter 250 (61% da fonte, frases literais). Em
+// fonte bem curta a compressão extrativa tem limite físico, então o
+// teto é um pouco maior — mas continua menor que a fonte, sempre.
+const MAX_SUMMARY_RATIO: Record<SummarizeOptions['length'], number> = {
+  short: 0.42,
+  medium: 0.58,
+  detailed: 0.72
+};
+const MAX_SUMMARY_RATIO_SHORT_SOURCE: Record<SummarizeOptions['length'], number> = {
+  short: 0.55,
+  medium: 0.68,
+  detailed: 0.8
+};
 
-  const wanted = targetCount(sentences.length, options);
-  if (wanted >= sentences.length) {
-    return format(sentences, options);
+interface SummaryUnit {
+  text: string;
+  /** Frase de origem: cláusulas vizinhas da mesma frase se juntam. */
+  sentence: number;
+}
+
+/**
+ * Divide uma frase nas cláusulas que a compõem (vírgulas, ponto e
+ * vírgula, conjunções com os dois lados substanciais). É o que permite
+ * resumir transcrição curta de verdade: selecionar cláusulas de todo o
+ * texto em vez de frases inteiras, que juntas são quase a fonte.
+ * Frase longa sem pontuação vira trechos por palavras.
+ */
+function splitClauses(sentence: string): string[] {
+  const body = sentence.replace(/[.!?…]+$/, '').trim();
+  if (!body) return [];
+  let parts = body.split(/\s*[,;:]\s+|\s+[—–]\s+/).map(part => part.trim()).filter(Boolean);
+
+  // Conjunção ligando duas ideias completas também separa cláusula;
+  // lado curto ("igreja e Pedro") não separa.
+  parts = parts.flatMap(part => {
+    const match = /^(.{22,}?)\s+(?:and|but|e|mas)\s+(.{22,})$/i.exec(part);
+    return match ? [match[1].trim(), match[2].trim()] : [part];
+  });
+
+  // Cláusula curta demais ("Well", "Na conclusão") anda junto da
+  // vizinha em vez de virar unidade sozinha.
+  const merged: string[] = [];
+  for (const part of parts) {
+    const previous = merged[merged.length - 1];
+    if (previous !== undefined && (previous.length < 20 || part.length < 14)) {
+      merged[merged.length - 1] = `${previous}, ${part}`;
+    } else {
+      merged.push(part);
+    }
   }
 
-  const scored = scoreSentences(sentences);
+  if (merged.length === 1) {
+    const words = merged[0].split(/\s+/);
+    if (words.length > 14) {
+      const chunks: string[] = [];
+      for (let i = 0; i < words.length; i += 9) {
+        chunks.push(words.slice(i, i + 9).join(' '));
+      }
+      return chunks;
+    }
+  }
+  return merged;
+}
+
+function buildUnits(sentences: string[]): SummaryUnit[] {
+  const units: SummaryUnit[] = [];
+  sentences.forEach((sentence, index) => {
+    // Conteúdo longo resume por frases; conteúdo curto (ou frase muito
+    // longa) resume por cláusulas, senão não há o que comprimir.
+    if (sentences.length <= 8 || sentence.length > 140) {
+      for (const clause of splitClauses(sentence)) {
+        units.push({ text: clause, sentence: index });
+      }
+    } else {
+      units.push({ text: sentence.replace(/[.!?…]+$/, '').trim(), sentence: index });
+    }
+  });
+  return units.filter(unit => unit.text.length > 0);
+}
+
+const LEADING_FILLER = /^(well|so|now|and|but|bom|então|entao|aí|ai|olha|e|mas)[,\s]+/i;
+
+function cleanUnitStart(text: string): string {
+  // Cláusula relativa solta vira sintagma nominal legível:
+  // "which for me is the very heart..." -> "The very heart...".
+  const nominal = text.replace(/^(which|que)\s+(for me|para mim)\s+(is|é)\s+/i, '');
+  const stripped = nominal.replace(LEADING_FILLER, '').trim();
+  const base = stripped.length >= 12 ? stripped : text.trim();
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+
+function formatUnits(units: SummaryUnit[], options: SummarizeOptions): string {
+  const groups: string[] = [];
+  let current: string[] = [];
+  let currentSentence = -1;
+  const flush = () => {
+    if (current.length === 0) return;
+    const joined = current
+      .map((part, index) => (index === 0 ? cleanUnitStart(part) : part.trim()))
+      .join(', ');
+    groups.push(/[.!?…]$/.test(joined) ? joined : `${joined}.`);
+    current = [];
+  };
+  for (const unit of units) {
+    if (unit.sentence !== currentSentence) {
+      flush();
+      currentSentence = unit.sentence;
+    }
+    current.push(unit.text);
+  }
+  flush();
+  if (options.style === 'bullets') {
+    return groups.map(group => `- ${group}`).join('\n');
+  }
+  return groups.join(' ');
+}
+
+/**
+ * Encurta uma unidade sem inventar texto: sai a última cláusula, ou a
+ * abertura circunstancial ("Na conclusão, ..."), ou as últimas
+ * palavras. Devolve undefined quando não dá para encurtar mais.
+ */
+const DATE_OR_NUMBER = /\d|janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|january|february|march|april|may|june|july|august|september|october|november|december/i;
+
+function shortenUnit(text: string, allowWordTrim: boolean, protectTail = false): string | undefined {
+  const clauses = text.split(/\s*[,;:]\s+/).map(part => part.trim()).filter(Boolean);
+  if (clauses.length > 1) {
+    const head = clauses.slice(0, -1).join(', ');
+    const tail = clauses.slice(1).join(', ');
+    // Abertura circunstancial curta sai antes do conteúdo principal.
+    if (clauses[0].length < 25 && tail.length >= 25) return tail;
+    if (head.length >= 25) return head;
+    if (tail.length >= 25) return tail;
+  }
+  // Corte na última frase preposicional: termina a ideia em vez de
+  // parar no meio dela ("...de entregas para" nunca sai).
+  const preposition = /^(.*\S)\s+(?:para|de|do|da|dos|das|com|em|por|for|with|beside|junto a)\s+\S.*$/i.exec(text);
+  if (preposition && preposition[1].length >= 30 && text.length - preposition[1].length >= 12) {
+    // A cauda da conclusão com data/número não sai para caber no teto.
+    if (protectTail && DATE_OR_NUMBER.test(text.slice(preposition[1].length))) return undefined;
+    return preposition[1];
+  }
+  if (!allowWordTrim) return undefined;
+  if (protectTail && DATE_OR_NUMBER.test(text.split(/\s+/).slice(-3).join(' '))) return undefined;
+  const words = text.split(/\s+/);
+  if (words.length > 6) return words.slice(0, -2).join(' ');
+  return undefined;
+}
+
+/** Resume o texto no próprio servidor, sem serviço externo nem cota. */
+export function summarizeLocally(text: string, options: SummarizeOptions): string {
+  const source = text.replace(/\s+/g, ' ').trim();
+  const sentences = splitSentences(source);
+  if (sentences.length === 0) return source;
+
+  const units = buildUnits(sentences);
+  if (units.length === 0) return source;
+  // Fonte de uma frase só e já curta: não há compressão extrativa
+  // honesta além de tirar a abertura de fala; devolver a frase limpa
+  // é melhor que cortar palavras do meio da ideia.
+  if (units.length === 1 && source.length <= 90) {
+    return formatUnits(units, options);
+  }
+
+  const wanted = targetCount(units.length, options);
+  const scored = scoreSentences(units.map(unit => unit.text));
   const selected: ScoredSentence[] = [];
   const covered = new Set<string>();
 
   // Cobertura do texto inteiro: o conteúdo é dividido em tantos
-  // segmentos contíguos quantas frases o resumo terá (começo, meio e
-  // fim incluídos) e cada segmento entrega sua frase mais
-  // representativa, com penalidade para termos já cobertos pelos
-  // segmentos anteriores. Sem isso, o resumo virava só a abertura —
-  // o defeito visto no resumo de áudio, cuja transcrição concentra
-  // as ideias centrais ao longo de toda a fala.
+  // segmentos contíguos quantas unidades o resumo terá (começo, meio e
+  // fim incluídos) e cada segmento entrega sua unidade mais
+  // representativa, com penalidade para termos já cobertos e para
+  // unidade longa demais — densidade importa quando a fonte é curta.
   for (let segment = 0; segment < wanted; segment += 1) {
     // O último segmento é sempre o terço final: mesmo no resumo curto
-    // (2 frases), a conclusão entra — começo e fim, não começo e meio.
+    // (2 unidades), a conclusão entra — começo e fim, não começo e meio.
     const from = segment === wanted - 1
-      ? Math.max(Math.floor((segment * scored.length) / wanted), Math.floor((2 * scored.length) / 3))
+      ? Math.min(
+          scored.length - 1,
+          Math.max(Math.floor((segment * scored.length) / wanted), Math.ceil((2 * scored.length) / 3))
+        )
       : Math.floor((segment * scored.length) / wanted);
     const to = Math.max(from + 1, Math.floor(((segment + 1) * scored.length) / wanted));
     let best: ScoredSentence | undefined;
@@ -215,7 +377,7 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
       if (selected.includes(candidate)) continue;
       const fresh = candidate.tokens.filter(token => !covered.has(token)).length;
       const novelty = candidate.tokens.length ? fresh / candidate.tokens.length : 0;
-      const value = candidate.score * (0.45 + 0.55 * novelty);
+      const value = (candidate.score * (0.45 + 0.55 * novelty)) / (1 + candidate.text.length / 160);
       if (value > bestValue) {
         bestValue = value;
         best = candidate;
@@ -227,25 +389,55 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
   }
 
   selected.sort((a, b) => a.index - b.index);
-  // Tamanho respeitado sem perder o fim: se estourar o teto, saem as
-  // frases de menor relevância do meio; a primeira e a última ficam.
-  const limit = MAX_SUMMARY_CHARS[options.length];
-  const kept = [...selected];
-  const totalChars = () => kept.reduce((sum, sentence) => sum + sentence.text.length + 1, 0);
-  while (kept.length > 2 && totalChars() > limit) {
-    let worstAt = 1;
-    for (let i = 1; i < kept.length - 1; i += 1) {
-      if (kept[i].score < kept[worstAt].score) worstAt = i;
-    }
-    kept.splice(worstAt, 1);
-  }
-  return format(kept.map(sentence => sentence.text), options);
-}
+  const kept = selected.map(sentence => ({
+    text: units[sentence.index].text,
+    sentence: units[sentence.index].sentence,
+    score: sentence.score
+  }));
 
-function format(sentences: string[], options: SummarizeOptions): string {
-  const clean = sentences.map(sentence => sentence.trim()).filter(Boolean);
-  if (options.style === 'bullets') {
-    return clean.map(sentence => `- ${sentence}`).join('\n');
+  // Compressão garantida: teto absoluto e relativo à fonte. Estourou,
+  // saem primeiro as unidades de menor relevância do meio (começo e
+  // fim ficam); restando 1 ou 2, elas mesmas são encurtadas por
+  // cláusula. Nunca sai a fonte inteira nem só o começo literal.
+  const ratio = source.length < 300
+    ? MAX_SUMMARY_RATIO_SHORT_SOURCE[options.length]
+    : MAX_SUMMARY_RATIO[options.length];
+  const limit = Math.max(
+    Math.min(MAX_SUMMARY_CHARS[options.length], Math.floor(source.length * ratio)),
+    Math.min(source.length - 1, 70)
+  );
+  let guard = 0;
+  while (formatUnits(kept, options).length > limit && guard < 60) {
+    guard += 1;
+    if (kept.length > 2) {
+      let worstAt = 1;
+      for (let i = 1; i < kept.length - 1; i += 1) {
+        if (kept[i].score < kept[worstAt].score) worstAt = i;
+      }
+      kept.splice(worstAt, 1);
+      continue;
+    }
+    // Encurta a unidade mais longa que não é a última: a conclusão
+    // (data, decisão, resultado) é o que o resumo não pode perder
+    // para caber num teto heurístico. Cortar palavras do meio da
+    // ideia só quando o estouro é grande.
+    const currentLength = formatUnits(kept, options).length;
+    const allowWordTrim = currentLength > limit * 1.08;
+    const order = kept
+      .map((unit, index) => index)
+      .sort((a, b) => kept[b].text.length - kept[a].text.length)
+      .sort((a, b) => Number(a === kept.length - 1) - Number(b === kept.length - 1));
+    let shortenedAny = false;
+    for (const index of order) {
+      if (index === kept.length - 1 && kept.length > 1 && currentLength <= limit * 1.2) continue;
+      const shortened = shortenUnit(kept[index].text, allowWordTrim, index === kept.length - 1);
+      if (shortened) {
+        kept[index] = { ...kept[index], text: shortened };
+        shortenedAny = true;
+        break;
+      }
+    }
+    if (!shortenedAny) break;
   }
-  return clean.join(' ');
+  return formatUnits(kept, options);
 }

@@ -168,6 +168,15 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(seen.length).toBe(1);
   });
 
+  test('versão de cache diferente não reaproveita resposta da estratégia anterior', async () => {
+    const seen = mockFetch(async () => chatResponse('resposta versionada'));
+    expect(await askTextAi('Pergunta versionada?', 'resumo', 'resumo-v1')).toBe('resposta versionada');
+    expect(await askTextAi('Pergunta versionada?', 'resumo', 'resumo-v1')).toBe('resposta versionada');
+    expect(seen.length).toBe(1);
+    expect(await askTextAi('Pergunta versionada?', 'resumo', 'resumo-v2')).toBe('resposta versionada');
+    expect(seen.length).toBe(2);
+  });
+
   test('pedidos idênticos simultâneos são deduplicados', async () => {
     const seen = mockFetch(async () => {
       await new Promise(resolve => setTimeout(resolve, 30));
