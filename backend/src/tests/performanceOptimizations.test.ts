@@ -147,11 +147,9 @@ describe('rotas rápidas sem provedores externos', () => {
     }
   });
 
-  test('primário no limite cai rápido para a reserva da IA de texto', async () => {
-    const previousPrimary = process.env.OPENCODE_APIKEY2;
+  test('fontes sem chave no limite caem rápido para a reserva da IA de texto', async () => {
     const previousReserve = process.env.OPENROUTER_APIKEY;
     resetTextAiStateForTests();
-    process.env.OPENCODE_APIKEY2 = 'chave-teste';
     process.env.OPENROUTER_APIKEY = 'chave-teste-reserva';
     globalThis.fetch = asFetch(async (_url, init) => {
       const model = JSON.parse(String((init as RequestInit)?.body)).model;
@@ -167,8 +165,6 @@ describe('rotas rápidas sem provedores externos', () => {
       expect(result).toBe('resposta da reserva');
       expect(performance.now() - start).toBeLessThan(900);
     } finally {
-      if (previousPrimary === undefined) delete process.env.OPENCODE_APIKEY2;
-      else process.env.OPENCODE_APIKEY2 = previousPrimary;
       if (previousReserve === undefined) delete process.env.OPENROUTER_APIKEY;
       else process.env.OPENROUTER_APIKEY = previousReserve;
       resetTextAiStateForTests();

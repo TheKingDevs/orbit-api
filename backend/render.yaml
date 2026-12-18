@@ -35,9 +35,9 @@ services:
       # Segredos e chaves estáveis: informe os valores no painel do
       # serviço. Sem OWNER_API_KEY/ADMIN_API_KEY/PUBLIC_API_KEY (e
       # OWNER_EMAIL para a conta proprietária), nenhuma conta é semeada
-      # em produção. A IA de texto usa as chaves gratuitas próprias
-      # abaixo (primária e reserva); sem elas, os resumos são gerados
-      # no próprio servidor, sem cota externa. IMAGE_GEN_API_KEY
+      # em produção. A IA de texto funciona sem chave (fontes gratuitas
+      # sem chave + resumo no próprio servidor); OPENROUTER_APIKEY é só
+      # uma reserva opcional. IMAGE_GEN_API_KEY
       # (chave registrada gratuita do serviço de geração) libera a
       # geração de imagem sem limite por IP.
       - key: MONGO_URI
@@ -55,8 +55,6 @@ services:
       - key: PROVIDER_API_KEY
         sync: false
       - key: IMAGE_GEN_API_KEY
-        sync: false
-      - key: OPENCODE_APIKEY2
         sync: false
       - key: OPENROUTER_APIKEY
         sync: false

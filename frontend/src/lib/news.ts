@@ -53,7 +53,7 @@ export const NEWS: NewsEntry[] = [
       "Geração de imagem segue melhor a descrição: exemplo em inglês com todos os elementos, modelo de qualidade já selecionado e descrição em português traduzida antes de gerar quando possível.",
       "Trabalhos ganharam playground: crie trabalho de imagem ou download, acompanhe o estado real, cancele e veja o resultado na mesma tela, com a lista dos seus trabalhos. Só criar consome request.",
       "Play Audio, Play Video, Spotify, YTDL Áudio e YTDL Vídeo oferecem enviar como trabalho quando a origem recusa, com o custo dito antes: o trabalho roda em segundo plano com mais tempo e uma nova tentativa, e o erro real aparece se nem assim resolver.",
-      "IA de texto não chama mais de limite o que é indisponibilidade: limite só aparece quando o limite gratuito é atingido de verdade, com o tempo de espera real."
+      "IA de texto e resumo sem depender de chave: quando uma fonte está ocupada, outra assume na hora, e o resumo sempre responde. Se a IA estiver temporariamente indisponível, a mensagem é simples e traz o tempo de espera real."
     ]
   },
   {

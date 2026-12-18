@@ -16,7 +16,6 @@ import type { User } from '@models/User';
 
 const originalFetch = globalThis.fetch;
 const ENV_KEYS = [
-  'OPENCODE_APIKEY2', 'OPENCODE_API_KEY', 'OPENCODE_ZEN_API_KEY',
   'OPENROUTER_APIKEY', 'OPENROUTER_API_KEY',
   'TEXT_AI_HEDGE_MS', 'TEXT_AI_RESERVE_AFTER_MS', 'TEXT_AI_TIMEOUT_MS'
 ] as const;
@@ -104,8 +103,7 @@ function chatResponse(content: string): Response {
 }
 
 describe('IA de texto com hedge', () => {
-  test('primária lenta não segura: a segunda entra em paralelo e responde', async () => {
-    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+  test('modelo lento não segura: o próximo entra em paralelo e responde', async () => {
     process.env.OPENROUTER_APIKEY = 'chave-teste-reserva';
     process.env.TEXT_AI_HEDGE_MS = '50';
     process.env.TEXT_AI_RESERVE_AFTER_MS = '5000';
@@ -113,7 +111,7 @@ describe('IA de texto com hedge', () => {
     globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
       const model = JSON.parse(String(init?.body)).model as string;
       models.push(model);
-      if (model === 'deepseek-v4.1-flash-free') {
+      if (model === 'Qwen3.5-9B') {
         await new Promise(resolve => setTimeout(resolve, 500));
         return chatResponse('lenta');
       }
@@ -124,14 +122,14 @@ describe('IA de texto com hedge', () => {
     const result = await askTextAi('pergunta de teste hedge');
     expect(result).toBe('rápida');
     expect(performance.now() - started).toBeLessThan(400);
-    // Reserva não foi chamada: hedge é só entre primárias.
+    // Fontes seguintes não foram chamadas: hedge é só entre modelos.
+    expect(models).not.toContain('openai');
     expect(models).not.toContain('openrouter/free');
   });
 
-  test('reserva entra na cauda longa e vence as primárias travadas', async () => {
-    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+  test('reserva entra na cauda longa e vence as fontes travadas', async () => {
     process.env.OPENROUTER_APIKEY = 'chave-teste-reserva';
-    process.env.TEXT_AI_HEDGE_MS = '5000';
+    process.env.TEXT_AI_HEDGE_MS = '50';
     process.env.TEXT_AI_RESERVE_AFTER_MS = '80';
     globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
       const model = JSON.parse(String(init?.body)).model as string;
@@ -146,8 +144,7 @@ describe('IA de texto com hedge', () => {
     expect(performance.now() - started).toBeLessThan(450);
   });
 
-  test('resumo de 9 mil caracteres é uma chamada só', async () => {
-    process.env.OPENCODE_APIKEY2 = 'chave-teste';
+  test('resumo de 9 mil caracteres é uma chamada só, sem chave', async () => {
     delete process.env.OPENROUTER_APIKEY;
     let calls = 0;
     globalThis.fetch = (async () => {

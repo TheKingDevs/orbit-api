@@ -4,54 +4,83 @@ import { DangerError, RateLimitError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 
-// IA de texto: cadeia de fontes gratuitas autenticadas, em ordem fixa.
-// A fonte primária oferece modelos gratuitos por tempo limitado; nem
-// todos servem para conteúdo de usuário (alguns usam os dados para
-// melhorar o modelo, outros são de teste e proíbem dado pessoal), por
-// isso só entram os modelos gratuitos com retenção zero documentada.
-// A fonte reserva usa um roteador que escolhe um modelo gratuito atual,
-// o que sobrevive à rotação da lista; o teto dela é por requisição
-// (por minuto e por dia, contando também tentativas que falham), então
-// ela é reserva de verdade: só é chamada quando a primária falha.
+// IA de texto: cadeia de fontes gratuitas, sem depender de chave.
+//
+// Ordem da cadeia (a primeira que responder vence):
+// 1. Fonte sem chave com vários modelos abertos, hospedada na Europa,
+//    que não usa o conteúdo enviado para treinar modelos. O acesso
+//    anônimo permite poucas chamadas por minuto por modelo, então o
+//    ritmo é controlado aqui: modelo que já atingiu o ritmo do minuto
+//    é pulado na hora, sem fazer o usuário esperar, e o próximo modelo
+//    (com ritmo próprio) assume.
+// 2. Fonte sem chave de um modelo só, bem mais escassa: uma chamada
+//    por vez, espaçamento longo entre chamadas e teto diário por rede.
+//    Ela só entra se o espaço estiver livre neste instante — nunca
+//    forma fila nem segura a resposta esperando o espaçamento.
+// 3. Reserva autenticada opcional, só se houver chave no ambiente.
+//    O teto dela conta também tentativas que falham, por isso ela é a
+//    última da cadeia: só é chamada quando as fontes sem chave falham
+//    ou a espera já passou do orçamento do perfil.
+//
+// Nenhuma fonte que registre o conteúdo do usuário ou o use para
+// treino/melhoria entra como caminho padrão.
 //
 // Proteções para não queimar cota nem travar o usuário:
 // - cache curto em memória e deduplicação de pedidos idênticos;
+// - ritmo local por modelo/fonte, respeitando os limites anônimos;
 // - fonte que responde limite entra em pausa respeitando o tempo de
 //   espera informado (com teto) e é pulada nas próximas chamadas;
-// - recusa de acesso (401/403) e modelo que saiu da lista gratuita
-//   (404/410) também pausam a fonte, mas não são limite de uso: o
-//   erro final só fala em limite quando alguma fonte respondeu limite
-//   de verdade. Misturar as causas fazia conta nova ver "limite
-//   atingido" por horas quando o problema era acesso/configuração;
-// - prazo total por chamada, repartido entre as fontes;
-// - se todas falharem, erro honesto (limite com tempo de espera real,
-//   indisponibilidade ou falta de configuração) — nunca texto inventado.
+// - recusa de acesso (401/403) e modelo que saiu do catálogo
+//   (400/404/410) também pausam a fonte, mas não são limite de uso;
+// - prazo total por chamada, repartido entre as fontes, com a próxima
+//   fonte entrando em paralelo se a atual demorar (hedge escalonado);
+// - resposta só com raciocínio é descartada, nunca entregue;
+// - se todas falharem, uma única mensagem profissional, com o tempo
+//   de espera real quando ele é conhecido — sem bastidor, sem texto
+//   inventado.
 //
-// Chaves são lidas do ambiente a cada chamada e nunca vão para log ou
-// resposta. Nenhum nome de serviço interno vai para o usuário.
+// A chave opcional da reserva é lida do ambiente a cada chamada e
+// nunca vai para log ou resposta. Nenhum nome de serviço interno vai
+// para o usuário.
 export type TextAiProfile = 'rapido' | 'equilibrado' | 'resumo';
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
 const COOLDOWN_MAX_MS = 6 * 60 * 60_000;
-// Recusa de acesso pausa por pouco tempo: se a chave for corrigida no
-// painel, a fonte volta a ser tentada sem esperar horas (o processo
-// não reinicia a cada ajuste de variável). Repetir a cada chamada só
-// geraria a mesma recusa e somaria latência.
+// Recusa de acesso pausa por pouco tempo: se o bloqueio for resolvido,
+// a fonte volta a ser tentada sem esperar horas. Repetir a cada
+// chamada só geraria a mesma recusa e somaria latência.
 const ACCESS_DENIED_COOLDOWN_MS = 15 * 60_000;
-// Modelo fora da lista gratuita: pausa maior, a lista roda devagar.
+// Modelo fora do catálogo: pausa maior, o catálogo roda devagar.
 const MODEL_GONE_COOLDOWN_MS = 30 * 60_000;
 // Reserva sem tempo de espera informado: pausa maior para não queimar
 // o teto diário dela com tentativas repetidas a cada minuto.
 const RESERVE_QUOTA_COOLDOWN_MS = 5 * 60_000;
 
+// Ritmo anônimo da primeira fonte: poucas chamadas por minuto por
+// modelo. Controlado localmente para pular o modelo cheio em vez de
+// gastar a chamada e receber recusa.
+const KEYLESS_A_LIMIT_PER_MINUTE = 2;
+const KEYLESS_A_WINDOW_MS = 60_000;
+
+// Ritmo anônimo da segunda fonte: uma chamada por vez, espaçamento
+// mínimo entre chamadas, teto diário por rede e teto de tamanho do
+// pedido. Sem espaço livre, ela é simplesmente pulada.
+const KEYLESS_B_SPACING_MS = 45_000;
+const KEYLESS_B_DAILY_LIMIT = 100;
+const KEYLESS_B_MAX_PROMPT_CHARS = 15_500;
+
+const UNAVAILABLE_MESSAGE =
+  'A IA de texto está temporariamente indisponível. Tente novamente em instantes.';
+
 interface TextSource {
   id: string;
   url: string;
   model: string;
-  apiKey: string;
-  reserve: boolean;
+  /** 0 = modelos sem chave, 1 = fonte escassa sem chave, 2 = reserva. */
+  stage: 0 | 1 | 2;
+  apiKey?: string;
   extraHeaders?: Record<string, string>;
 }
 
@@ -63,17 +92,8 @@ function envKey(...names: string[]): string | undefined {
   return undefined;
 }
 
-function primaryKey(): string | undefined {
-  return envKey('OPENCODE_APIKEY2', 'OPENCODE_API_KEY', 'OPENCODE_ZEN_API_KEY');
-}
-
 function reserveKey(): string | undefined {
   return envKey('OPENROUTER_APIKEY', 'OPENROUTER_API_KEY');
-}
-
-/** Há alguma chave configurada para a IA de texto? */
-export function hasTextAiKey(): boolean {
-  return Boolean(primaryKey() || reserveKey());
 }
 
 function textAiDeadlineMs(profile: TextAiProfile): number {
@@ -82,21 +102,23 @@ function textAiDeadlineMs(profile: TextAiProfile): number {
   return fromEnv ?? PROFILE_TIMING[profile].deadlineMs;
 }
 
-// Modelos gratuitos com retenção zero da fonte primária, por perfil:
-// "rapido" e "resumo" usam o modelo leve primeiro; "equilibrado" inverte
-// a ordem. A reserva é a mesma para todos os perfis.
-const PRIMARY_MODELS: Record<TextAiProfile, string[]> = {
-  rapido: ['deepseek-v4.1-flash-free', 'hy4-flash-free'],
-  equilibrado: ['hy4-flash-free', 'deepseek-v4.1-flash-free'],
-  resumo: ['deepseek-v4.1-flash-free', 'hy4-flash-free']
+// Modelos abertos da primeira fonte, por perfil: "rapido" e "resumo"
+// usam o modelo leve primeiro; "equilibrado" começa pelo maior. Cada
+// modelo tem ritmo anônimo próprio, então a lista também multiplica a
+// capacidade por minuto sem chave nenhuma.
+const KEYLESS_A_MODELS: Record<TextAiProfile, string[]> = {
+  rapido: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506', 'Meta-Llama-3_3-70B-Instruct', 'gemma-4-26b-a4b'],
+  equilibrado: ['Meta-Llama-3_3-70B-Instruct', 'Mistral-Small-3.2-24B-Instruct-2506', 'Qwen3.5-9B', 'gemma-4-26b-a4b'],
+  resumo: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506', 'Meta-Llama-3_3-70B-Instruct', 'gemma-4-26b-a4b']
 };
 
 /**
- * Ritmo por perfil. A segunda fonte primária entra em paralelo
- * (hedge) se a primeira não responder no prazo curto: a cauda lenta
- * de um modelo não segura a resposta. A reserva — que conta cada
- * tentativa na cota — só entra quando as primárias falham ou a espera
- * já passou do orçamento do perfil. Teto de saída menor no perfil
+ * Ritmo por perfil. O próximo modelo sem chave entra em paralelo
+ * (hedge escalonado) se o atual não responder no prazo curto: a cauda
+ * lenta de um modelo não segura a resposta, mas também não dispara
+ * todos os modelos de uma vez queimando o ritmo de cada um. As fontes
+ * seguintes só entram quando as anteriores falham ou a espera já
+ * passou do orçamento do perfil. Teto de saída menor no perfil
  * rápido/resumo: gerar menos texto é o que mais encurta a resposta.
  */
 interface ProfileTiming {
@@ -108,26 +130,25 @@ interface ProfileTiming {
   deadlineMs: number;
 }
 export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
-  rapido: { maxOutputTokens: 900, primaryAttemptMs: 6_500, hedgeMs: 2_000, reserveAfterMs: 6_000, reserveAttemptMs: 7_000, deadlineMs: 13_000 },
-  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 8_000, hedgeMs: 2_500, reserveAfterMs: 7_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
-  resumo: { maxOutputTokens: 600, primaryAttemptMs: 6_500, hedgeMs: 2_000, reserveAfterMs: 6_000, reserveAttemptMs: 7_000, deadlineMs: 13_000 }
+  rapido: { maxOutputTokens: 900, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
+  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 7_000, reserveAttemptMs: 9_000, deadlineMs: 18_000 },
+  resumo: { maxOutputTokens: 600, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 }
 };
 
 function buildSources(profile: TextAiProfile): TextSource[] {
-  const sources: TextSource[] = [];
+  const sources: TextSource[] = KEYLESS_A_MODELS[profile].map(model => ({
+    id: `keyless-a:${model}`,
+    url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    model,
+    stage: 0 as const
+  }));
 
-  const primary = primaryKey();
-  if (primary) {
-    for (const model of PRIMARY_MODELS[profile]) {
-      sources.push({
-        id: `primary:${model}`,
-        url: 'https://opencode.ai/inference/openai/v1/chat/completions',
-        model,
-        apiKey: primary,
-        reserve: false
-      });
-    }
-  }
+  sources.push({
+    id: 'keyless-b',
+    url: 'https://text.pollinations.ai/openai',
+    model: 'openai',
+    stage: 1
+  });
 
   const reserve = reserveKey();
   if (reserve) {
@@ -136,8 +157,8 @@ function buildSources(profile: TextAiProfile): TextSource[] {
       id: 'reserve:free-router',
       url: 'https://openrouter.ai/api/v1/chat/completions',
       model: 'openrouter/free',
+      stage: 2,
       apiKey: reserve,
-      reserve: true,
       extraHeaders: {
         'X-Title': 'Orbit API',
         ...(referer ? { 'HTTP-Referer': referer } : {})
@@ -155,9 +176,10 @@ function extractChatContent(data: unknown): string | undefined {
   const message = (choices[0] as Record<string, unknown> | null)?.message;
   if (!message || typeof message !== 'object') return undefined;
   const content = (message as Record<string, unknown>).content;
-  if (typeof content === 'string' && content.trim()) return content.trim();
-  if (Array.isArray(content)) {
-    const text = content
+  let text: string | undefined;
+  if (typeof content === 'string' && content.trim()) text = content.trim();
+  else if (Array.isArray(content)) {
+    const joined = content
       .map(part =>
         part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string'
           ? ((part as Record<string, unknown>).text as string)
@@ -165,9 +187,13 @@ function extractChatContent(data: unknown): string | undefined {
       )
       .join('')
       .trim();
-    if (text) return text;
+    if (joined) text = joined;
   }
-  return undefined;
+  if (!text) return undefined;
+  // Raciocínio embutido no conteúdo nunca vaza: remove o bloco e, se
+  // só havia raciocínio, a resposta conta como falha da fonte.
+  const withoutThinking = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return withoutThinking || undefined;
 }
 
 class SourceFailure extends Error {
@@ -214,7 +240,7 @@ async function askSource(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        Authorization: `Bearer ${source.apiKey}`,
+        ...(source.apiKey ? { Authorization: `Bearer ${source.apiKey}` } : {}),
         ...source.extraHeaders
       },
       body: JSON.stringify({
@@ -247,9 +273,9 @@ async function askSource(
 }
 
 // Pausa por fonte após limite/recusa, para as próximas chamadas pularem
-// direto para a reserva em vez de repetir a falha e queimar cota. O
-// motivo da pausa fica guardado: só pausa por limite conta como limite
-// no erro final.
+// direto para a próxima fonte em vez de repetir a falha e queimar
+// cota. O motivo da pausa fica guardado: só pausa por limite conta
+// como espera conhecida no erro final.
 type CooldownKind = 'quota' | 'access' | 'gone';
 interface Cooldown { until: number; kind: CooldownKind }
 const cooldownUntil = new Map<string, Cooldown>();
@@ -259,8 +285,21 @@ function cooldownFor(
   source: TextSource
 ): { ms: number; kind: CooldownKind } | undefined {
   if (failure.status === 429 || failure.status === 402) {
-    const fallback = source.reserve ? RESERVE_QUOTA_COOLDOWN_MS : 60_000;
-    return { ms: Math.min(failure.retryAfterMs ?? fallback, COOLDOWN_MAX_MS), kind: 'quota' };
+    const fallback =
+      source.stage === 2 ? RESERVE_QUOTA_COOLDOWN_MS
+      : source.stage === 1 ? KEYLESS_B_SPACING_MS
+      : KEYLESS_A_WINDOW_MS;
+    // O tempo informado nem sempre é confiável (já veio espera de
+    // semanas de fonte sem chave com a rede compartilhada saturada).
+    // O teto é por fonte: a de modelos se recupera em minutos e a
+    // escassa no máximo no dia seguinte, então pausar por horas só
+    // mataria a fonte depois que ela já voltou. Retentar após o teto
+    // custa uma recusa, não cota de resposta.
+    const cap =
+      source.stage === 0 ? 5 * 60_000
+      : source.stage === 1 ? 60 * 60_000
+      : COOLDOWN_MAX_MS;
+    return { ms: Math.min(failure.retryAfterMs ?? fallback, cap), kind: 'quota' };
   }
   if (failure.status === 401 || failure.status === 403) {
     return {
@@ -268,10 +307,45 @@ function cooldownFor(
       kind: 'access'
     };
   }
-  if (failure.status === 404 || failure.status === 410) {
+  if (failure.status === 400 || failure.status === 404 || failure.status === 410) {
     return { ms: MODEL_GONE_COOLDOWN_MS, kind: 'gone' };
   }
   return undefined;
+}
+
+// Ritmo local da primeira fonte: instantes das tentativas recentes por
+// modelo (tentativa conta, mesmo abortada — a fonte a viu).
+const keylessAAttempts = new Map<string, number[]>();
+
+// Espaço da segunda fonte: uma chamada por vez, espaçamento e teto
+// diário controlados aqui para nunca formar fila nem estourar o teto.
+const keylessBState = { busy: false, lastStartedAt: 0, day: '', count: 0 };
+
+function keylessBDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/**
+ * Tenta reservar o espaço da fonte escassa. Devolve 0 se reservou, ou
+ * quantos ms faltam para o próximo espaço (sem reservar nada).
+ */
+function claimKeylessB(prompt: string, now: number): number {
+  if (prompt.length > KEYLESS_B_MAX_PROMPT_CHARS) return Number.POSITIVE_INFINITY;
+  const day = keylessBDay(now);
+  if (keylessBState.day !== day) {
+    keylessBState.day = day;
+    keylessBState.count = 0;
+  }
+  if (keylessBState.count >= KEYLESS_B_DAILY_LIMIT) {
+    const midnightUtc = Date.parse(`${day}T00:00:00.000Z`) + 24 * 60 * 60_000;
+    return Math.max(1_000, midnightUtc - now);
+  }
+  const spacingWait = keylessBState.lastStartedAt + KEYLESS_B_SPACING_MS - now;
+  if (keylessBState.busy || spacingWait > 0) return Math.max(1_000, spacingWait);
+  keylessBState.busy = true;
+  keylessBState.lastStartedAt = now;
+  keylessBState.count += 1;
+  return 0;
 }
 
 interface CacheEntry {
@@ -295,10 +369,6 @@ interface AttemptOutcome {
 }
 
 async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<string> {
-  const allSources = buildSources(profile);
-  if (allSources.length === 0) {
-    throw new DangerError('A IA de texto não está configurada neste servidor.', 503);
-  }
   const timing = { ...PROFILE_TIMING[profile] };
   // Ajuste fino sem novo deploy (e prazos curtos em teste).
   const hedgeOverride = Number(process.env.TEXT_AI_HEDGE_MS);
@@ -307,40 +377,72 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   if (Number.isFinite(reserveOverride) && reserveOverride >= 0) timing.reserveAfterMs = reserveOverride;
   const startedAt = Date.now();
   const deadline = startedAt + textAiDeadlineMs(profile);
-  let sawQuotaLimit = false;
-  let sawAccessProblem = false;
-  let earliestRetryMs: number | undefined;
+  let earliestWaitMs: number | undefined;
 
-  const noteQuota = (retryMs: number | undefined) => {
-    sawQuotaLimit = true;
-    if (retryMs !== undefined) {
-      earliestRetryMs = earliestRetryMs === undefined ? retryMs : Math.min(earliestRetryMs, retryMs);
+  const noteWait = (waitMs: number | undefined) => {
+    if (waitMs !== undefined && Number.isFinite(waitMs) && waitMs > 0) {
+      const capped = Math.min(waitMs, COOLDOWN_MAX_MS);
+      earliestWaitMs = earliestWaitMs === undefined ? capped : Math.min(earliestWaitMs, capped);
     }
   };
 
-  const available = allSources.filter(source => {
-    const cooldown = cooldownUntil.get(source.id);
-    if (cooldown && cooldown.until > Date.now()) {
-      if (cooldown.kind === 'quota') noteQuota(cooldown.until - Date.now());
-      else sawAccessProblem = true;
-      return false;
-    }
-    return true;
-  });
-  const primaries = available.filter(source => !source.reserve);
-  const reserve = available.find(source => source.reserve);
+  const allSources = buildSources(profile);
+  const primaries = allSources.filter(source => source.stage === 0);
+  const fallbacks = allSources.filter(source => source.stage > 0);
 
   const controllers = new Map<string, AbortController>();
   const pending = new Map<string, Promise<AttemptOutcome>>();
   const launched = new Set<string>();
+  let primariesLaunched = 0;
   let primariesFailed = 0;
+  let fallbacksLaunched = 0;
 
-  const launch = (source: TextSource): void => {
-    if (launched.has(source.id)) return;
+  /**
+   * Verifica pausa/ritmo/espaço e registra a tentativa. Devolve false
+   * (sem chamar a rede) quando a fonte está pausada ou sem ritmo —
+   * nesse caso a espera conhecida fica anotada para o erro final.
+   */
+  const claim = (source: TextSource): boolean => {
+    const now = Date.now();
+    const cooldown = cooldownUntil.get(source.id);
+    if (cooldown && cooldown.until > now) {
+      if (cooldown.kind === 'quota') noteWait(cooldown.until - now);
+      return false;
+    }
+    if (source.stage === 0) {
+      const recent = (keylessAAttempts.get(source.model) ?? [])
+        .filter(at => now - at < KEYLESS_A_WINDOW_MS);
+      if (recent.length >= KEYLESS_A_LIMIT_PER_MINUTE) {
+        keylessAAttempts.set(source.model, recent);
+        noteWait(recent[0] + KEYLESS_A_WINDOW_MS - now);
+        return false;
+      }
+      recent.push(now);
+      keylessAAttempts.set(source.model, recent);
+    }
+    if (source.stage === 1) {
+      const waitMs = claimKeylessB(prompt, now);
+      if (waitMs > 0) {
+        noteWait(waitMs);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const launch = (source: TextSource): boolean => {
+    if (launched.has(source.id)) return false;
     launched.add(source.id);
+    if (source.stage === 0) primariesLaunched += 1;
+    else fallbacksLaunched += 1;
+    if (!claim(source)) {
+      // Pulada sem rede: conta como falha para a cadeia avançar já.
+      if (source.stage === 0) primariesFailed += 1;
+      return false;
+    }
     const controller = new AbortController();
     controllers.set(source.id, controller);
-    const attemptMs = source.reserve ? timing.reserveAttemptMs : timing.primaryAttemptMs;
+    const attemptMs = source.stage === 0 ? timing.primaryAttemptMs : timing.reserveAttemptMs;
     const budgetMs = Math.max(500, Math.min(attemptMs, deadline - Date.now()));
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -356,8 +458,28 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
         abortedByUs: controller.signal.aborted && !timedOut,
         timedOut
       }))
-      .finally(() => clearTimeout(timer));
+      .finally(() => {
+        clearTimeout(timer);
+        if (source.stage === 1) keylessBState.busy = false;
+      });
     pending.set(source.id, attempt);
+    return true;
+  };
+
+  const nextPrimary = (): TextSource | undefined =>
+    primaries.find(source => !launched.has(source.id));
+  const nextFallback = (): TextSource | undefined =>
+    fallbacks.find(source => !launched.has(source.id));
+
+  // Lança a próxima fonte da fila; se ela for pulada sem rede, avança
+  // para a seguinte na mesma hora (sem esperar hedge nem prazo).
+  const launchNextPrimary = (): void => {
+    let source = nextPrimary();
+    while (source && !launch(source)) source = nextPrimary();
+  };
+  const launchNextFallback = (): void => {
+    let source = nextFallback();
+    while (source && !launch(source)) source = nextFallback();
   };
 
   const abortOthers = (winnerId: string): void => {
@@ -367,19 +489,19 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   };
 
   try {
-    if (primaries.length > 0) launch(primaries[0]);
-    else if (reserve) launch(reserve);
+    launchNextPrimary();
+    if (pending.size === 0) launchNextFallback();
 
     while (pending.size > 0) {
       const now = Date.now();
       const elapsed = now - startedAt;
-      // Próximo evento programado: hedge da próxima primária, entrada
-      // da reserva ou o prazo total — o que vier primeiro.
+      // Próximo evento programado: hedge escalonado do próximo modelo,
+      // entrada da próxima fonte ou o prazo total — o que vier antes.
       const wakeups: number[] = [deadline - now];
-      const nextPrimary = primaries.find(source => !launched.has(source.id));
-      if (nextPrimary) wakeups.push(Math.max(0, timing.hedgeMs - elapsed));
-      if (reserve && !launched.has(reserve.id)) {
-        wakeups.push(Math.max(0, timing.reserveAfterMs - elapsed));
+      if (nextPrimary()) wakeups.push(Math.max(0, timing.hedgeMs * primariesLaunched - elapsed));
+      if (nextFallback()) {
+        const fallbackAt = timing.reserveAfterMs + timing.hedgeMs * fallbacksLaunched;
+        wakeups.push(Math.max(0, fallbackAt - elapsed));
       }
       const waitMs = Math.max(0, Math.min(...wakeups));
 
@@ -394,11 +516,16 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       if (outcome === undefined) {
         const elapsedNow = Date.now() - startedAt;
         if (Date.now() >= deadline) break;
-        const next = primaries.find(source => !launched.has(source.id));
-        if (next && elapsedNow >= timing.hedgeMs) launch(next);
-        if (reserve && !launched.has(reserve.id) && elapsedNow >= timing.reserveAfterMs) {
-          launch(reserve);
+        if (nextPrimary() && elapsedNow >= timing.hedgeMs * primariesLaunched) {
+          launchNextPrimary();
         }
+        if (
+          nextFallback() &&
+          elapsedNow >= timing.reserveAfterMs + timing.hedgeMs * fallbacksLaunched
+        ) {
+          launchNextFallback();
+        }
+        if (pending.size === 0) launchNextFallback();
         continue;
       }
 
@@ -414,40 +541,34 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       const pause = cooldownFor(failure, outcome.source);
       if (pause) {
         cooldownUntil.set(outcome.source.id, { until: Date.now() + pause.ms, kind: pause.kind });
-        if (pause.kind === 'quota') noteQuota(pause.ms);
-        else sawAccessProblem = true;
+        if (pause.kind === 'quota') noteWait(pause.ms);
       }
       Logger.warning(
         `Fonte de IA de texto indisponível (HTTP ${failure.status ?? 'rede'}); tentando a próxima.`,
         'IA'
       );
 
-      if (!outcome.source.reserve) {
+      if (outcome.source.stage === 0) {
         primariesFailed += 1;
-        // Falha rápida não espera o hedge: a próxima primária entra já.
-        const next = primaries.find(source => !launched.has(source.id));
-        if (next) launch(next);
-        // Reserva entra quando as primárias acabaram (falha ou pausa).
-        if (reserve && primariesFailed >= primaries.length) launch(reserve);
+        // Falha rápida não espera o hedge: o próximo modelo entra já.
+        launchNextPrimary();
+        // Fontes seguintes entram quando os modelos acabaram.
+        if (primariesFailed >= primaries.length) launchNextFallback();
+      } else {
+        launchNextFallback();
       }
+      if (pending.size === 0 && nextPrimary()) launchNextPrimary();
+      if (pending.size === 0) launchNextFallback();
     }
   } finally {
     abortOthers('');
   }
 
-  if (sawQuotaLimit) {
-    const retrySeconds = Math.max(1, Math.ceil((earliestRetryMs ?? 60_000) / 1_000));
-    throw new RateLimitError(
-      'O limite gratuito da IA de texto foi atingido. Tente novamente mais tarde.',
-      retrySeconds
-    );
+  if (earliestWaitMs !== undefined) {
+    const retrySeconds = Math.max(1, Math.ceil(earliestWaitMs / 1_000));
+    throw new RateLimitError(UNAVAILABLE_MESSAGE, retrySeconds);
   }
-  if (sawAccessProblem) {
-    // Acesso recusado ou modelo fora da lista: não é limite do usuário
-    // nem da conta dele. Mensagem simples, sem expor a fonte interna.
-    throw new DangerError('A IA de texto está indisponível no momento. Tente novamente mais tarde.', 503);
-  }
-  throw new DangerError('O serviço de IA está indisponível no momento.', 502);
+  throw new DangerError(UNAVAILABLE_MESSAGE, 503);
 }
 
 /** Pergunta à IA de texto e devolve só o texto da resposta. */
@@ -479,9 +600,14 @@ export async function askTextAi(
   return request;
 }
 
-/** Limpa cache/pausas entre testes. */
+/** Limpa cache/pausas/ritmo entre testes. */
 export function resetTextAiStateForTests(): void {
   answerCache.clear();
   inFlight.clear();
   cooldownUntil.clear();
+  keylessAAttempts.clear();
+  keylessBState.busy = false;
+  keylessBState.lastStartedAt = 0;
+  keylessBState.day = '';
+  keylessBState.count = 0;
 }

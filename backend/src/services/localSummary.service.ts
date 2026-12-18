@@ -133,14 +133,16 @@ function scoreSentences(sentences: string[]): ScoredSentence[] {
   });
 
   return sentences.map((text, index) => {
-    const positionBias = 1 - index / Math.max(total, 1); // abertura pesa mais
+    // Abertura pesa só um pouco: a cobertura do texto inteiro vem da
+    // seleção por segmentos, não de privilegiar o começo.
+    const positionBias = 1 - index / Math.max(total, 1);
     const hasNumber = /\d/.test(text) ? 0.05 : 0;
     const lengthPenalty = text.length > 320 ? 0.85 : text.length < 40 ? 0.8 : 1;
     return {
       index,
       text,
       tokens: tokenLists[index],
-      score: (centrality[index] * 2 + positionBias * 0.12 + hasNumber) * lengthPenalty
+      score: (centrality[index] * 2 + positionBias * 0.04 + hasNumber) * lengthPenalty
     };
   });
 }
@@ -171,12 +173,23 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
   const selected: ScoredSentence[] = [];
   const covered = new Set<string>();
 
-  // Seleção gulosa com penalidade de redundância: cada frase nova precisa
-  // trazer termos ainda não cobertos pelas já escolhidas.
-  while (selected.length < wanted) {
+  // Cobertura do texto inteiro: o conteúdo é dividido em tantos
+  // segmentos contíguos quantas frases o resumo terá (começo, meio e
+  // fim incluídos) e cada segmento entrega sua frase mais
+  // representativa, com penalidade para termos já cobertos pelos
+  // segmentos anteriores. Sem isso, o resumo virava só a abertura —
+  // o defeito visto no resumo de áudio, cuja transcrição concentra
+  // as ideias centrais ao longo de toda a fala.
+  for (let segment = 0; segment < wanted; segment += 1) {
+    // O último segmento é sempre o terço final: mesmo no resumo curto
+    // (2 frases), a conclusão entra — começo e fim, não começo e meio.
+    const from = segment === wanted - 1
+      ? Math.max(Math.floor((segment * scored.length) / wanted), Math.floor((2 * scored.length) / 3))
+      : Math.floor((segment * scored.length) / wanted);
+    const to = Math.max(from + 1, Math.floor(((segment + 1) * scored.length) / wanted));
     let best: ScoredSentence | undefined;
     let bestValue = -Infinity;
-    for (const candidate of scored) {
+    for (const candidate of scored.slice(from, to)) {
       if (selected.includes(candidate)) continue;
       const fresh = candidate.tokens.filter(token => !covered.has(token)).length;
       const novelty = candidate.tokens.length ? fresh / candidate.tokens.length : 0;
@@ -192,15 +205,19 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
   }
 
   selected.sort((a, b) => a.index - b.index);
+  // Tamanho respeitado sem perder o fim: se estourar o teto, saem as
+  // frases de menor relevância do meio; a primeira e a última ficam.
   const limit = MAX_SUMMARY_CHARS[options.length];
-  const kept: string[] = [];
-  let chars = 0;
-  for (const sentence of selected) {
-    if (kept.length > 0 && chars + sentence.text.length > limit) continue;
-    kept.push(sentence.text);
-    chars += sentence.text.length + 1;
+  const kept = [...selected];
+  const totalChars = () => kept.reduce((sum, sentence) => sum + sentence.text.length + 1, 0);
+  while (kept.length > 2 && totalChars() > limit) {
+    let worstAt = 1;
+    for (let i = 1; i < kept.length - 1; i += 1) {
+      if (kept[i].score < kept[worstAt].score) worstAt = i;
+    }
+    kept.splice(worstAt, 1);
   }
-  return format(kept.length ? kept : [selected[0].text], options);
+  return format(kept.map(sentence => sentence.text), options);
 }
 
 function format(sentences: string[], options: SummarizeOptions): string {
