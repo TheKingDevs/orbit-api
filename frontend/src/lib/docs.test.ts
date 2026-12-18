@@ -104,6 +104,15 @@ describe("catálogo: mesmo recurso com tipo unificado, recurso próprio separado
     assert.equal(resolveDoc(["downloads", "nao-existe"]), undefined);
   });
 
+  test("Spotify aceita link ou nome: nenhum dos dois é obrigatório sozinho", () => {
+    const spotify = DOCS.find((doc) => doc.slug.join("/") === "downloads/spotify");
+    assert.ok(spotify);
+    const url = spotify.params.find((param) => param.name === "url");
+    const name = spotify.params.find((param) => param.name === "name");
+    assert.equal(url?.required, false);
+    assert.equal(name?.required, false);
+  });
+
   test("nenhum endereço de tipo se repete no catálogo", () => {
     const paths = DOCS.flatMap((doc) =>
       doc.variants ? doc.variants.map((variant) => variant.path) : [doc.path]

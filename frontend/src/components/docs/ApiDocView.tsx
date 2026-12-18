@@ -3,7 +3,6 @@
 import Image from "next/image";
 import {
   useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
   type InputHTMLAttributes
@@ -12,7 +11,13 @@ import { useAuth } from "@lib/auth/AuthProvider";
 import { useApiKey } from "@lib/auth/useApiKey";
 import { effectiveDoc, type ApiDoc, type DocParam, type DocPlayground } from "@lib/docs";
 import { Icon, type IconName } from "@components/dashboard/icons";
-import ApiPreview from "@components/docs/ApiPreview";
+import ApiPreview, { previewStateKey } from "@components/docs/ApiPreview";
+import {
+  peekPreviewState,
+  previewEntry,
+  recallExampleValues,
+  usePreviewState
+} from "@lib/previewState";
 
 const SAMPLE_VALUES: Record<string, string> = {
   url: "https://exemplo.com/conteudo",
@@ -169,10 +174,28 @@ function buildExample(
   // a pessoa preencheu, em todos os recursos, não só no catálogo.
   previewValues?: Record<string, string> | null
 ): string {
+  // Modo por nome: recurso com link e nome alternativos (Spotify)
+  // e o link limpo no formulário — o exemplo segue pelo nome e não
+  // inventa um link genérico para acompanhar.
+  const nameMode = Boolean(
+    previewValues &&
+      "url" in previewValues &&
+      "name" in previewValues &&
+      !previewValues.url?.trim()
+  );
   const fieldValue = (param: DocParam): string | null => {
+    if (nameMode && param.name === "url") return null;
     if (previewValues && param.name in previewValues) {
       const current = previewValues[param.name]?.trim() ?? "";
-      return current || (param.required ? sampleValue(param) : null);
+      if (current) return current;
+      if (nameMode && param.name === "name") {
+        return doc.example?.name ?? "Shape of You";
+      }
+      // Campo obrigatório limpo: o exemplo volta ao valor real do
+      // catálogo deste recurso, nunca a um endereço genérico.
+      return param.required
+        ? (doc.example?.[param.name] ?? sampleValue(param))
+        : null;
     }
     const example = doc.example?.[param.name];
     return example ?? (param.required ? sampleValue(param) : null);
@@ -270,7 +293,16 @@ function buildExample(
                   '      type: "download",',
                   `      platform: ${JSON.stringify(current.platform || "play_audio")},`,
                   ...(current.url ? [`      url: ${JSON.stringify(current.url)},`] : []),
-                  ...(current.name && (!current.url || current.platform === "spotify") ? [`      name: ${JSON.stringify(current.name)},`] : []),
+                  // Sem link, Spotify e Play seguem pelo nome: com o
+                  // nome também limpo, o exemplo mostra o modo por
+                  // nome com um nome de exemplo, sem link inventado.
+                  ...(current.name && (!current.url || current.platform === "spotify")
+                    ? [`      name: ${JSON.stringify(current.name)},`]
+                    : !current.url &&
+                        (current.platform === "spotify" ||
+                          current.platform?.startsWith("play_"))
+                      ? ['      name: "Shape of You",']
+                      : []),
                   ...(current.mediaType ? [`      mediaType: ${JSON.stringify(current.mediaType)},`] : []),
                   ...(current.quality ? [`      quality: ${JSON.stringify(current.quality)},`] : [])
                 ]),
@@ -508,7 +540,14 @@ export default function ApiDocView({
   doc: ApiDoc;
   initialVariantId?: string;
 }) {
-  const [variantId, setVariantId] = useState<string | undefined>(initialVariantId);
+  // Tipo escolhido lembrado ao navegar e voltar pelo menu (sem o
+  // parâmetro na URL); endereço com tipo explícito sempre manda.
+  const variantKey = `doc-variant:${baseDoc.slug.join("/")}`;
+  const [variantId, setVariantId] = useState<string | undefined>(
+    () =>
+      initialVariantId ??
+      peekPreviewState<{ variantId?: string }>(variantKey)?.variantId
+  );
   const doc = effectiveDoc(baseDoc, variantId);
   const { user } = useAuth();
   const { apiKey } = useApiKey();
@@ -516,27 +555,56 @@ export default function ApiDocView({
   const origin = process.env.NEXT_PUBLIC_API_URL || browserOrigin;
   const [revealedToken, setRevealedToken] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(Boolean(doc.playground));
-  const [previewError, setPreviewError] = useState(false);
-  const [previewValues, setPreviewValues] = useState<Record<string, string> | null>(null);
-  const [playgroundError, setPlaygroundError] = useState<string | null>(null);
-  const autoPreview = useRef(false);
-
-  const defaultUsername = user?.name?.trim() || user?.email?.split("@")[0] || "Orbit";
-  const [values, setValues] = useState<PlaygroundValues>(() =>
-    playgroundDefaults(doc.playground ?? "welcome", defaultUsername)
+  // Exemplo já nasce acompanhando o formulário preservado da prévia.
+  const [previewValues, setPreviewValues] = useState<Record<string, string> | null>(
+    () => recallExampleValues(previewStateKey(doc))
   );
 
-  useEffect(() => {
-    if (!doc.playground || autoPreview.current) return;
+  const defaultUsername = user?.name?.trim() || user?.email?.split("@")[0] || "Orbit";
+  // Formulário e resultado de canvas/sticker no registro da prévia:
+  // navegar e voltar mantém os campos e a imagem gerada.
+  const [playground, updatePlayground] = usePreviewState(
+    `playground:${baseDoc.slug.join("/")}:${doc.variantId ?? ""}`,
+    () => ({
+      values: playgroundDefaults(doc.playground ?? "welcome", defaultUsername),
+      previewSrc: null as string | null,
+      previewLoading: Boolean(doc.playground),
+      previewError: false,
+      playgroundError: null as string | null,
+      started: false
+    })
+  );
+  const { values, previewSrc, previewLoading, previewError, playgroundError } =
+    playground;
+  const setValues = (
+    next: PlaygroundValues | ((current: PlaygroundValues) => PlaygroundValues)
+  ) =>
+    updatePlayground((current) => ({
+      values: typeof next === "function" ? next(current.values) : next
+    }));
+  const setPreviewSrc = (previewSrc: string | null) =>
+    updatePlayground({ previewSrc });
+  const setPreviewLoading = (previewLoading: boolean) =>
+    updatePlayground({ previewLoading });
+  const setPreviewError = (previewError: boolean) =>
+    updatePlayground({ previewError });
+  const setPlaygroundError = (playgroundError: string | null) =>
+    updatePlayground({ playgroundError });
 
-    autoPreview.current = true;
+  useEffect(() => {
+    if (!doc.playground || playground.started) return;
+
     const defaults = playgroundDefaults(doc.playground, defaultUsername);
-    setPreviewError(false);
-    setPreviewLoading(true);
-    setPreviewSrc(buildPreviewUrl(doc.playground, defaults));
-  }, [doc.playground, defaultUsername]);
+    updatePlayground({
+      started: true,
+      previewError: false,
+      previewLoading: true,
+      previewSrc: buildPreviewUrl(doc.playground, defaults)
+    });
+    // Só a primeira abertura gera a prévia automática; voltar para a
+    // página mostra a que já estava na tela.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.playground, playground.started]);
 
   const stickerPreview = isStickerPlayground(doc.playground);
   const canGenerate = doc.playground
@@ -558,21 +626,18 @@ export default function ApiDocView({
   function changeVariant(nextVariantId: string) {
     if (nextVariantId === doc.variantId) return;
     setVariantId(nextVariantId);
+    previewEntry<{ variantId?: string }>(variantKey, () => ({})).set({
+      variantId: nextVariantId
+    });
 
     const url = new URL(window.location.href);
     url.searchParams.set("tipo", nextVariantId);
     window.history.replaceState(null, "", url);
 
-    setPreviewValues(null);
-    setPlaygroundError(null);
+    // Cada tipo tem seu formulário preservado; o exemplo acompanha
+    // o tipo escolhido, não volta ao catálogo.
     const nextDoc = effectiveDoc(baseDoc, nextVariantId);
-    if (nextDoc.playground) {
-      const defaults = playgroundDefaults(nextDoc.playground, defaultUsername);
-      setValues(defaults);
-      setPreviewError(false);
-      setPreviewLoading(true);
-      setPreviewSrc(buildPreviewUrl(nextDoc.playground, defaults));
-    }
+    setPreviewValues(recallExampleValues(previewStateKey(nextDoc)));
   }
 
   function updateValue<K extends keyof PlaygroundValues>(
