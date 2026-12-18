@@ -33,7 +33,12 @@ export const NEWS: NewsEntry[] = [
       "**Trabalhos**: documentação completa de criar, listar, consultar e cancelar.",
       "**IA de texto**: volta a responder, sem precisar de chave.",
       "**Resumo de áudio**: resume de verdade, cobrindo começo, meio e fim.",
-      "**Play**: reaproveita a mesma busca da pesquisa e responde mais rápido."
+      "**Play**: reaproveita a mesma busca da pesquisa e responde mais rápido.",
+      "**YTDL e Play** aceitam **quality**: altura do vídeo ou bitrate do MP3, também nos trabalhos.",
+      "**Pré-visualização** com todos os campos documentados, exemplo de código acompanhando o que você preenche e botão para baixar o resultado dos cartões e stickers.",
+      "**Trabalhos** também criam transcrição e resumo de áudio pela página, e a lista mostra o estado real.",
+      "**Saldo** do painel atualiza ao voltar para a página e depois de cada execução.",
+      "Mensagens de erro simples em português, citando o recurso certo."
     ]
   },
   {
