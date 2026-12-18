@@ -15,6 +15,25 @@ export interface NewsEntry {
 // endpoint ou recurso em destaque leve na página de novidades.
 export const NEWS: NewsEntry[] = [
   {
+    date: "18 de dezembro de 2026",
+    dateTime: "2026-12-18",
+    version: "2.6.1",
+    title: "Menu em um item só e parâmetros como documentado",
+    summary:
+      "Recursos parecidos juntos no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
+    items: [
+      "**Menu unificado**: TikTok, Play, download direto, busca, áudio, cartões e stickers em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
+      "**Instagram**: reel pedido como vídeo não é mais confundido com imagem; tipo incompatível continua dizendo qual tipo usar.",
+      "**Parâmetros fora da faixa** (efeitos de imagem, nome de busca, fonte do sticker) agora respondem erro simples em vez de ajuste silencioso.",
+      "**Sticker parado** não aceita efeito, duração nem fps: o erro aponta o sticker animado, onde eles funcionam.",
+      "**Cartões**: avatar ou fundo que não carrega responde erro simples, sem trocar a imagem em silêncio.",
+      "**Downloads** aceitam os parâmetros na URL ou no corpo da requisição, do mesmo jeito em todos.",
+      "**Busca do YouTube** aceita **limit** de 1 a 50 para escolher quantos vídeos voltar.",
+      "**Resumo** declara o idioma real do texto entregue.",
+      "**Trabalhos**: documentação completa de criar, listar, consultar e cancelar."
+    ]
+  },
+  {
     date: "12 de dezembro de 2026",
     dateTime: "2026-12-12",
     version: "2.6.0",

@@ -50,6 +50,28 @@ function tokenize(sentence: string): string[] {
     .filter(word => word.length > 2 && !STOPWORDS.has(word));
 }
 
+const PT_MARKERS = new Set(['de', 'que', 'não', 'para', 'com', 'uma', 'os', 'das', 'dos', 'em', 'por', 'mais', 'como', 'foi', 'são', 'ao', 'ele', 'ela', 'seu', 'sua', 'também', 'já', 'muito', 'sobre', 'entre', 'depois', 'antes', 'porque', 'quando', 'onde']);
+const EN_MARKERS = new Set(['the', 'and', 'of', 'to', 'in', 'is', 'are', 'was', 'were', 'for', 'with', 'that', 'this', 'from', 'have', 'has', 'not', 'but', 'they', 'their', 'which', 'when', 'where', 'because', 'about', 'after', 'before', 'more', 'also', 'into']);
+
+/**
+ * Idioma provável do texto (pt/en) pelas palavras mais comuns.
+ * Sem sinal claro devolve 'auto': melhor não afirmar idioma do que
+ * declarar um que o resumo não tem.
+ */
+export function detectSummaryLanguage(text: string): 'pt' | 'en' | 'auto' {
+  const words = text.toLowerCase().match(/[\p{L}]+/gu) ?? [];
+  let pt = 0;
+  let en = 0;
+  for (const word of words) {
+    if (PT_MARKERS.has(word)) pt += 1;
+    if (EN_MARKERS.has(word)) en += 1;
+  }
+  if (pt === 0 && en === 0) return 'auto';
+  if (pt >= en * 1.5) return 'pt';
+  if (en >= pt * 1.5) return 'en';
+  return pt > en ? 'pt' : en > pt ? 'en' : 'auto';
+}
+
 export function splitSentences(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];

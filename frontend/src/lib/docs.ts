@@ -82,7 +82,7 @@ function canvasCardDoc(
     section: "Canvas",
     title,
     description,
-    method: "GET",
+    method: "GET/POST",
     path: `/api/canvas/${slug}`,
     cost: "1 request",
     playground: slug,
@@ -125,133 +125,114 @@ function canvasCardDoc(
         type: "link",
         required: false,
         description:
-          "URL pública do avatar. Sem ela, usa a inicial do nome."
+          "URL pública do avatar. Sem ela, usa a inicial do nome; se o link não carregar, a resposta é erro simples."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
         description:
-          "URL pública do fundo."
+          "URL pública do fundo. Se o link não carregar, a resposta é erro simples."
       }
     ]
   };
 }
 
-const TTP_PARAMS: DocParam[] = [
-  TOKEN_PARAM,
-  {
-    name: "text",
-    type: "text",
-    required: true,
-    description: "Texto do sticker."
-  },
-  {
-    name: "textColor",
-    type: "text",
-    required: false,
-    description: "Cor do texto. Padrão: #ffffff."
-  },
-  {
-    name: "backgroundColor",
-    type: "text",
-    required: false,
-    description: "Cor de fundo. Padrão: #0f172a."
-  },
-  {
-    name: "position",
-    type: "text",
-    required: false,
-    description: "Alinhamento: left, center ou right. Padrão: center."
-  },
-  {
-    name: "fontSize",
-    type: "number",
-    required: false,
-    description: "Tamanho da fonte entre 16 e 120. Padrão: 72."
-  },
-  {
-    name: "effect",
-    type: "text",
-    required: false,
-    description: "Efeito: pulse, wave, typing, rainbow, glow ou zoomin. Padrão: pulse."
-  },
-  {
-    name: "duration",
-    type: "number",
-    required: false,
-    description: "Duração da animação em segundos (1 a 8). Padrão: 3."
-  },
-  {
-    name: "fps",
-    type: "number",
-    required: false,
-    description: "Quadros por segundo (5 a 20). Padrão: 12."
+function stickerParams(defaults: {
+  textColor: string;
+  backgroundColor: string;
+  position: string;
+  animated: boolean;
+  effectDefault?: string;
+}): DocParam[] {
+  const params: DocParam[] = [
+    TOKEN_PARAM,
+    {
+      name: "text",
+      type: "text",
+      required: true,
+      description: "Texto do sticker."
+    },
+    {
+      name: "textColor",
+      type: "text",
+      required: false,
+      description: `Cor do texto. Padrão: ${defaults.textColor}.`
+    },
+    {
+      name: "backgroundColor",
+      type: "text",
+      required: false,
+      description: `Cor de fundo. Padrão: ${defaults.backgroundColor}.`
+    },
+    {
+      name: "position",
+      type: "text",
+      required: false,
+      description: `Alinhamento: left, center ou right. Padrão: ${defaults.position}.`
+    },
+    {
+      name: "fontSize",
+      type: "number",
+      required: false,
+      description: "Tamanho da fonte entre 16 e 110. Padrão: 72."
+    }
+  ];
+  // Efeito, duração e fps só existem no sticker animado: no parado
+  // eles não aparecem aqui e, se enviados, a resposta é erro simples
+  // apontando o recurso animado.
+  if (defaults.animated) {
+    params.push(
+      {
+        name: "effect",
+        type: "text",
+        required: false,
+        description: `Efeito: pulse, wave, typing, rainbow, glow ou zoomin. Padrão: ${defaults.effectDefault ?? "pulse"}.`
+      },
+      {
+        name: "duration",
+        type: "number",
+        required: false,
+        description: "Duração da animação em segundos (1 a 8). Padrão: 3."
+      },
+      {
+        name: "fps",
+        type: "number",
+        required: false,
+        description: "Quadros por segundo (5 a 20). Padrão: 12."
+      }
+    );
   }
-];
+  return params;
+}
 
+const TTP_PARAMS = stickerParams({
+  textColor: "#ffffff",
+  backgroundColor: "#0f172a",
+  position: "center",
+  animated: false
+});
+const ATTP_PARAMS = stickerParams({
+  textColor: "#ffffff",
+  backgroundColor: "#0f172a",
+  position: "center",
+  animated: true
+});
 // Brat e Abrat usam os mesmos parâmetros de TTP/ATTP, mas com padrões
 // próprios: texto preto sobre fundo branco, alinhado à esquerda.
-const BRAT_PARAMS: DocParam[] = [
-  TOKEN_PARAM,
-  {
-    name: "text",
-    type: "text",
-    required: true,
-    description: "Texto do sticker."
-  },
-  {
-    name: "textColor",
-    type: "text",
-    required: false,
-    description: "Cor do texto. Padrão: #000000."
-  },
-  {
-    name: "backgroundColor",
-    type: "text",
-    required: false,
-    description: "Cor de fundo. Padrão: #ffffff."
-  },
-  {
-    name: "position",
-    type: "text",
-    required: false,
-    description: "Alinhamento: left, center ou right. Padrão: left."
-  },
-  {
-    name: "fontSize",
-    type: "number",
-    required: false,
-    description: "Tamanho da fonte entre 16 e 120. Padrão: 72."
-  },
-  {
-    name: "effect",
-    type: "text",
-    required: false,
-    description: "Efeito: pulse, wave, typing, rainbow, glow ou zoomin. Padrão: pulse."
-  },
-  {
-    name: "duration",
-    type: "number",
-    required: false,
-    description: "Duração da animação em segundos (1 a 8). Padrão: 3."
-  },
-  {
-    name: "fps",
-    type: "number",
-    required: false,
-    description: "Quadros por segundo (5 a 20). Padrão: 12."
-  }
-];
-
-const ABRAT_PARAMS: DocParam[] = BRAT_PARAMS.map((param) =>
-  param.name === "effect"
-    ? {
-        ...param,
-        description: "Efeito: pulse, wave, typing, rainbow, glow ou zoomin. Padrão: zoomin."
-      }
-    : param
-);
+const BRAT_PARAMS = stickerParams({
+  textColor: "#000000",
+  backgroundColor: "#ffffff",
+  position: "left",
+  animated: false
+});
+const ABRAT_PARAMS = stickerParams({
+  textColor: "#000000",
+  backgroundColor: "#ffffff",
+  position: "left",
+  animated: true,
+  effectDefault: "zoomin"
+});
 
 function ttpDoc(
   section: "Canvas" | "Stickers",
@@ -262,13 +243,19 @@ function ttpDoc(
   playground?: DocPlayground
 ): ApiDoc {
   const params =
-    slug === "brat" ? BRAT_PARAMS : slug === "abrat" ? ABRAT_PARAMS : TTP_PARAMS;
+    slug === "brat"
+      ? BRAT_PARAMS
+      : slug === "abrat"
+        ? ABRAT_PARAMS
+        : slug === "attp"
+          ? ATTP_PARAMS
+          : TTP_PARAMS;
   return {
     slug: [section === "Canvas" ? "canvas" : "stickers", slug],
     section,
     title,
     description,
-    method: "GET",
+    method: "GET/POST",
     path,
     cost: "1 request",
     playground,
@@ -439,7 +426,7 @@ export const DOCS: ApiDoc[] = [
         type: "text",
         required: false,
         description:
-          "invert, blur, mirror, circle, gray, pixel ou upscale; aceita vários por vírgula."
+          "invert, blur, mirror, circle, gray, pixel ou upscale; aceita vários por vírgula. circle recorta um quadrado com o círculo no centro; pixel reduz a imagem em blocos."
       },
       {
         name: "format",
@@ -451,25 +438,25 @@ export const DOCS: ApiDoc[] = [
         name: "size",
         type: "number",
         required: false,
-        description: "Tamanho máximo da imagem entre 16 e 2048."
+        description: "Lado final da imagem, entre 16 e 2048: a saída é exatamente size×size, com a imagem centralizada sem distorcer."
       },
       {
         name: "blurRadius",
         type: "number",
         required: false,
-        description: "Raio do desfoque (0.1 a 50). Padrão: 8."
+        description: "Raio do desfoque (0.1 a 50). Padrão: 8. Fora da faixa é erro."
       },
       {
         name: "pixelSize",
         type: "number",
         required: false,
-        description: "Tamanho do bloco do pixel (2 a 128). Padrão: 16."
+        description: "Tamanho do bloco do pixel (2 a 128). Padrão: 16. A imagem final fica menor, na proporção do bloco."
       },
       {
         name: "upscaleFactor",
         type: "number",
         required: false,
-        description: "Fator de ampliação (1.1 a 4). Padrão: 2."
+        description: "Fator de ampliação (1.1 a 4). Padrão: 2. Fora da faixa é erro."
       },
       {
         name: "mirrorDirection",
@@ -543,6 +530,7 @@ export const DOCS: ApiDoc[] = [
     ],
     {
       preview: "media",
+      method: "GET/POST",
       example: {
         url: "https://www.instagram.com/reel/DWK3Ku9jDpZ/",
         type: "video"
@@ -555,7 +543,7 @@ export const DOCS: ApiDoc[] = [
     title: "Pinterest",
     description:
       "Baixa imagem, GIF ou vídeo de um pin do Pinterest.",
-    method: "GET",
+    method: "GET/POST",
     path: "/api/download/pinterest",
     cost: "1 request",
     preview: "pinterest",
@@ -601,6 +589,7 @@ export const DOCS: ApiDoc[] = [
           ],
           {
             preview: "media",
+            method: "GET/POST",
             includeUrl: false,
             example: { name: "Shape of You" }
           }
@@ -624,6 +613,7 @@ export const DOCS: ApiDoc[] = [
           ],
           {
             preview: "media",
+            method: "GET/POST",
             includeUrl: false,
             example: { name: "Vídeo de gatos" }
           }
@@ -642,7 +632,7 @@ export const DOCS: ApiDoc[] = [
         id: "audio",
         label: "Áudio",
         description: "Baixa o áudio de um vídeo do YouTube.",
-        method: "GET",
+        method: "GET/POST",
         path: "/api/download/ytdl_audio",
         preview: "media",
         example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
@@ -660,7 +650,7 @@ export const DOCS: ApiDoc[] = [
         id: "video",
         label: "Vídeo",
         description: "Baixa um vídeo do YouTube em MP4.",
-        method: "GET",
+        method: "GET/POST",
         path: "/api/download/ytdl_video",
         preview: "media",
         example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
@@ -694,6 +684,7 @@ export const DOCS: ApiDoc[] = [
           [],
           {
             preview: "media",
+            method: "GET/POST",
             example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
           }
         )
@@ -709,6 +700,7 @@ export const DOCS: ApiDoc[] = [
           [],
           {
             preview: "media",
+            method: "GET/POST",
             example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
           }
         )
@@ -772,7 +764,7 @@ export const DOCS: ApiDoc[] = [
         name: "name",
         type: "text",
         required: false,
-        description: "Nome da música, se não tiver o link."
+        description: "Nome da música, se não tiver o link (máx. 500 caracteres)."
       }
     ],
     {
@@ -922,7 +914,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento.",
+      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento. Criar: POST /api/jobs. Listar os seus: GET /api/jobs (aceita ?limit= de 1 a 50, padrão 20). Consultar um: GET /api/jobs/:id. Cancelar: DELETE /api/jobs/:id. Só criar consome requisição.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request ao criar",
@@ -933,19 +925,22 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image, download, transcription ou audio-summary." },
+      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image (alias image-generation), download, transcription (alias transcribe) ou audio-summary (aliases audio-summarize e summarize-audio)." },
       { name: "file", type: "file", required: false, description: "Áudio ou vídeo (máx. 50 MB), para transcription e audio-summary." },
       { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
+      { name: "style", type: "text", required: false, description: "Resumo de áudio: paragraph ou bullets. Padrão: paragraph." },
+      { name: "length", type: "text", required: false, description: "Resumo de áudio: short, medium ou detailed. Padrão: medium." },
       { name: "prompt", type: "text", required: false, description: "Descrição da imagem (type image)." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
       { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem." },
       { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo." },
+      { name: "params", type: "object", required: false, description: "Imagem: ajustes agrupados {width, height, seed, model}." },
       { name: "platform", type: "text", required: false, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive." },
       { name: "url", type: "text", required: false, description: "Link da mídia." },
-      { name: "mediaType", type: "text", required: false, description: "Tipo da mídia: image, video, gif, album ou auto." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo." },
-      { name: "limit", type: "number", required: false, description: "Quantos trabalhos listar (1 a 50). Padrão: 20." }
+      { name: "mediaType", type: "text", required: false, description: "Tipo da mídia quando a plataforma tem mais de um. Padrão por plataforma: instagram video (image, video, album), pinterest image (image, gif, video), facebook video (video, image), threads e twitter auto (auto, video, image)." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play e spotify, máx. 500 caracteres)." },
+      { name: "limit", type: "number", required: false, description: "Só na listagem GET /api/jobs?limit=: quantos trabalhos listar (1 a 50). Padrão: 20. Não vai no POST de criação." }
     ]
   },
   {
@@ -964,7 +959,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Rotacionar chave de API",
     description:
-      "Gera uma chave nova e revoga a anterior.",
+      "Gera uma chave nova e revoga a anterior. Exige estar logado no painel (sessão da conta); só a chave de API não rotaciona.",
     method: "POST",
     path: "/api/user/key/rotate",
     cost: "0 requests",
@@ -1039,7 +1034,7 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "text", type: "text", required: true, description: "Texto para resumir (máx. 10.000 caracteres)." },
-      { name: "language", type: "text", required: false, description: "Idioma: auto, pt ou en. Padrão: auto." },
+      { name: "language", type: "text", required: false, description: "Idioma do resumo: auto, pt ou en. Padrão: auto. Se o resumo for gerado no servidor, ele mantém o idioma do texto e o campo language da resposta diz o idioma real." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
     ]
@@ -1066,6 +1061,12 @@ export const DOCS: ApiDoc[] = [
             type: "text",
             required: true,
             description: "Termo de pesquisa."
+          },
+          {
+            name: "limit",
+            type: "number",
+            required: false,
+            description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
           }
         ]
       },
@@ -1084,6 +1085,12 @@ export const DOCS: ApiDoc[] = [
             type: "text",
             required: true,
             description: "Termo de pesquisa."
+          },
+          {
+            name: "limit",
+            type: "number",
+            required: false,
+            description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
           }
         ]
       }

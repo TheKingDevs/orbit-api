@@ -3,16 +3,15 @@ import { ValidatorUtil } from '@utils/validator.util';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { InvalidParameterError, WarningError } from '@errors/index';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
+import { assertReadMethod, readRequestParam } from '@utils/request.util';
 
 const downloaderService = new DownloaderService();
 
 export async function downloadPinterestRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
   authMiddleware(req);
 
-  const search = url.searchParams.get('query') ||
-    url.searchParams.get('q') ||
-    url.searchParams.get('search') ||
-    url.searchParams.get('termo');
+  const search = await readRequestParam(req, url, ['query', 'q', 'search', 'termo']);
 
   if (search && search.trim()) {
     // A busca de pins por termo dependia de um serviço externo pago e não
@@ -24,8 +23,8 @@ export async function downloadPinterestRoute(req: Request, url: URL): Promise<Re
     );
   }
 
-  const mediaUrl = url.searchParams.get('url') || url.searchParams.get('URL');
-  const typeParam = url.searchParams.get('type') || 'image';
+  const mediaUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
+  const typeParam = (await readRequestParam(req, url, ['type'])) || 'image';
 
   if (!['image', 'gif', 'video'].includes(typeParam)) {
     throw new InvalidParameterError("O parâmetro 'type' é obrigatório para o Pinterest e deve ser: 'image', 'gif' ou 'video'. Exemplo: ?type=image");

@@ -145,10 +145,11 @@ function buildPreviewUrl(kind: PlaygroundKind, values: PlaygroundValues): string
   params.set("backgroundColor", values.backgroundColor);
   params.set("textColor", values.textColor);
   params.set("position", values.position);
-  if (values.effect.trim()) params.set("effect", values.effect.trim());
+  const animated = kind === "attp" || kind === "abrat";
+  if (animated && values.effect.trim()) params.set("effect", values.effect.trim());
   if (values.fontSize.trim()) params.set("fontSize", values.fontSize.trim());
-  if (values.duration.trim()) params.set("duration", values.duration.trim());
-  if (values.fps.trim()) params.set("fps", values.fps.trim());
+  if (animated && values.duration.trim()) params.set("duration", values.duration.trim());
+  if (animated && values.fps.trim()) params.set("fps", values.fps.trim());
   params.set("preview", "docs");
   params.set("_ts", String(Date.now()));
 
@@ -185,10 +186,11 @@ function buildExample(
       query.set("backgroundColor", values.backgroundColor);
       query.set("textColor", values.textColor);
       query.set("position", values.position);
-      if (values.effect.trim()) query.set("effect", values.effect.trim());
+      const animated = doc.playground === "attp" || doc.playground === "abrat";
+      if (animated && values.effect.trim()) query.set("effect", values.effect.trim());
       if (values.fontSize.trim()) query.set("fontSize", values.fontSize.trim());
-      if (values.duration.trim()) query.set("duration", values.duration.trim());
-      if (values.fps.trim()) query.set("fps", values.fps.trim());
+      if (animated && values.duration.trim()) query.set("duration", values.duration.trim());
+      if (animated && values.fps.trim()) query.set("fps", values.fps.trim());
     }
   } else {
     for (const param of doc.params) {
@@ -753,6 +755,19 @@ export default function ApiDocView({
                         </div>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
+                        <Field
+                          label="Tamanho da fonte (16–110)"
+                          type="number"
+                          min={16}
+                          max={110}
+                          value={values.fontSize}
+                          onChange={(event) => updateValue("fontSize", event.target.value)}
+                          placeholder="72"
+                          autoComplete="off"
+                        />
+                      </div>
+                      {(doc.playground === "attp" || doc.playground === "abrat") && (
+                      <div className="grid gap-3 sm:grid-cols-2">
                         <label className="block">
                           <span className="mb-1.5 block text-xs font-medium text-zinc-500">Efeito</span>
                           <select
@@ -767,16 +782,7 @@ export default function ApiDocView({
                             ))}
                           </select>
                         </label>
-                        <Field
-                          label="Tamanho da fonte (16–120)"
-                          type="number"
-                          min={16}
-                          max={120}
-                          value={values.fontSize}
-                          onChange={(event) => updateValue("fontSize", event.target.value)}
-                          placeholder="72"
-                          autoComplete="off"
-                        />
+
                         <Field
                           label="Duração em segundos (1–8)"
                           type="number"
@@ -797,7 +803,8 @@ export default function ApiDocView({
                           placeholder="12"
                           autoComplete="off"
                         />
-                      </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

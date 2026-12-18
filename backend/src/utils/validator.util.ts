@@ -35,6 +35,22 @@ function formatIssues(issues: { path: (string | number)[]; message: string }[]) 
   });
 }
 
+const ANIMATION_ONLY_FIELDS = ['effect', 'efeito', 'duration', 'durationSeconds', 'fps'] as const;
+
+/**
+ * Sticker parado não tem animação: parâmetro de animação enviado para
+ * ele é erro simples apontando o recurso animado, em vez de ser
+ * ignorado em silêncio (quem mandava achava que tinha efeito).
+ */
+export function assertNoAnimationParams(payload: Record<string, unknown>, animatedPath: string): void {
+  const sent = ANIMATION_ONLY_FIELDS.filter(field => payload[field] !== undefined && payload[field] !== '');
+  if (sent.length > 0) {
+    throw new InvalidParameterError(
+      `O parâmetro "${sent[0]}" só funciona no sticker animado. Use ${animatedPath}.`
+    );
+  }
+}
+
 export class ValidatorUtil {
   static validateDownloadPayload(body: any): DownloadRequestDTO {
     const result = DownloadSchema.safeParse(body);

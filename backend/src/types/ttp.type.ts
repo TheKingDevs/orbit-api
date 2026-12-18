@@ -34,7 +34,7 @@ export const TtpSchema = z
     align: PositionSchema,
     alignment: PositionSchema,
     textAlign: PositionSchema,
-    fontSize: z.coerce.number().int().min(16).max(120).optional(),
+    fontSize: z.coerce.number().int().min(16).max(110).optional(),
     effect: EffectSchema,
     efeito: EffectSchema,
     duration: z.coerce.number().min(1).max(8).optional(),

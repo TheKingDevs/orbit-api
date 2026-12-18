@@ -1,14 +1,16 @@
 import { DownloaderService } from '@services/downloader.service';
 import { ValidatorUtil } from '@utils/validator.util';
 import { authMiddleware } from '@middlewares/authMiddleware';
+import { assertReadMethod, readRequestParam } from '@utils/request.util';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 
 const downloaderService = new DownloaderService();
 
 export async function downloadYtdlAudioRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
   authMiddleware(req);
 
-  const mediaUrl = url.searchParams.get('url');
+  const mediaUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
 
   const dto = ValidatorUtil.validateDownloadPayload({
     url: mediaUrl,

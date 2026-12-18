@@ -27,6 +27,7 @@ const gifInFlight = new InFlightDedupe<Buffer>();
 
 export async function toGifRoute(req: Request, url: URL): Promise<Response> {
   void url;
+  if (req.method !== 'POST') throw new DangerError('Método não permitido. Use POST.', 405);
   authMiddleware(req);
   // O corpo é lido antes do semáforo: cliente lento enviando o arquivo
   // não pode ocupar um dos poucos slots de conversão.

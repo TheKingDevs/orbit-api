@@ -16,7 +16,7 @@ import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util'
 import { getTempDir } from '@utils/temp.util';
 import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
 import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parsePinterestWidgetPin, type PinterestPinMedia } from '@utils/pinterestPin.util';
-import { isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
+import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { parseFacebookPublicPage } from '@utils/facebookPublic.util';
@@ -1002,7 +1002,7 @@ class BaseDownloaderService implements IDownloaderService {
    */
   private async downloadInstagramAlbum(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
     // Link de reel/vídeo não é álbum de fotos: erro direto de tipo.
-    if (/instagram\.com\/(?:reel|tv)\//i.test(url)) throw mediaTypeMismatch('video');
+    if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
     let imageUrls: string[] = [];
     let metadata: MediaMetadata = { title: 'Instagram Media', duration: 0, author: 'Instagram' };
 
@@ -1160,6 +1160,12 @@ class BaseDownloaderService implements IDownloaderService {
           if (item) {
             return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
           }
+          // Reel cuja lista só traz a capa: não é publicação de
+          // imagem. Cai para o extrator local em vez de responder
+          // tipo incompatível contraditório com o link.
+          if (isInstagramVideoUrl(url)) {
+            throw new WarningError('Não foi possível obter o vídeo desta publicação agora.', 502);
+          }
           throw mediaTypeMismatch('image');
         }
       } catch (error) {
@@ -1172,6 +1178,10 @@ class BaseDownloaderService implements IDownloaderService {
     } catch (error) {
       // Publicação de foto pedida como vídeo: confirma a foto e
       // responde o tipo certo em vez do erro genérico do extrator.
+      // Em link de reel/vídeo a capa responde como foto: confirmar
+      // foto aqui classificaria o reel como imagem. Só publicação
+      // comum (/p/) pode ser foto pedida como vídeo.
+      if (isInstagramVideoUrl(url)) throw error;
       const hasPhoto = await this.resolveInstagramImage(url).then(() => true, () => false);
       if (hasPhoto) throw mediaTypeMismatch('image');
       throw error;
@@ -1179,6 +1189,7 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async resolveInstagramImage(url: string): Promise<ResolvedMedia> {
+    if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });

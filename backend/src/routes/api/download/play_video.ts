@@ -2,20 +2,22 @@ import { DownloaderService } from '@services/downloader.service';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import { InvalidParameterError } from '@errors/index';
+import { assertReadMethod, assertSearchNameLength, readRequestParam } from '@utils/request.util';
 
 const downloaderService = new DownloaderService();
 
 export async function downloadPlayVideoRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
   authMiddleware(req);
 
-  const name = url.searchParams.get('name') || url.searchParams.get('query') || url.searchParams.get('q');
+  const name = await readRequestParam(req, url, ['name', 'query', 'q']);
 
   if (!name?.trim()) {
-    throw new InvalidParameterError("Informe o nome do vídeo no parâmetro 'name'. Exemplo: ?name=despacito");
+    throw new InvalidParameterError("Informe o nome da vídeo no parâmetro 'name'. Exemplo: ?name=despacito");
   }
 
   const result = await downloaderService.processDownload(
-    { name: name.trim().slice(0, 500), platform: 'youtube', type: 'video' },
+    { name: assertSearchNameLength(name), platform: 'youtube', type: 'video' },
     { baseUrl: resolvePublicBaseUrl(req, url) }
   );
 

@@ -1,11 +1,14 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { TtpService } from '@services/ttp.service';
-import { ValidatorUtil } from '@utils/validator.util';
+import { ValidatorUtil, assertNoAnimationParams } from '@utils/validator.util';
+import { assertReadMethod, readRequestParams } from '@utils/request.util';
 
 export async function stickerTtpRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
   authMiddleware(req);
 
-  const queryObj = Object.fromEntries(url.searchParams.entries());
+  const queryObj = await readRequestParams(req, url);
+  assertNoAnimationParams(queryObj, '/api/sticker/attp');
   const dto = ValidatorUtil.validateTtpPayload(queryObj);
   const imageBuffer = await TtpService.generateTtp(dto);
 

@@ -1,7 +1,9 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
+import { assertReadMethod } from '@utils/request.util';
 import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT } from '@utils/db.util';
 
 export async function userBalanceRoute(req: Request): Promise<Response> {
+  assertReadMethod(req);
   const user = db.refreshUserPlan(authMiddleware(req, undefined, false));
   const balance = db.getPlanBalance(user);
 

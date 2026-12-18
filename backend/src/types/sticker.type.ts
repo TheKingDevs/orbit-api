@@ -82,18 +82,15 @@ function parseEffects(value: unknown): { effects: StickerEffect[]; unknown: stri
   return { effects, unknown };
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-function parseDirection(value: unknown): MirrorDirection {
-  if (typeof value !== 'string') return 'horizontal';
+function parseDirection(value: unknown): MirrorDirection | undefined {
+  if (typeof value !== 'string' || !value.trim()) return 'horizontal';
 
   const token = normalizeToken(value);
 
+  if (token === 'horizontal' || token === 'h' || token === 'hflip') return 'horizontal';
   if (token === 'vertical' || token === 'v' || token === 'vflip') return 'vertical';
   if (token === 'both' || token === 'ambos' || token === 'h+v' || token === 'hv') return 'both';
-  return 'horizontal';
+  return undefined;
 }
 
 const EffectInput = z.union([z.string(), z.array(z.string())]).optional();
@@ -169,15 +166,45 @@ export const StickerSchema = z
       }
     }
 
+    // Fora da faixa é erro simples, não ajuste silencioso: quem pede
+    // size=9999 precisa saber que o máximo é 2048, não receber outra
+    // imagem sem aviso.
+    const checkRange = (field: string, value: number | undefined, min: number, max: number) => {
+      if (value === undefined) return;
+      if (!Number.isFinite(value) || value < min || value > max) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `O parâmetro "${field}" deve estar entre ${min} e ${max}.`
+        });
+      }
+    };
+    const blurRadius = data.blurRadius ?? data.sigma ?? data.intensidade;
+    const pixelSize = data.pixelSize ?? data.blockSize;
+    const upscaleFactor = data.upscaleFactor ?? data.scale ?? data.escala;
+    checkRange('blurRadius', blurRadius, 0.1, 50);
+    checkRange('pixelSize', pixelSize, 2, 128);
+    checkRange('upscaleFactor', upscaleFactor, 1.1, 4);
+    checkRange('size', rawSize, 16, 2048);
+
+    const mirrorDirection = parseDirection(data.mirrorDirection ?? data.direction ?? data.direcao);
+    if (!mirrorDirection) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['mirrorDirection'],
+        message: 'O parâmetro "mirrorDirection" deve ser: horizontal, vertical ou both.'
+      });
+    }
+
     return {
       effects,
       url: validatedUrl,
       format: data.format ?? data.formato ?? data.tipo,
-      blurRadius: clamp(data.blurRadius ?? data.sigma ?? data.intensidade ?? 8, 0.1, 50),
-      pixelSize: clamp(Math.round(data.pixelSize ?? data.blockSize ?? 16), 2, 128),
-      upscaleFactor: clamp(data.upscaleFactor ?? data.scale ?? data.escala ?? 2, 1.1, 4),
-      size: rawSize !== undefined ? clamp(Math.round(rawSize), 16, 2048) : undefined,
-      mirrorDirection: parseDirection(data.mirrorDirection ?? data.direction ?? data.direcao)
+      blurRadius: blurRadius ?? 8,
+      pixelSize: Math.round(pixelSize ?? 16),
+      upscaleFactor: upscaleFactor ?? 2,
+      size: rawSize !== undefined ? Math.round(rawSize) : undefined,
+      mirrorDirection: mirrorDirection ?? 'horizontal'
     };
   });
 

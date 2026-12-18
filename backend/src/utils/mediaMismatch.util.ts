@@ -21,6 +21,11 @@ export function mediaTypeMismatch(actual: ActualMediaKind, hint?: string): Warni
   return new WarningError(`Esta publicação é ${KIND_LABEL[actual]}. ${guidance}`, 422);
 }
 
+/** Link de reel/vídeo do Instagram: a publicação é vídeo, mesmo que só a capa responda. */
+export function isInstagramVideoUrl(url: string): boolean {
+  return /instagram\.com\/(?:reel|reels|tv)\//i.test(url);
+}
+
 /** Verdadeiro quando o erro já é o de tipo incompatível (não tentar fallback). */
 export function isMediaTypeMismatch(error: unknown): boolean {
   return error instanceof WarningError && error.statusCode === 422;

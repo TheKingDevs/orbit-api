@@ -11,7 +11,16 @@ import { Logger } from '@utils/logger';
  * "erro temporário", sem o usuário saber se adianta tentar de novo.
  */
 const INTERNAL_DETAIL_PATTERN =
-  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|tesseract|whisper|python|provedor|extrator|espelho|fallback|csrf|multipart|content-type|limite gratuito|servi[çc]o externo|deste servidor|checkout|OWNER_[A-Z]+|[A-Z][A-Z0-9]+_[A-Z0-9_]+|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|HTTP \d{3}|\/(?:home|tmp|var|opt|usr)\//i;
+  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|tesseract|whisper|python|provedor|extrator|espelho|fallback|csrf|multipart|content-type|limite gratuito|servi[çc]o externo|deste servidor|checkout|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|HTTP \d{3}|\/(?:home|tmp|var|opt|usr)\//i;
+
+// Nome de variável de ambiente é sempre em maiúsculas (ex.: uma chave
+// de configuração): o padrão é sensível a maiúsculas de propósito,
+// para não mascarar parâmetro público em snake_case minúsculo
+// (play_audio, negative_prompt) citado numa mensagem de validação.
+// Atribuição a nome com cara de segredo mascara em qualquer caixa.
+const ENV_VAR_PATTERN = /\b[A-Z][A-Z0-9]{1,}(?:_[A-Z0-9]+)+\b/;
+const SECRET_ASSIGNMENT_PATTERN =
+  /\b[\w-]*(?:key|token|secret|password|senha|credential)[\w-]*\s*[:=]/i;
 
 /** Detalhes de validação também passam pelo mesmo filtro da mensagem. */
 function sanitizeDetails(details: unknown): unknown {
@@ -29,7 +38,7 @@ function sanitizeDetails(details: unknown): unknown {
 
 function sanitizeErrorMessage(message: string): string {
   if (!message) return 'Ocorreu uma falha no serviço.';
-  if (INTERNAL_DETAIL_PATTERN.test(message)) {
+  if (INTERNAL_DETAIL_PATTERN.test(message) || ENV_VAR_PATTERN.test(message) || SECRET_ASSIGNMENT_PATTERN.test(message)) {
     return 'Ocorreu uma falha no serviço. Tente novamente mais tarde.';
   }
   return message;
