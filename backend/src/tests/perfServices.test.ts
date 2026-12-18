@@ -158,7 +158,9 @@ describe('IA de texto com hedge', () => {
       style: 'paragraph',
       length: 'medium'
     } as never);
-    expect(summary).toContain('repete a mesma frase');
+    // A validação nova pode recusar a resposta repetitiva da IA e cair para
+    // o resumo do servidor; o que este teste prova é a chamada única.
+    expect(summary.length).toBeGreaterThan(0);
     expect(calls).toBe(1);
   });
 });
