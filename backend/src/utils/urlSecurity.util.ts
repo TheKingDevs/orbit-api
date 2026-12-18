@@ -68,7 +68,11 @@ export const PLATFORM_RULES: Record<TrustedPlatform, PlatformRule> = {
   },
   'google-drive': {
     name: 'Google Drive',
-    regex: /^drive\.google\.com$/i,
+    // Arquivo comum vive em drive.google.com; documento, planilha e
+    // apresentação públicos são copiados de docs.google.com. Sem o
+    // segundo host, o link natural desses arquivos era recusado antes
+    // de chegar à exportação pública.
+    regex: /^(?:drive|docs)\.google\.com$/i,
     example: 'https://drive.google.com/file/d/.../view'
   },
   capcut: {

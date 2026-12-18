@@ -9,6 +9,7 @@ import { readJsonWithLimit } from '@utils/responseLimit.util';
 import { youtubeService } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
+import { cobaltService, type CobaltPickerItem } from '@services/cobalt.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -174,7 +175,9 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
         `Provedor rejeitou a autenticação em ${label} (HTTP ${status ?? '?'}${code ? `, ${code}` : ''}). Verifique a chave do provedor.`,
         'Provedor'
       );
-      const authError = new DangerError('O provedor externo não aceitou a autenticação configurada.', 502);
+      // A causa real fica no log acima; para o usuário, erro simples
+      // sem detalhe interno de configuração.
+      const authError = new DangerError('O serviço está indisponível no momento. Tente novamente em instantes.', 502);
       (authError as DangerError & { providerAuthFailed?: boolean }).providerAuthFailed = true;
       throw authError;
     }
@@ -227,6 +230,21 @@ export function normalizeYoutubeSearch(raw: unknown, query: string, language: 'p
       : { type: 'video', id, url, title, description, duration, seconds, views, published, channel, channelUrl, thumbnail };
   }).filter(item => item.id || item.url);
   return { success: true, status: 200, query, total: items.length, data: items } as unknown as SdkResponse;
+}
+
+/**
+ * Fotos de um carrossel resolvido pela instância própria de mídia
+ * (exportada para testes): só itens de foto viram imagens; carrossel
+ * sem foto é tipo incompatível, nunca a capa de um vídeo.
+ */
+export function tiktokImagesFromPicker(picker: CobaltPickerItem[]): SdkResponse {
+  const imagens = picker
+    .filter(item => item.type === 'photo' && /^https:\/\//i.test(item.url))
+    .map(item => item.url);
+  if (imagens.length === 0) {
+    throw mediaTypeMismatch('video', 'Use o endpoint de vídeo do TikTok.');
+  }
+  return { status: 200, titulo: '', autor: '', imagens } as SdkResponse;
 }
 
 class DevWorldBRService implements IDevWorldBRService {
@@ -308,6 +326,25 @@ class DevWorldBRService implements IDevWorldBRService {
           }
           return normalized;
         },
+        // Instância própria de resolução, quando configurada: post de
+        // fotos volta como carrossel de fotos. Sem ela, as outras
+        // fontes assumem (a alternativa gratuita tem teto diário e já
+        // foi vista esgotada, derrubando o recurso inteiro).
+        ...(cobaltService.isConfigured()
+          ? [async (): Promise<SdkResponse> => {
+              try {
+                const result = await cobaltService.resolve(link, { downloadMode: 'auto' });
+                if (result.status === 'picker') return tiktokImagesFromPicker(result.picker);
+                // Link único de mídia é vídeo, não post de fotos.
+                throw mediaTypeMismatch('video', 'Use o endpoint de vídeo do TikTok.');
+              } catch (error) {
+                if (error instanceof Error && 'statusCode' in error && (error as { statusCode?: number }).statusCode === 422) {
+                  mismatch = error;
+                }
+                throw error;
+              }
+            }]
+          : []),
         async () => {
           try {
             const fallback = await this.tiktokImagesFromTikWM(link);

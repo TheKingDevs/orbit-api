@@ -6,6 +6,11 @@
  * entra no cache nem vira resumo.
  */
 export function isDegenerateTranscript(text: string): boolean {
+  // Loop de um caractere só ("dddd…") ou token gigante sem espaços:
+  // não é fala em nenhum idioma, mesmo com poucas palavras no total.
+  if (/(.)\1{15,}/u.test(text)) return true;
+  if (text.split(/\s+/).some(token => token.length >= 40)) return true;
+
   const words = text
     .toLowerCase()
     .normalize('NFD')

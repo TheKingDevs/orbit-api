@@ -602,7 +602,7 @@ export const DOCS: ApiDoc[] = [
     {
       preview: "tiktok-images",
       method: "GET/POST",
-      example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
+      example: { url: "https://www.tiktok.com/@pazeamores/photo/7641950797319703815" }
     }
   ),
   downloadDoc(
@@ -671,7 +671,7 @@ export const DOCS: ApiDoc[] = [
     {
       preview: "download",
       method: "GET/POST",
-      example: { url: "https://www.threads.com/@usuario/post/POST_ID" }
+      example: { url: "https://www.threads.com/@nasa/post/DdmUzAeFFDu", type: "auto" }
     }
   ),
   downloadDoc(
@@ -683,7 +683,7 @@ export const DOCS: ApiDoc[] = [
     {
       preview: "download",
       method: "GET/POST",
-      example: { url: "https://drive.google.com/file/d/FILE_ID/view" }
+      example: { url: "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit" }
     }
   ),
   downloadDoc(
@@ -714,7 +714,7 @@ export const DOCS: ApiDoc[] = [
     {
       preview: "download",
       method: "GET/POST",
-      example: { url: "https://x.com/usuario/status/POST_ID" }
+      example: { url: "https://x.com/TheEllenShow/status/440322224407314432", type: "auto" }
     }
   ),
   ttpDoc(
@@ -779,13 +779,14 @@ export const DOCS: ApiDoc[] = [
     cost: "1 request",
     preview: "image-generation",
     example: {
-      prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
+      prompt: "An orange cat wearing a blue hat, sitting on a red chair next to a window, detailed digital illustration",
       width: "1024",
-      height: "1024"
+      height: "1024",
+      model: "flux"
     },
     params: [
       TOKEN_PARAM,
-      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres)." },
+      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres). Em inglês, o resultado costuma seguir a descrição com mais fidelidade." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
       { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem." },
@@ -804,7 +805,7 @@ export const DOCS: ApiDoc[] = [
     cost: "1 request",
     example: {
       type: "image",
-      prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital"
+      prompt: "An orange cat wearing a blue hat, sitting on a red chair next to a window, detailed digital illustration"
     },
     params: [
       TOKEN_PARAM,
@@ -865,7 +866,7 @@ export const DOCS: ApiDoc[] = [
     preview: "ocr",
     params: [
       TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Imagem enviada por upload (máx. 15 MB)." },
+      { name: "file", type: "file", required: true, description: "Imagem enviada por upload (máx. 15 MB). No playground, sem arquivo usa a imagem de exemplo." },
       { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto." }
     ]
   },
