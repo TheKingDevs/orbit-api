@@ -5,16 +5,15 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import {
   animatedWebpInfo,
   isAnimatedWebp,
   streamAnimatedWebpFrames
 } from '@utils/animatedWebp.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { imageDimensions } from '@utils/imageDims.util';
 import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
-
-const gifSemaphore = new Semaphore(2);
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
@@ -22,7 +21,7 @@ const MAX_DURATION_MS = 15_000;
 
 // Converter o mesmo arquivo de novo devolve o GIF guardado: a
 // conversão é determinística para os mesmos bytes de entrada.
-const gifCache = new TtlCache<Buffer>(10 * 60 * 1000, 50, 24 * 1024 * 1024, buffer => buffer.length);
+const gifCache = new TtlCache<Buffer>(10 * 60 * 1000, 50, 12 * 1024 * 1024, buffer => buffer.length);
 const gifInFlight = new InFlightDedupe<Buffer>();
 
 export async function toGifRoute(req: Request, url: URL): Promise<Response> {
@@ -35,11 +34,16 @@ export async function toGifRoute(req: Request, url: URL): Promise<Response> {
   if (input.byteLength === 0) throw new DangerError('O arquivo de imagem está vazio.', 400);
   if (input.byteLength > MAX_INPUT_BYTES) throw new DangerError('A imagem excede o limite de 20 MB.', 413);
 
+  const inputDims = imageDimensions(input);
+  if (inputDims && (inputDims.width > 4096 || inputDims.height > 4096 || inputDims.width * inputDims.height > 16 * 1024 * 1024)) {
+    throw new DangerError('A imagem é grande demais para converter. Reduza as dimensões e tente novamente.', 413);
+  }
+
   const cacheKey = hashBytes(input);
   const cached = gifCache.get(cacheKey);
   if (cached) markCacheHit();
   const output = cached ?? await gifInFlight.run(cacheKey, async () => {
-    const converted = await gifSemaphore.run(() => convertToGif(input));
+    const converted = await runHeavyWork(2, () => convertToGif(input));
     gifCache.set(cacheKey, converted);
     return converted;
   });

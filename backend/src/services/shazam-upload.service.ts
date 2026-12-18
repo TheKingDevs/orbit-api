@@ -2,7 +2,8 @@ import { DangerError, InvalidParameterError } from '@errors/index';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, hashBytes, estimatedByteSize } from '@utils/ttlCache.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 // Para reconhecimento bastam os primeiros segundos: pelo link, lê no
@@ -11,7 +12,7 @@ const MAX_LINK_BYTES = 12 * 1024 * 1024;
 const PROCESS_TIMEOUT_MS = 45_000;
 // Mesmo áudio, mesmo resultado: cache curto + dedupe evitam repetir
 // a partida do processo e a consulta externa.
-const shazamCache = new TtlCache<Record<string, unknown>>(10 * 60 * 1000, 100);
+const shazamCache = new TtlCache<Record<string, unknown>>(10 * 60 * 1000, 100, 2 * 1024 * 1024, estimatedByteSize);
 const shazamInFlight = new InFlightDedupe<Record<string, unknown>>();
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_CONCURRENT_JOBS = 2;
@@ -61,9 +62,9 @@ class ShazamUploadServiceImpl {
     const cacheKey = data.byteLength && data.byteLength <= MAX_UPLOAD_BYTES ? hashBytes(data) : '';
     const cached = cacheKey ? shazamCache.get(cacheKey) : undefined;
     if (cached) return cached;
-    if (!cacheKey) return this.recognizeInternal(data);
+    if (!cacheKey) return runHeavyWork(1, () => this.recognizeInternal(data));
     return shazamInFlight.run(cacheKey, async () => {
-      const result = await this.recognizeInternal(data);
+      const result = await runHeavyWork(1, () => this.recognizeInternal(data));
       shazamCache.set(cacheKey, result);
       return result;
     });

@@ -5,12 +5,12 @@ import { CanvasEffect, ImageFormat, MirrorDirection } from '@apptypes/canvasEffe
 import { getTempDir } from '@utils/temp.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import { localProcessTimeoutMs, mediaFetchTimeoutMs } from '@utils/timeout.util';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
+import { imageDimensions } from '@utils/imageDims.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
-const ffmpegSemaphore = new Semaphore(4);
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 // Máscara circular de um plano só (alpha), combinada depois: avaliar
 // a expressão nos quatro canais por pixel era o efeito mais lento.
@@ -86,7 +86,9 @@ class FfmpegServiceImpl {
     effects: CanvasEffect[] = [],
     options: FfmpegOptions = {}
   ): Promise<Buffer> {
-    return ffmpegSemaphore.run(() => this.processBufferInternal(source, effects, options));
+    // Peso 2: processo local de imagem é exclusivo no orçamento
+    // padrão — quatro ao mesmo tempo passavam de 1 GB medidos.
+    return runHeavyWork(2, () => this.processBufferInternal(source, effects, options));
   }
 
   private async processBufferInternal(
@@ -100,6 +102,16 @@ class FfmpegServiceImpl {
 
     if (source.byteLength > MAX_INPUT_BYTES) {
       throw new InvalidParameterError('A imagem excede o limite de 20 MB.');
+    }
+
+    // Bomba de pixels: arquivo pequeno pode declarar dimensões
+    // enormes e a decodificação aloca o quadro inteiro antes de
+    // qualquer escala. Medido: PNG de 1,6 MB em 8000x8000 custou
+    // +252 MB ao decodificar. O teto abaixo mantém o quadro em
+    // ~64 MB no pior caso.
+    const dims = imageDimensions(source);
+    if (dims && (dims.width > 8192 || dims.height > 8192 || dims.width * dims.height > 16 * 1024 * 1024)) {
+      throw new InvalidParameterError('A imagem é grande demais para processar. Reduza as dimensões e tente novamente.');
     }
 
     const ffmpeg = Bun.which('ffmpeg');
@@ -222,7 +234,10 @@ class FfmpegServiceImpl {
     // bytes pode declarar dimensões enormes (bomba de pixels) e o
     // upscale multiplicaria isso.
     if (!size) {
-      filters.push(`scale=w='min(iw,4096)':h='min(ih,4096)':force_original_aspect_ratio=decrease`);
+      // Teto de 2048: efeito em 4096px custou 391 MB de pico no
+      // processo filho medido; em 2048 foram 160 MB, com a mesma
+      // leitura visual para sticker/cartão.
+      filters.push(`scale=w='min(iw,2048)':h='min(ih,2048)':force_original_aspect_ratio=decrease`);
     }
 
     if (size) {
@@ -260,7 +275,7 @@ class FfmpegServiceImpl {
           break;
         case 'upscale': {
           const factor = Math.min(4, Math.max(1.1, options.upscaleFactor ?? 2));
-          filters.push(`scale=w='min(trunc(iw*${factor}),4096)':h='min(trunc(ih*${factor}),4096)':flags=lanczos`);
+          filters.push(`scale=w='min(trunc(iw*${factor}),2048)':h='min(trunc(ih*${factor}),2048)':flags=lanczos`);
           break;
         }
       }

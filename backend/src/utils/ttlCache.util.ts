@@ -72,6 +72,20 @@ export class TtlCache<V> {
 }
 
 /** Hash estável (SHA-256) de parâmetros normalizados, para chave de cache. */
+/**
+ * Tamanho estimado de um valor de cache de metadados/texto, para o
+ * teto de bytes do TtlCache: sem ele, 200 entradas de JSON grande
+ * (álbum, página, transcrição longa) somavam dezenas de MB retidos
+ * sem nenhum limite além da contagem de entradas.
+ */
+export function estimatedByteSize(value: unknown): number {
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function hashParams(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }

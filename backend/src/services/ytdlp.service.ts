@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { runCommand, resolveBin } from '@utils/subprocess.util';
 import { extractorTimeoutMs } from '@utils/timeout.util';
 import type { MediaMetadata, ResolvedMedia } from '@interface/IDownload';
@@ -18,7 +18,6 @@ const GALLERYDL_BIN = resolveBin('GALLERYDL_BIN', '/opt/orbit-python/bin/gallery
 // a verificação de certificado do yt-dlp falha porque ele usa seu próprio
 // pacote de CAs. Só ative em ambiente controlado; em produção fica desligado.
 const NO_CHECK_CERTIFICATES = process.env.YTDLP_NO_CHECK_CERTIFICATES === 'true';
-const MAX_CONCURRENT_EXTRACTIONS = 3;
 
 /**
  * Seletor do vídeo com som (exportado para testes): até 720p em
@@ -292,7 +291,6 @@ function clientsFor(url: string, attempts: number): string[] {
 }
 
 class YtDlpService {
-  private readonly semaphore = new Semaphore(MAX_CONCURRENT_EXTRACTIONS);
 
 
   /**
@@ -441,7 +439,7 @@ class YtDlpService {
   }
 
   async resolve(url: string, kind: 'video' | 'audio', signal?: AbortSignal): Promise<ResolvedMedia> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       // A resposta do YouTube varia por requisição a partir de IPs de
       // nuvem (às vezes sem formatos reproduzíveis): retenta a extração
       // poucas vezes antes de desistir.
@@ -517,7 +515,7 @@ class YtDlpService {
    * quando a origem já entrega AAC.
    */
   async downloadAudio(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const startedAt = Date.now();
       return this.raceFileAttempts(url, outputPath, options, (client, tryPath, signal) =>
         this.downloadAudioOnce(url, tryPath, client, { ...options, signal }, startedAt));
@@ -533,7 +531,7 @@ class YtDlpService {
    * real do arquivo gerado.
    */
   async downloadAudioFast(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const startedAt = Date.now();
       return this.raceFileAttempts(url, outputPath, options, (client, tryPath, signal) =>
         this.downloadAudioFastOnce(url, tryPath, client, { ...options, signal }, startedAt));
@@ -664,7 +662,7 @@ class YtDlpService {
    * paralelo disputando o mesmo limite de extrações.
    */
   async downloadAudioMp3(url: string, tmpBase: string, options: AudioDownloadOptions = {}): Promise<string> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const startedAt = Date.now();
       return this.raceFileAttempts(url, `${tmpBase}.mp3`, options, async (client, tryPath, signal) => {
         const result = await runCommand(
@@ -738,7 +736,7 @@ class YtDlpService {
 
   /** Baixa um formato específico, com retentativas para o 403 intermitente. */
   private async downloadFormat(url: string, selector: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<void> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       let lastError: unknown = null;
       // Padrão, alternativo e padrão de novo (o 403 da origem é
       // intermitente). Teto por tentativa bem menor que os antigos
@@ -829,7 +827,7 @@ class YtDlpService {
    * pelo mesmo caminho das outras mídias.
    */
   async downloadHlsMp4(url: string, outputPath: string): Promise<string> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const result = await runCommand(
         [
           YTDLP_BIN, ...baseArgs(url),
@@ -855,7 +853,7 @@ class YtDlpService {
   }
 
   async downloadVideoMuxed(url: string, outputPath: string): Promise<string> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const result = await runCommand(
         [
           YTDLP_BIN, ...baseArgs(url),
@@ -889,7 +887,7 @@ class YtDlpService {
    * tentativa. Devolve [] quando não é carrossel.
    */
   async carouselChildCodes(url: string, ownCode?: string): Promise<string[]> {
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
       const args = baseArgs(url).filter(arg => arg !== '--no-playlist');
       const result = await runCommand(
         [YTDLP_BIN, ...args, '--dump-single-json', '--', url],
@@ -917,7 +915,7 @@ class YtDlpService {
   async galleryDlUrls(url: string, timeoutMs: number = 20_000): Promise<string[]> {
     // Mesmo teto de concorrência das outras extrações: sem ele, cada
     // requisição abria um processo novo sem limite.
-    return this.semaphore.run(async () => {
+    return runHeavyWork(1, async () => {
     const result = await runCommand(
       [GALLERYDL_BIN, '--ignore-config', '--get-urls', '--', url],
       { timeoutMs, maxOutputBytes: 512 * 1024 }

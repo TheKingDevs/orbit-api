@@ -10,7 +10,7 @@ import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { storageService } from '@services/storage.service';
 import { cobaltService } from '@services/cobalt.service';
 import { cleanMetadata } from '@utils/metadata.util';
-import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
+import { TtlCache, canonicalMediaUrl, hashParams, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 
 type DownloaderName = 'threads' | 'gdrive' | 'twitter';
 type DownloaderDefinition = { label: string; platform: TrustedPlatform; method: DownloaderName; endpoint: string };
@@ -974,7 +974,7 @@ export function normalizeTwitterResponse(
  * para montar os links de /storage/ e é reescrita para a base do
  * pedido atual. Só sucessos são guardados.
  */
-const btchDownloadCache = new TtlCache<{ baseUrl: string; response: Record<string, unknown> }>(10 * 60 * 1000, 200);
+const btchDownloadCache = new TtlCache<{ baseUrl: string; response: Record<string, unknown> }>(10 * 60 * 1000, 200, 8 * 1024 * 1024, estimatedByteSize);
 const inflightBtch = new Map<string, Promise<Record<string, unknown>>>();
 
 /** Invalida o cache destas plataformas (ex.: testes). */

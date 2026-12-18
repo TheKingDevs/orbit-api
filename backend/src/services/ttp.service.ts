@@ -8,12 +8,11 @@ import { TtpDTO } from '@apptypes/ttp.type';
 import { FontUtil } from '@utils/font.util';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 
-const attpSemaphore = new Semaphore(2);
-const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 16 * 1024 * 1024, buffer => buffer.length);
+const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 8 * 1024 * 1024, buffer => buffer.length);
 const ttpInFlight = new InFlightDedupe<Buffer>();
 
 const WIDTH = 512;
@@ -37,7 +36,7 @@ class TtpServiceImpl implements ITtpService {
     const cached = ttpCache.get(cacheKey);
     if (cached) { markCacheHit(); return cached; }
 
-    return ttpInFlight.run(cacheKey, async () => {
+    return ttpInFlight.run(cacheKey, async () => runHeavyWork(1, async () => {
       const canvas = createCanvas(WIDTH, HEIGHT);
       const ctx = canvas.getContext('2d');
       const text = this.normalizeText(dto.text);
@@ -49,7 +48,7 @@ class TtpServiceImpl implements ITtpService {
       const result = canvas.toBuffer('image/png');
       ttpCache.set(cacheKey, result);
       return result;
-    });
+    }));
   }
 
   async generateAttp(dto: TtpDTO): Promise<Buffer> {
@@ -58,7 +57,7 @@ class TtpServiceImpl implements ITtpService {
     if (cached) { markCacheHit(); return cached; }
 
     return ttpInFlight.run(cacheKey, async () => {
-      const result = await attpSemaphore.run(() => this.generateAttpInternal(dto));
+      const result = await runHeavyWork(2, () => this.generateAttpInternal(dto));
       ttpCache.set(cacheKey, result);
       return result;
     });

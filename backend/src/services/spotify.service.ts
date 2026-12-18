@@ -6,7 +6,7 @@ import { Logger } from '@utils/logger';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
-import { TtlCache, shareInflight } from '@utils/ttlCache.util';
+import { TtlCache, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
@@ -14,6 +14,7 @@ import type { MediaMetadata } from '@interface/IDownload';
 import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { invidiousService } from '@services/invidious.service';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { createWriteStream, rmSync } from 'node:fs';
 
 export interface SpotifyDownload {
@@ -60,7 +61,7 @@ export function spotifyOriginFailureMessage(
  * em /storage/ vive 30 min, então a entrada do cache sempre aponta
  * para um arquivo ainda válido. Só sucessos são guardados.
  */
-const spotifyDownloadCache = new TtlCache<SpotifyDownload>(25 * 60 * 1000, 200);
+const spotifyDownloadCache = new TtlCache<SpotifyDownload>(25 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
 
 /** Downloads em andamento, por faixa/nome: pedidos iguais compartilham um só. */
 const inflightSpotify = new Map<string, Promise<SpotifyDownload>>();
@@ -540,11 +541,19 @@ class SpotifyService {
     outputPath: string,
     signal: AbortSignal
   ): Promise<void> {
+    return runHeavyWork(2, () => this.convertToMp3Internal(inputPath, outputPath, signal));
+  }
+
+  private async convertToMp3Internal(
+    inputPath: string,
+    outputPath: string,
+    signal: AbortSignal
+  ): Promise<void> {
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) throw new DangerError('Não foi possível baixar este áudio agora. Tente novamente mais tarde.', 502);
     const proc = Bun.spawn(
       [
-        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2',
         '-protocol_whitelist', 'file',
         '-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k',
         '-compression_level', '9', outputPath

@@ -5,16 +5,15 @@ import type { IOcrService, OcrResult } from '@interface/IOcr';
 import type { TranscribeLanguage } from '@apptypes/transcribe.type';
 import { getTempDir } from '@utils/temp.util';
 import { localProcessTimeoutMs } from '@utils/timeout.util';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { childProcessEnv } from '@utils/subprocess.util';
-import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, hashBytes, estimatedByteSize } from '@utils/ttlCache.util';
 import { imageDimensions } from '@utils/imageDims.util';
 import type { OcrResult as OcrResultType } from '@interface/IOcr';
 
-const ocrSemaphore = new Semaphore(2);
 // Mesma imagem + idioma: o texto não muda. Cache curto e dedupe de
 // pedidos simultâneos evitam repetir o processo de leitura.
-const ocrCache = new TtlCache<OcrResultType>(10 * 60 * 1000, 100);
+const ocrCache = new TtlCache<OcrResultType>(10 * 60 * 1000, 100, 2 * 1024 * 1024, estimatedByteSize);
 const ocrInFlight = new InFlightDedupe<OcrResultType>();
 // Acima deste lado, reduzir antes de ler: imagem de 8000px leva
 // dezenas de segundos e o texto continua legível em 3000px.
@@ -63,7 +62,7 @@ class OcrServiceImpl implements IOcrService {
     const cacheKey = data.byteLength ? `${language}:${hashBytes(data)}` : '';
     const cached = cacheKey ? ocrCache.get(cacheKey) : undefined;
     if (cached) return cached;
-    const run = () => ocrSemaphore.run(() => this.recognizeInternal(data, language));
+    const run = () => runHeavyWork(2, () => this.recognizeInternal(data, language));
     if (!cacheKey) return run();
     return ocrInFlight.run(cacheKey, async () => {
       const result = await run();
@@ -82,6 +81,12 @@ class OcrServiceImpl implements IOcrService {
     }
 
     const image = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    // Mesmo teto de pixels dos outros caminhos de imagem: a redução
+    // prévia decodifica o quadro inteiro antes de escalar.
+    const headerDims = imageDimensions(image);
+    if (headerDims && (headerDims.width > 8192 || headerDims.height > 8192 || headerDims.width * headerDims.height > 16 * 1024 * 1024)) {
+      throw new InvalidParameterError('A imagem é grande demais para ler. Reduza as dimensões e tente novamente.');
+    }
     const extension = detectImageFormat(image);
 
     if (!extension) {

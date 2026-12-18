@@ -8,7 +8,7 @@ import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util'
 import { readJsonWithLimit } from '@utils/responseLimit.util';
 import { rememberYoutubeSearch, youtubeService, type YouTubeSearchItem } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
-import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
+import { TtlCache, canonicalMediaUrl, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 import { cobaltService, type CobaltPickerItem } from '@services/cobalt.service';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
@@ -193,7 +193,7 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
  * Cache de álbuns de fotos resolvidos (10 min) e pedidos simultâneos
  * compartilhados: repetir o mesmo link não consulta a origem de novo.
  */
-const tiktokImagesCache = new TtlCache<SdkResponse>(10 * 60 * 1000, 200);
+const tiktokImagesCache = new TtlCache<SdkResponse>(10 * 60 * 1000, 200, 8 * 1024 * 1024, estimatedByteSize);
 const inflightTikTokImages = new Map<string, Promise<SdkResponse>>();
 
 /** Invalida o cache de imagens (ex.: testes). */

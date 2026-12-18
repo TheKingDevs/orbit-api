@@ -116,12 +116,18 @@ async function start(): Promise<void> {
 
   Logger.success(`Orbit API rodando em http://0.0.0.0:${server.port}`, 'Server');
 
-  // Aquecimento leve logo após subir: fontes e canvas (primeiro
-  // cartão pagava o registro das fontes) e os binários locais
-  // (primeira conversão pagava a leitura do executável). É trabalho
-  // de milissegundos e poucos MB, sem competir com a verificação de
-  // saúde do deploy.
-  const lightWarmUpTimer = setTimeout(() => {
+  // Aquecimento é opt-in (ORBIT_WARMUP=1), não padrão: medido no
+  // binário compilado, o processo ocioso já reside em ~240 MB
+  // (runtime + canvas/fontes carregados na subida) e o aquecimento
+  // da transcrição somava ~150 MB do modelo residente, chegando a
+  // ~390 MB — numa instância de 512 MB sobravam ~120 MB de margem e
+  // qualquer recurso pesado reiniciava o serviço, mesmo sem nenhuma
+  // transcrição pedida. Sem aquecimento, o modelo carrega na
+  // primeira transcrição (a assíncrona já responde 202 antes disso)
+  // e quem só usa downloads/cartões nunca paga essa memória. Em
+  // instância maior, ORBIT_WARMUP=1 volta a aquecer na subida.
+  const warmUpEnabled = process.env.ORBIT_WARMUP === '1';
+  const lightWarmUpTimer = warmUpEnabled ? setTimeout(() => {
     void (async () => {
       try {
         const [{ FontUtil }, { createCanvas }] = await Promise.all([
@@ -147,8 +153,8 @@ async function start(): Promise<void> {
         }
       }
     })();
-  }, 1_500);
-  lightWarmUpTimer.unref?.();
+  }, 1_500) : undefined;
+  lightWarmUpTimer?.unref?.();
 
   // Aquece a transcrição em segundo plano, mas só depois que a
   // instância nova já passou na verificação de saúde do deploy:
@@ -161,12 +167,12 @@ async function start(): Promise<void> {
     const parsed = Number(process.env.TRANSCRIPTION_WARMUP_MS);
     return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 30_000;
   })();
-  const warmUpTimer = setTimeout(() => {
+  const warmUpTimer = warmUpEnabled ? setTimeout(() => {
     void TranscriptionService.warmUp().catch(() => {
       Logger.warning('Aquecimento da transcrição falhou; o motor carrega na primeira chamada.', 'Server');
     });
-  }, transcriptionWarmUpMs);
-  warmUpTimer.unref?.();
+  }, transcriptionWarmUpMs) : undefined;
+  warmUpTimer?.unref?.();
 
   const shutdown = async () => {
     server.stop();

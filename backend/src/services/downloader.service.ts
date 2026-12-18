@@ -13,7 +13,7 @@ import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
-import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/ttlCache.util';
+import { TtlCache, canonicalMediaUrl, hashParams, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parsePinterestWidgetPin, type PinterestPinMedia } from '@utils/pinterestPin.util';
 import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
@@ -22,6 +22,7 @@ import { parseFacebookPublicPage } from '@utils/facebookPublic.util';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { createWriteStream, unlinkSync } from 'node:fs';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
@@ -41,7 +42,7 @@ const resolvedDownloadCache = new TtlCache<{
   thumbnail?: string;
   metadata: MediaMetadata;
   imageFilenames?: string[];
-}>(25 * 60 * 1000, 200);
+}>(25 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
 
 /** Resoluções em andamento, por chave: pedidos iguais compartilham uma só. */
 const inflightDownloads = new Map<string, Promise<DownloadResponseDTO>>();
@@ -50,7 +51,7 @@ const inflightDownloads = new Map<string, Promise<DownloadResponseDTO>>();
  * Pin resolvido reaproveitado entre tipos: pedir imagem e depois gif
  * (ou vídeo) do mesmo pin não relê a página nem a fonte leve.
  */
-const pinterestPinCache = new TtlCache<PinterestPinMedia>(10 * 60 * 1000, 200);
+const pinterestPinCache = new TtlCache<PinterestPinMedia>(10 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
 
 export function downloadCacheKey(dto: DownloadRequestDTO): string {
   const url = dto.url?.trim();
@@ -807,6 +808,12 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async runFfmpeg(args: string[], timeoutMs = 120_000, signal?: AbortSignal): Promise<void> {
+    // Montagem/conversão de vídeo é o processo local mais pesado:
+    // exclusivo no orçamento padrão (peso 2).
+    return runHeavyWork(2, () => this.runFfmpegInternal(args, timeoutMs, signal));
+  }
+
+  private async runFfmpegInternal(args: string[], timeoutMs = 120_000, signal?: AbortSignal): Promise<void> {
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) throw new DangerError('Não foi possível preparar esta mídia agora. Tente novamente mais tarde.', 502);
     const remoteInput = args.some(arg => /^https:\/\//i.test(arg));
@@ -934,7 +941,7 @@ class BaseDownloaderService implements IDownloaderService {
       // de figurinha, com bem menos CPU e arquivo menor. A contagem
       // de quadros antiga decodificava o GIF inteiro só para conferir.
       await this.runFfmpeg([
-        '-threads', '0',
+        '-threads', '2',
         '-t', '20', '-i', input,
         '-vf', 'fps=8,scale=min(320\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=64:stats_mode=diff[p];[s1][p]paletteuse=dither=none',
         '-loop', '0', outputPath

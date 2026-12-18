@@ -4,7 +4,7 @@ import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import type { ResolvedMedia } from '@interface/IDownload';
-import { TtlCache, canonicalMediaUrl, shareInflight } from '@utils/ttlCache.util';
+import { TtlCache, canonicalMediaUrl, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -97,7 +97,7 @@ export function extractCapCutMedia(html: string): {
  * Cache de templates resolvidos (10 min) e pedidos simultâneos
  * compartilhados: repetir o mesmo template não relê a página.
  */
-const capcutCache = new TtlCache<ResolvedMedia>(10 * 60 * 1000, 200);
+const capcutCache = new TtlCache<ResolvedMedia>(10 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
 const inflightCapcut = new Map<string, Promise<ResolvedMedia>>();
 
 /** Invalida o cache de templates (ex.: testes). */

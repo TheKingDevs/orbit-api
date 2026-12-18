@@ -1,7 +1,7 @@
 import { Logger } from '@utils/logger';
 import { markCacheHit } from '@utils/cacheHit.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
-import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, estimatedByteSize } from '@utils/ttlCache.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 
 // Busca repetida em poucos minutos é a mesma lista: cache de 5 min
@@ -10,7 +10,7 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 // buscar com qualquer limite, em qualquer versão, aquece o play e
 // vice-versa — uma consulta só para o mesmo nome.
 const SEARCH_MAX_ITEMS = 50;
-const searchCache = new TtlCache<YouTubeSearchItem[]>(5 * 60 * 1000, 200);
+const searchCache = new TtlCache<YouTubeSearchItem[]>(5 * 60 * 1000, 200, 4 * 1024 * 1024, estimatedByteSize);
 const searchInFlight = new InFlightDedupe<YouTubeSearchItem[]>();
 
 /** Invalida o cache de busca (ex.: testes ou mudança de comportamento). */

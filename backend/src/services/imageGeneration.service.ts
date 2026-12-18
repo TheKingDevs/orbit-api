@@ -6,11 +6,12 @@ import { join } from 'path';
 import { DangerError } from '@errors/index';
 import { RateLimitError } from '@errors/RateLimitError';
 import { imageGenerationMinIntervalMs, imageGenerationTimeoutMs } from '@utils/timeout.util';
-import { hashParams, InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
+import { hashParams, InFlightDedupe, TtlCache, estimatedByteSize } from '@utils/ttlCache.util';
 import { imageDimensions } from '@utils/imageDims.util';
 import { storageService } from '@services/storage.service';
 import { readBodyWithLimit, readJsonWithLimit } from '@utils/responseLimit.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { askTextAi } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
 
@@ -111,7 +112,7 @@ interface CachedImage {
 // devolvia link morto. 25 min mantém a reutilização dentro da vida
 // real do arquivo, e o nome (não a URL) é guardado para a URL ser
 // montada com a base de cada pedido.
-const imageCache = new TtlCache<CachedImage>(25 * 60_000, 200);
+const imageCache = new TtlCache<CachedImage>(25 * 60_000, 200, 1024 * 1024, estimatedByteSize);
 const imageInFlight = new InFlightDedupe<CachedImage>();
 
 /** Limpa o cache determinístico (ex.: testes). */
@@ -280,6 +281,10 @@ async function fetchGeneratedImage(
 }
 
 async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
+  return runHeavyWork(2, () => runFfmpegInternal(args, timeoutMs));
+}
+
+async function runFfmpegInternal(args: string[], timeoutMs = 30_000): Promise<void> {
   const ffmpeg = Bun.which('ffmpeg');
   if (!ffmpeg) throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
   const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', ...args], {

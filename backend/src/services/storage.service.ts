@@ -316,7 +316,9 @@ class StorageService {
           await reader.cancel().catch(() => undefined);
           throw new Error(`A mídia excede o limite permitido de ${Math.floor(maxBytes / (1024 * 1024))} MB.`);
         }
-        writer.write(value);
+        // Aguarda o disco: sem isso, rede mais rápida que o disco
+        // acumulava o arquivo inteiro na fila do writer em memória.
+        await writer.write(value);
       }
       await writer.end();
     } catch (error) {

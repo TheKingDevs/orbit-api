@@ -7,19 +7,19 @@ import { StickerEffect } from '@apptypes/sticker.type';
 import { FontUtil } from '@utils/font.util';
 import { Logger } from '@utils/logger';
 import { fetchSafeUrl } from '@utils/urlSecurity.util';
-import { Semaphore } from '@utils/semaphore.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
+import { imageDimensions } from '@utils/imageDims.util';
 import { createHash } from 'crypto';
 import { WarningError } from '@errors/index';
 
 type FontWeight = 'normal' | 'bold';
 const REMOTE_IMAGE_TIMEOUT_MS = 3_000;
 const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
-const canvasSemaphore = new Semaphore(4);
 // Teto de bytes além do de entradas: imagem grande em cache não pode
 // somar centenas de MB numa instância de 512 MB.
-const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 24 * 1024 * 1024, buffer => buffer.length);
+const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 12 * 1024 * 1024, buffer => buffer.length);
 const canvasInFlight = new InFlightDedupe<Buffer>();
 
 export class CanvasService implements ICanvasService {
@@ -47,7 +47,7 @@ export class CanvasService implements ICanvasService {
     if (cached) { markCacheHit(); return cached; }
 
     return canvasInFlight.run(cacheKey, async () => {
-      const result = await canvasSemaphore.run(() => this.generateWelcomeCardInternal(dto));
+      const result = await runHeavyWork(1, () => this.generateWelcomeCardInternal(dto));
       canvasCache.set(cacheKey, result);
       return result;
     });
@@ -94,7 +94,7 @@ export class CanvasService implements ICanvasService {
     if (cached) { markCacheHit(); return cached; }
 
     return canvasInFlight.run(cacheKey, async () => {
-      const result = await canvasSemaphore.run(() => this.generateGoodbyeCardInternal(dto));
+      const result = await runHeavyWork(1, () => this.generateGoodbyeCardInternal(dto));
       canvasCache.set(cacheKey, result);
       return result;
     });
@@ -224,6 +224,13 @@ export class CanvasService implements ICanvasService {
 
     const bytes = await readBodyWithLimit(response, MAX_REMOTE_IMAGE_BYTES);
     if (bytes.byteLength > MAX_REMOTE_IMAGE_BYTES) throw new Error('Imagem excede o limite de 20 MB.');
+    // O cartão desenha no máximo 800x300: decodificar imagem de
+    // dezenas de megapixels só para reduzir no desenho estourava a
+    // memória (PNG pequeno de 8000x8000 = +252 MB medidos).
+    const dims = imageDimensions(bytes);
+    if (dims && (dims.width > 4096 || dims.height > 4096 || dims.width * dims.height > 8 * 1024 * 1024)) {
+      throw new Error('Imagem com dimensões grandes demais para o cartão.');
+    }
     return loadImage(Buffer.from(bytes));
   }
 
