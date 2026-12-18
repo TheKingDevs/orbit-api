@@ -33,7 +33,11 @@ export const NEWS: NewsEntry[] = [
       "**Trabalhos**: documentação completa de criar, listar, consultar e cancelar.",
       "**IA de texto**: volta a responder, sem precisar de chave.",
       "**Resumo de áudio**: resume de verdade, cobrindo começo, meio e fim.",
-      "**Play**: reaproveita a mesma busca da pesquisa e responde mais rápido."
+      "**Play**: reaproveita a mesma busca da pesquisa e responde mais rápido.",
+      "**IA de texto equilibrada** responde de verdade, sem cair no tempo limite.",
+      "**Resumo** respeita o idioma pedido e o tamanho: detalhado é maior que o equilibrado, sem cortar no meio da frase.",
+      "**Transcrição** de áudio longo mais rápida, com os trechos processados ao mesmo tempo.",
+      "**OCR** lê português, inglês e espanhol com os acentos certos."
     ]
   },
   {
