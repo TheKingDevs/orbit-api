@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { SummarizationService } from '@services/summarization.service';
+import { SummarizationService, summaryLanguageMatches, trimIncompleteEnding } from '@services/summarization.service';
 import { summarizeLocally } from '@services/localSummary.service';
 import { resetTextAiStateForTests } from '@services/textAi.service';
 
@@ -149,8 +149,13 @@ describe('resumo local cobre o conteúdo inteiro', () => {
   test('prompt da IA pede síntese do conteúdo inteiro em qualquer tamanho', async () => {
     const prompts: string[] = [];
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-      prompts.push(JSON.parse(String(init?.body)).messages[0].content);
-      return Response.json({ choices: [{ message: { content: 'O aplicativo de entregas para restaurantes pequenos foi testado por meses, o cadastro dos entregadores foi simplificado e o lançamento nacional ficou para quinze de março.' } }] });
+      const prompt = JSON.parse(String(init?.body)).messages[0].content as string;
+      prompts.push(prompt);
+      // Detalhado de verdade é mais longo que o equilibrado.
+      const content = prompt.includes('resumo detalhado')
+        ? 'O aplicativo de entregas para restaurantes pequenos foi testado por meses com parceiros, os pedidos chegaram mais rápido aos clientes e o maior problema foi o cadastro dos entregadores. A equipe simplificou o cadastro, reduziu as etapas pela metade e o lançamento nacional ficou para quinze de março, com suporte todos os dias e meta de duzentos restaurantes no primeiro mês.'
+        : 'O aplicativo de entregas para restaurantes pequenos foi testado por meses, o cadastro dos entregadores foi simplificado e o lançamento nacional ficou para quinze de março.';
+      return Response.json({ choices: [{ message: { content } }] });
     }) as unknown as typeof fetch;
     for (const length of ['short', 'medium', 'detailed'] as const) {
       resetTextAiStateForTests();
@@ -163,8 +168,9 @@ describe('resumo local cobre o conteúdo inteiro', () => {
       expect(prompt).toContain('começo, meio e fim');
       expect(prompt).toContain('próprias palavras');
       expect(prompt).toContain('não copie a abertura');
-      expect(prompt).toContain('no máximo');
-      expect(prompt).toContain('palavras');
+      // Faixa de palavras (piso e teto), não só teto: é o piso que
+      // diferencia o detalhado do equilibrado.
+      expect(prompt).toMatch(/no máximo \d+ palavras|entre \d+ e \d+ palavras/);
     }
   });
 });
@@ -285,5 +291,80 @@ describe('transcrição curta resume de verdade', () => {
     );
     expect(summary).toContain('John Hall');
     expect(summary.split('\n').every(line => line.startsWith('- '))).toBe(true);
+  });
+});
+
+
+describe('tamanhos e idioma do resumo', () => {
+  const AUDIO_LIKE =
+    'Hoje eu falei com a equipe sobre as vendas do trimestre e os números vieram melhores do que o esperado porque a divulgação nas redes sociais funcionou bem e o suporte respondeu mais rápido. A gente decidiu contratar mais duas pessoas e revisar as metas no mês que vem com todo mundo presente na reunião de planejamento do próximo trimestre inteiro da empresa.';
+
+  test('detalhado local é maior que o equilibrado, que é maior que o curto', () => {
+    const short = summarizeLocally(AUDIO_LIKE, { language: 'pt', style: 'paragraph', length: 'short' });
+    const medium = summarizeLocally(AUDIO_LIKE, { language: 'pt', style: 'paragraph', length: 'medium' });
+    const detailed = summarizeLocally(AUDIO_LIKE, { language: 'pt', style: 'paragraph', length: 'detailed' });
+    expect(medium.length).toBeGreaterThan(short.length);
+    expect(detailed.length).toBeGreaterThan(medium.length * 1.1);
+    expect(detailed.length).toBeLessThan(AUDIO_LIKE.length);
+  });
+
+  test('resumo local não termina no meio da frase', () => {
+    const transcript =
+      'hoje eu quero falar sobre a reunião de ontem com a equipe de vendas e sobre os resultados do trimestre porque as vendas cresceram bastante nos últimos meses principalmente nas regiões do sul e do sudeste do país e isso aconteceu depois que a gente mudou a estratégia de divulgação nas redes sociais e também depois que o time de suporte passou a responder mais rápido os clientes que chamavam no chat durante o dia inteiro e no fim da reunião a gente decidiu contratar mais duas pessoas para o suporte e marcar uma nova reunião para o mês que vem para revisar as metas do próximo trimestre com todo mundo presente';
+    for (const length of ['short', 'medium', 'detailed'] as const) {
+      const summary = summarizeLocally(transcript, { language: 'pt', style: 'paragraph', length });
+      expect(summary).not.toMatch(/\b(e|que|de|da|do|em|no|na|com|para|sobre|a|o)\.$/i);
+      expect(summary.endsWith('.')).toBe(true);
+    }
+    const detailed = summarizeLocally(transcript, { language: 'pt', style: 'paragraph', length: 'detailed' });
+    const medium = summarizeLocally(transcript, { language: 'pt', style: 'paragraph', length: 'medium' });
+    expect(detailed.length).toBeGreaterThan(medium.length);
+  });
+
+  test('frase final incompleta da IA é cortada ou rejeitada', () => {
+    expect(trimIncompleteEnding('O plano reduz o trânsito no centro. Os corredores de ônibus começam em'))
+      .toBe('O plano reduz o trânsito no centro.');
+    expect(trimIncompleteEnding('Resumo completo e fechado.')).toBe('Resumo completo e fechado.');
+    expect(trimIncompleteEnding('começo cortado no meio da')).toBeUndefined();
+  });
+
+  test('idioma do resumo é conferido na saída', () => {
+    expect(summaryLanguageMatches('The city announced a plan to reduce traffic in the center with bus corridors and bike lanes for everyone.', 'en')).toBe(true);
+    expect(summaryLanguageMatches('A cidade anunciou um plano para reduzir o trânsito no centro com corredores de ônibus para todos os moradores.', 'en')).toBe(false);
+    expect(summaryLanguageMatches('A cidade anunciou um plano para reduzir o trânsito no centro com corredores de ônibus para todos os moradores.', 'pt')).toBe(true);
+  });
+
+  test('IA ignorando o idioma pedido recebe correção e responde no idioma', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return Response.json({
+        choices: [{
+          message: {
+            content: calls === 1
+              ? 'A cidade quer aliviar o trânsito central com corredores de ônibus, ciclovias e calçadas acessíveis, começando em março e publicando relatórios mensais de acompanhamento para os moradores.'
+              : 'The city wants to ease downtown traffic with exclusive bus corridors, bike lanes and accessible sidewalks, starting in March and publishing monthly progress reports for residents.'
+          }
+        }]
+      });
+    }) as unknown as typeof fetch;
+    const result = await SummarizationService.summarizeDetailed(LONG_TEXT, {
+      language: 'en', style: 'paragraph', length: 'medium'
+    });
+    expect(calls).toBe(2);
+    expect(result.language).toBe('en');
+    expect(result.summary).toContain('downtown traffic');
+  });
+
+  test('sem IA no idioma pedido, o resumo declara o idioma real', async () => {
+    globalThis.fetch = (async () =>
+      new Response('limite', { status: 429 })) as unknown as typeof fetch;
+    const result = await SummarizationService.summarizeDetailed(LONG_TEXT, {
+      language: 'en', style: 'paragraph', length: 'medium'
+    });
+    // Resumo do servidor mantém o idioma do texto e diz isso, em vez
+    // de repetir o 'en' pedido como se tivesse traduzido.
+    expect(result.language).toBe('pt');
+    expect(result.summary.toLowerCase()).toContain('mobilidade');
   });
 });

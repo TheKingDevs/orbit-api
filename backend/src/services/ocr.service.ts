@@ -2,9 +2,9 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { DangerError, InvalidParameterError } from '@errors/index';
 import type { IOcrService, OcrResult } from '@interface/IOcr';
-import type { TranscribeLanguage } from '@apptypes/transcribe.type';
+import type { OcrLanguage } from '@apptypes/ai.type';
 import { getTempDir } from '@utils/temp.util';
-import { localProcessTimeoutMs } from '@utils/timeout.util';
+import { localProcessTimeoutMs, ocrTimeoutMs } from '@utils/timeout.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 import { InFlightDedupe, TtlCache, hashBytes, estimatedByteSize } from '@utils/ttlCache.util';
@@ -57,8 +57,30 @@ function detectImageFormat(data: Buffer): string | undefined {
   return IMAGE_FORMATS.find(format => format.matches(data))?.extension;
 }
 
+
+interface LanguageAttempt {
+  engine: string;
+  declared: string;
+}
+
+const LANGUAGE_ATTEMPTS: Record<OcrLanguage, LanguageAttempt[]> = {
+  pt: [{ engine: 'por', declared: 'pt' }],
+  en: [{ engine: 'eng', declared: 'en' }],
+  es: [
+    { engine: 'spa', declared: 'es' },
+    { engine: 'por', declared: 'pt' }
+  ],
+  auto: [
+    { engine: 'por+eng+spa', declared: 'pt+en+es' },
+    { engine: 'por+eng', declared: 'pt+en' },
+    { engine: 'por', declared: 'pt' }
+  ]
+};
+
+class OcrLanguageUnavailable extends Error {}
+
 class OcrServiceImpl implements IOcrService {
-  async recognize(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
+  async recognize(data: Uint8Array, language: OcrLanguage): Promise<OcrResult> {
     const cacheKey = data.byteLength ? `${language}:${hashBytes(data)}` : '';
     const cached = cacheKey ? ocrCache.get(cacheKey) : undefined;
     if (cached) return cached;
@@ -71,7 +93,7 @@ class OcrServiceImpl implements IOcrService {
     });
   }
 
-  private async recognizeInternal(data: Uint8Array, language: TranscribeLanguage): Promise<OcrResult> {
+  private async recognizeInternal(data: Uint8Array, language: OcrLanguage): Promise<OcrResult> {
     if (data.byteLength === 0) {
       throw new InvalidParameterError('A imagem enviada está vazia.');
     }
@@ -105,78 +127,115 @@ class OcrServiceImpl implements IOcrService {
 
     const directory = mkdtempSync(join(getTempDir(), 'orbit-ocr-'));
     const inputPath = join(directory, `input.${extension}`);
-    const engineLanguage = language === 'pt' ? 'por' : language === 'en' ? 'eng' : 'por+eng';
 
     try {
       writeFileSync(inputPath, image);
       const ocrInputPath = await this.prepareInput(inputPath, directory, image);
 
-      let processHandle: Bun.ReadableSubprocess;
-      try {
-        processHandle = Bun.spawn(
-          [executable, ocrInputPath, 'stdout', '-l', engineLanguage, '--psm', '3'],
-          // Poucas threads internas: em fração de CPU, o paralelismo
-          // padrão só disputa a mesma cota.
-          { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: '2' }) }
-        );
-      } catch {
-        throw new DangerError('Não foi possível ler o texto desta imagem agora. Tente novamente mais tarde.', 503);
-      }
-
-      let timedOut = false;
-      const timeout = setTimeout(() => {
-        timedOut = true;
-        processHandle.kill();
-      }, localProcessTimeoutMs());
-      timeout.unref?.();
-
-      const [text, stderr, exitCode] = await Promise.all([
-        readStreamCapped(processHandle.stdout, 1024 * 1024),
-        readStreamCapped(processHandle.stderr, 64 * 1024),
-        processHandle.exited
-      ]);
-      clearTimeout(timeout);
-
-      if (timedOut) {
-        throw new DangerError('A leitura do texto demorou demais. Tente com uma imagem menor.', 504);
-      }
-
-      if (exitCode !== 0) {
-        if (/failed loading language|error opening data file|tessdata/i.test(stderr)) {
-          throw new DangerError('Não foi possível ler o texto neste idioma. Tente com language=auto.', 503);
+      let lastUnavailable: unknown;
+      for (const attempt of LANGUAGE_ATTEMPTS[language]) {
+        try {
+          const text = await this.runEngine(executable, ocrInputPath, attempt.engine);
+          return { text: text.trim(), language: attempt.declared };
+        } catch (error) {
+          if (!(error instanceof OcrLanguageUnavailable)) throw error;
+          lastUnavailable = error;
         }
-
-        throw new InvalidParameterError('Não foi possível ler o conteúdo desta imagem.');
       }
-
-      return {
-        text: text.trim(),
-        language: language === 'auto' ? 'pt+en' : language
-      };
+      void lastUnavailable;
+      throw new DangerError(
+        'Não foi possível ler o texto neste idioma agora. Tente novamente mais tarde.',
+        503
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   }
 
+  private async runEngine(
+    executable: string,
+    inputPath: string,
+    engineLanguage: string
+  ): Promise<string> {
+    let processHandle: Bun.ReadableSubprocess;
+    try {
+      processHandle = Bun.spawn(
+        [
+          executable, inputPath, 'stdout',
+          '-l', engineLanguage,
+          '--oem', '1',
+          '--psm', '3',
+          // A imagem preparada já vem ampliada; declarar a resolução
+          // evita que o leitor subestime o tamanho da letra e perca
+          // acentos pequenos (tilde, cedilha, ponto do i).
+          '--dpi', '300'
+        ],
+        // Poucas threads internas: em fração de CPU, o paralelismo
+        // padrão só disputa a mesma cota.
+        { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: '2' }) }
+      );
+    } catch {
+      throw new DangerError('Não foi possível ler o texto desta imagem agora. Tente novamente mais tarde.', 503);
+    }
+
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      processHandle.kill();
+    }, ocrTimeoutMs());
+    timeout.unref?.();
+
+    const [text, stderr, exitCode] = await Promise.all([
+      readStreamCapped(processHandle.stdout, 1024 * 1024),
+      readStreamCapped(processHandle.stderr, 64 * 1024),
+      processHandle.exited
+    ]);
+    clearTimeout(timeout);
+
+    if (timedOut) {
+      throw new DangerError('A leitura do texto demorou demais. Tente com uma imagem menor.', 504);
+    }
+
+    if (exitCode !== 0) {
+      if (/failed loading language|error opening data file|tessdata/i.test(stderr)) {
+        throw new OcrLanguageUnavailable(engineLanguage);
+      }
+      throw new InvalidParameterError('Não foi possível ler o conteúdo desta imagem.');
+    }
+
+    return text;
+  }
+
   /**
-   * Imagem gigante é reduzida para o teto de leitura antes do OCR.
-   * Se a redução falhar, segue com o arquivo original: reduzir é
-   * otimização, não requisito.
+   * Prepara a imagem para leitura: letra pequena é ampliada, imagem
+   * gigante é reduzida ao teto, e tudo passa por cinza, contraste,
+   * nitidez leve e borda branca. Acento é detalhe pequeno — sem
+   * ampliar, til, cedilha e acento agudo somem ou viram outra letra.
+   * Se a preparação falhar, segue com o arquivo original: preparar é
+   * melhoria de leitura, não requisito.
    */
   private async prepareInput(inputPath: string, directory: string, image: Buffer): Promise<string> {
-    const dims = imageDimensions(image);
-    if (!dims || Math.max(dims.width, dims.height) <= MAX_OCR_SIDE) return inputPath;
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) return inputPath;
-    const scaledPath = join(directory, 'scaled.png');
+    const dims = imageDimensions(image);
+    const maxSide = dims ? Math.max(dims.width, dims.height) : 0;
+    const scale = !dims
+      ? ''
+      : maxSide > MAX_OCR_SIDE
+        ? `scale=w='min(iw,${MAX_OCR_SIDE})':h='min(ih,${MAX_OCR_SIDE})':force_original_aspect_ratio=decrease:flags=lanczos,`
+        : maxSide <= 1_400
+          ? `scale=w='min(iw*2,2200)':h='min(ih*2,2200)':force_original_aspect_ratio=decrease:flags=lanczos,`
+          : '';
+    const preparedPath = join(directory, 'prepared.png');
     try {
       const proc = Bun.spawn(
         [
           ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
           '-threads', '2', '-protocol_whitelist', 'file', '-i', inputPath,
           '-filter_threads', '2',
-          '-vf', `scale=w='min(iw,${MAX_OCR_SIDE})':h='min(ih,${MAX_OCR_SIDE})':force_original_aspect_ratio=decrease:flags=lanczos`,
-          '-frames:v', '1', '-c:v', 'png', '-compression_level', '1', scaledPath
+          '-vf',
+          `${scale}format=gray,eq=contrast=1.12:brightness=0.01,unsharp=5:5:0.6:5:5:0,pad=iw+48:ih+48:24:24:white`,
+          '-frames:v', '1', '-c:v', 'png', '-compression_level', '1', preparedPath
         ],
         { stdout: 'ignore', stderr: 'ignore', env: childProcessEnv() }
       );
@@ -184,7 +243,7 @@ class OcrServiceImpl implements IOcrService {
       timeout.unref?.();
       const exitCode = await proc.exited;
       clearTimeout(timeout);
-      return exitCode === 0 ? scaledPath : inputPath;
+      return exitCode === 0 ? preparedPath : inputPath;
     } catch {
       return inputPath;
     }

@@ -87,6 +87,8 @@ interface TextSource {
   apiKey?: string;
   extraHeaders?: Record<string, string>;
   extraBody?: Record<string, unknown>;
+  /** Teto de saída próprio, quando menor que o do perfil. */
+  maxOutputTokens?: number;
 }
 
 function envKey(...names: string[]): string | undefined {
@@ -153,8 +155,15 @@ interface ProfileTiming {
 }
 export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
   rapido: { maxOutputTokens: 1_600, primaryAttemptMs: 10_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 },
-  equilibrado: { maxOutputTokens: 2_000, primaryAttemptMs: 10_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 },
-  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 9_000, hedgeMs: 5_000, reserveAfterMs: 8_000, reserveAttemptMs: 5_000, deadlineMs: 13_000 }
+  // Equilibrado começa pelo modelo mais lento e gera mais texto
+  // (raciocínio + resposta): com o mesmo prazo do rápido, a tentativa
+  // principal era abortada aos 10s, o segundo modelo só entrava aos
+  // 5s e o terceiro aos 10s com 5s de orçamento — ninguém terminava
+  // e o perfil falhava sempre, mesmo com as fontes respondendo.
+  // Prazo e tentativa acompanham o tempo real de geração desse
+  // perfil, e o próximo modelo entra mais cedo na corrida.
+  equilibrado: { maxOutputTokens: 1_800, primaryAttemptMs: 16_000, hedgeMs: 3_500, reserveAfterMs: 10_000, reserveAttemptMs: 8_000, deadlineMs: 20_000 },
+  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 11_000, hedgeMs: 3_500, reserveAfterMs: 8_000, reserveAttemptMs: 5_000, deadlineMs: 13_000 }
 };
 
 const KEYLESS_A_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions';
@@ -184,7 +193,10 @@ function buildSources(profile: TextAiProfile): TextSource[] {
     // Nome válido do catálogo da fonte; o apelido antigo passou a ser
     // recusado como modelo inválido.
     model: 'openai-fast',
-    stage: 1
+    stage: 1,
+    // Fonte de reserva: teto menor encurta a geração dela, que entra
+    // tarde na corrida e tem pouco orçamento até o prazo do perfil.
+    maxOutputTokens: 1_200
   });
 
   const reserve = reserveKey();
@@ -502,7 +514,12 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       controller.abort();
     }, budgetMs);
     timer.unref?.();
-    const attempt = askSource(source, prompt, controller.signal, timing.maxOutputTokens)
+    const attempt = askSource(
+      source,
+      prompt,
+      controller.signal,
+      Math.min(timing.maxOutputTokens, source.maxOutputTokens ?? timing.maxOutputTokens)
+    )
       .then((text): AttemptOutcome => ({ source, text, abortedByUs: false, timedOut: false }))
       .catch((error): AttemptOutcome => ({
         source,
@@ -596,7 +613,9 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
         if (pause.kind === 'quota') noteWait(pause.ms);
       }
       Logger.warning(
-        `Fonte de IA de texto indisponível (HTTP ${failure.status ?? 'rede'}); tentando a próxima.`,
+        // Só no log do servidor: qual fonte falhou, para diagnóstico.
+        // Para o usuário vai apenas a mensagem profissional.
+        `Fonte de IA de texto indisponível (${outcome.source.id}, HTTP ${failure.status ?? 'rede'}); tentando a próxima.`,
         'IA'
       );
 

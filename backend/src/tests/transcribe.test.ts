@@ -7,7 +7,7 @@ import { ITranscriptionEngine } from '@interface/ITranscription';
 import { transcribeRoute } from '@routes/api/transcribe';
 import { publicWelcomeRoute } from '@routes/public/welcome';
 import { db } from '@utils/db.util';
-import { TranscriptionService, TranscriptionServiceImpl } from '@services/transcription.service';
+import { clearTranscriptionCache, splitChunkRanges, TranscriptionService, TranscriptionServiceImpl } from '@services/transcription.service';
 import { TranscribeLanguage, TranscriptionResult } from '@apptypes/transcribe.type';
 import { ValidatorUtil } from '@utils/validator.util';
 
@@ -239,4 +239,88 @@ describe('Endpoint /api/transcribe', () => {
     expect(data.endpoints.canvas_attp).toContain('/api/canvas/attp');
     expect(data.endpoints.transcribe).toContain('/api/transcribe');
   });
+});
+
+
+describe('transcrição rápida sem perder ordem nem qualidade', () => {
+  test('corte de trecho procura o silêncio em vez de partir a palavra', () => {
+    const sampleRate = 16_000;
+    const samples = new Float32Array(sampleRate * 60).fill(0.4);
+    // Silêncio entre 23s e 24s: o primeiro corte (janela de 25s)
+    // deve cair ali, não aos 25s no meio da fala.
+    samples.fill(0, sampleRate * 23, sampleRate * 24);
+    const ranges = splitChunkRanges(samples, sampleRate, 25);
+    expect(ranges.length).toBeGreaterThanOrEqual(3);
+    expect(ranges[0].end).toBeGreaterThanOrEqual(sampleRate * 23);
+    expect(ranges[0].end).toBeLessThanOrEqual(sampleRate * 24);
+    // Faixas contíguas, sem buraco nem sobreposição.
+    for (let i = 1; i < ranges.length; i += 1) {
+      expect(ranges[i].start).toBe(ranges[i - 1].end);
+    }
+    expect(ranges[ranges.length - 1].end).toBe(samples.length);
+  });
+
+  test('trechos decodificam em paralelo e o texto mantém a ordem', async () => {
+    if (!Bun.which('ffmpeg')) return;
+    // WAV de 75s com amplitude diferente por terço, para identificar
+    // cada trecho mesmo terminando fora de ordem.
+    const sampleRate = 16_000;
+    const total = sampleRate * 75;
+    const wav = Buffer.alloc(44 + total * 2);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + total * 2, 4); wav.write('WAVE', 8);
+    wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22); wav.writeUInt32LE(sampleRate, 24);
+    wav.writeUInt32LE(sampleRate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+    wav.write('data', 36); wav.writeUInt32LE(total * 2, 40);
+    for (let i = 0; i < total; i += 1) {
+      const third = Math.floor(i / (sampleRate * 25));
+      const amplitude = [0.15, 0.3, 0.45][Math.min(2, third)];
+      wav.writeInt16LE(Math.round(Math.sin(i / 10) * amplitude * 32767), 44 + i * 2);
+    }
+    let active = 0;
+    let maxActive = 0;
+    const engine: ITranscriptionEngine = {
+      async transcribe(samples) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        // Primeiro trecho demora mais: sem ordem preservada, ele
+        // apareceria por último no texto.
+        const level = Math.max(...Array.from(samples.slice(0, 2000)).map(Math.abs));
+        await new Promise(resolve => setTimeout(resolve, level < 0.2 ? 120 : 20));
+        active -= 1;
+        return { text: `nível ${level.toFixed(2)}`, language: 'pt' };
+      }
+    };
+    clearTranscriptionCache();
+    const service = new TranscriptionServiceImpl(engine);
+    const result = await service.transcribe(
+      { data: wav, filename: 'longo.wav', mimeType: 'audio/wav' },
+      'pt'
+    );
+    expect(maxActive).toBeGreaterThan(1);
+    const levels = result.text.split('nível ').filter(Boolean).map(part => parseFloat(part));
+    expect(levels.length).toBeGreaterThanOrEqual(3);
+    expect(levels[0]).toBeLessThan(levels[levels.length - 1]);
+  }, 30_000);
+
+  test('mesmo arquivo em automático e depois pt forçado usa o cache', async () => {
+    if (!mp3) return;
+    clearTranscriptionCache();
+    const engine = new FakeEngine();
+    const service = new TranscriptionServiceImpl(engine);
+    const auto = await service.transcribe(
+      { data: mp3, filename: 'sample.mp3', mimeType: 'audio/mpeg' },
+      'auto'
+    );
+    expect(auto.language).toBe('pt');
+    const forced = await service.transcribe(
+      { data: mp3, filename: 'sample.mp3', mimeType: 'audio/mpeg' },
+      'pt'
+    );
+    expect(forced.text).toBe(auto.text);
+    expect(forced.requestedLanguage).toBe('pt');
+    // Uma decodificação só para os dois pedidos.
+    expect(engine.calls).toBe(1);
+    clearTranscriptionCache();
+  }, 30_000);
 });

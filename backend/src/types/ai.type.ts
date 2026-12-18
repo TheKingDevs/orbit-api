@@ -19,10 +19,17 @@ const SummaryOptionsSchema = z.object({
   )
 });
 
+// OCR lê português, inglês e espanhol (acentos dos três); resumo e
+// transcrição seguem com o conjunto próprio deles.
+const OcrLanguageSchema = z.preprocess(
+  value => (typeof value === 'string' ? value.trim().toLowerCase() : value),
+  z.enum(['auto', 'pt', 'en', 'es'])
+);
+
 export const OcrSchema = z.object({
-  language: LanguageSchema.optional(),
-  idioma: LanguageSchema.optional(),
-  lang: LanguageSchema.optional()
+  language: OcrLanguageSchema.optional(),
+  idioma: OcrLanguageSchema.optional(),
+  lang: OcrLanguageSchema.optional()
 }).transform(data => ({
   language: data.language ?? data.idioma ?? data.lang ?? 'auto'
 }));
@@ -43,6 +50,7 @@ export const AudioSummarizeOptionsSchema = SummaryOptionsSchema.transform(data =
 }));
 
 export type OcrDTO = z.infer<typeof OcrSchema>;
+export type OcrLanguage = OcrDTO['language'];
 export type SummarizeDTO = z.infer<typeof SummarizeSchema>;
 export type AudioSummarizeOptionsDTO = z.infer<typeof AudioSummarizeOptionsSchema>;
 export type SummarizeOptions = Pick<SummarizeDTO, 'language' | 'style' | 'length'>;

@@ -11,6 +11,7 @@ import { createHash } from 'crypto';
 import { availableParallelism } from 'os';
 import { InFlightDedupe, TtlCache, estimatedByteSize } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { Semaphore } from '@utils/semaphore.util';
 import { audioRms, isDegenerateTranscript } from '@utils/transcriptionQuality.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 
@@ -75,6 +76,46 @@ export function clearTranscriptionCache(): void {
   transcriptionCache.clear();
 }
 
+
+/**
+ * Faixas dos trechos de um áudio longo. O corte procura o ponto mais
+ * silencioso perto do fim de cada janela em vez de cortar no meio de
+ * uma palavra: palavra partida gera texto errado e, às vezes, o loop
+ * repetitivo que obriga refazer o trecho inteiro.
+ */
+export function splitChunkRanges(
+  samples: Float32Array,
+  sampleRate: number,
+  chunkSeconds: number
+): Array<{ start: number; end: number }> {
+  const chunkSize = Math.floor(sampleRate * chunkSeconds);
+  const ranges: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  while (start < samples.length) {
+    let end = Math.min(samples.length, start + chunkSize);
+    if (end < samples.length) {
+      // Janela de busca do silêncio: últimos 4s do trecho, em blocos
+      // de 100ms; fica o bloco de menor energia média.
+      const searchFrom = Math.max(start + Math.floor(chunkSize * 0.6), end - sampleRate * 4);
+      const block = Math.max(1, Math.floor(sampleRate * 0.1));
+      let bestAt = end;
+      let bestEnergy = Number.POSITIVE_INFINITY;
+      for (let at = searchFrom; at + block <= end; at += block) {
+        let energy = 0;
+        for (let i = at; i < at + block; i += 8) energy += samples[i] * samples[i];
+        if (energy < bestEnergy) {
+          bestEnergy = energy;
+          bestAt = at + Math.floor(block / 2);
+        }
+      }
+      if (bestAt > start + sampleRate) end = bestAt;
+    }
+    ranges.push({ start, end });
+    start = end;
+  }
+  return ranges;
+}
+
 class TranscriptionServiceImpl implements ITranscriptionService {
   constructor(private readonly engine: ITranscriptionEngine = new SherpaWhisperEngine()) {}
 
@@ -87,7 +128,25 @@ class TranscriptionServiceImpl implements ITranscriptionService {
   async transcribe(input: TranscriptionInput, language: TranscribeLanguage): Promise<TranscriptionResult> {
     const cacheKey = this.cacheKey(input, language);
     const cached = cacheKey ? transcriptionCache.get(cacheKey) : undefined;
-    if (cached && !isDegenerateTranscript(cached.text)) { markCacheHit(); return cached; }
+    if (cached && !isDegenerateTranscript(cached.text)) {
+      markCacheHit();
+      return { ...cached, requestedLanguage: language };
+    }
+    // Mesmo arquivo já transcrito em detecção automática e o idioma
+    // detectado é o pedido agora: o texto é o mesmo, não decodifica
+    // de novo só porque o pedido forçou o idioma.
+    if (language !== 'auto') {
+      const autoKey = this.cacheKey(input, 'auto');
+      const autoCached = autoKey ? transcriptionCache.get(autoKey) : undefined;
+      if (
+        autoCached &&
+        autoCached.language === language &&
+        !isDegenerateTranscript(autoCached.text)
+      ) {
+        markCacheHit();
+        return { ...autoCached, requestedLanguage: language };
+      }
+    }
     if (cacheKey) {
       return transcriptionInFlight.run(cacheKey, () => this.transcribeOnce(input, language, cacheKey));
     }
@@ -118,7 +177,10 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     void operation.then(releaseSlot, releaseSlot);
 
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const timeoutError = new DangerError('A transcrição excedeu o tempo limite.', 504);
+    const timeoutError = new DangerError(
+      'A transcrição excedeu o tempo limite. Envie um áudio mais curto ou use um trabalho em segundo plano para áudios longos.',
+      504
+    );
     try {
       const result = await Promise.race([
         operation,
@@ -131,7 +193,17 @@ class TranscriptionServiceImpl implements ITranscriptionService {
           }, transcriptionTimeoutMs());
         })
       ]);
-      if (cacheKey) transcriptionCache.set(cacheKey, result);
+      if (cacheKey) {
+        transcriptionCache.set(cacheKey, result);
+        // E sob o idioma detectado: pedido seguinte forçando esse
+        // idioma (ou automático) reaproveita em vez de decodificar.
+        if (result.language === 'pt' || result.language === 'en') {
+          const detectedKey = this.cacheKey(input, result.language);
+          if (detectedKey && detectedKey !== cacheKey) {
+            transcriptionCache.set(detectedKey, result);
+          }
+        }
+      }
       return result;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -243,31 +315,35 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     chunkSeconds = 25
   ): Promise<{ text: string; language: string }> {
     const chunkSize = Math.floor(wav.sampleRate * chunkSeconds);
-    const parts: string[] = [];
-    let detected = '';
+    const ranges: Array<{ start: number; end: number }> = [];
     for (let start = rangeStart; start < rangeEnd; start += chunkSize) {
       const end = Math.min(rangeEnd, start + chunkSize);
-      if (end - start < wav.sampleRate * 0.5) break;
-      const chunk = await this.readSamples(wav, start, end - start);
-      if (audioRms(chunk) < 0.002) continue;
-      const part = await this.engine.transcribe(chunk, wav.sampleRate, language);
-      if (!detected && part.language) detected = part.language;
-      const text = part.text.trim();
-      if (text && !isDegenerateTranscript(text)) {
-        parts.push(text);
-      } else if (chunkSeconds > 12) {
-        // Trecho degenerado (ex.: detecção automática de idioma
-        // errada num trecho longo) é refeito em pedaços menores,
-        // que reiniciam o contexto, antes de ser descartado —
-        // descartar direto perdia a fala inteira do trecho.
-        const retry = await this.transcribeRange(wav, start, end, language, 12);
-        if (!detected && retry.language) detected = retry.language;
-        if (retry.text && !isDegenerateTranscript(retry.text)) parts.push(retry.text);
-      }
-      // Sem recuperação, o trecho degenerado é descartado e não
-      // contamina o todo.
+      if (end - start >= wav.sampleRate * 0.5) ranges.push({ start, end });
     }
-    return { text: parts.join(' ').trim(), language: detected };
+    // Trechos lidos do disco e decodificados em paralelo (até 3):
+    // em série, áudio longo somava o tempo de cada trecho. A ordem
+    // do texto é a ordem dos trechos, não a de término.
+    const chunkSemaphore = new Semaphore(3);
+    const parts = await Promise.all(
+      ranges.map(range =>
+        chunkSemaphore.run(async (): Promise<{ text: string; language: string }> => {
+          const chunk = await this.readSamples(wav, range.start, range.end - range.start);
+          if (audioRms(chunk) < 0.002) return { text: '', language: '' };
+          const part = await this.engine.transcribe(chunk, wav.sampleRate, language);
+          const text = part.text.trim();
+          if (text && !isDegenerateTranscript(text)) return { text, language: part.language };
+          if (chunkSeconds > 12) {
+            const retry = await this.transcribeRange(wav, range.start, range.end, language, 12);
+            if (retry.text && !isDegenerateTranscript(retry.text)) return retry;
+          }
+          return { text: '', language: part.language };
+        })
+      )
+    );
+    return {
+      text: parts.map(part => part.text).filter(Boolean).join(' ').trim(),
+      language: parts.find(part => part.language)?.language ?? ''
+    };
   }
 
   /** Cabeçalho do WAV (só os primeiros KB) + contagem de amostras. */
@@ -479,30 +555,29 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 }
 
 class SherpaWhisperEngine implements ITranscriptionEngine {
-  async warmUp(): Promise<void> {
-    await this.getRecognizer();
-  }
-
-  private recognizerPromise?: Promise<any>;
+  // Um reconhecedor por idioma, criado uma vez: trocar o idioma no
+  // reconhecedor único recarregava o modelo a cada alternância
+  // (automático -> pt -> automático) e serializava tudo numa fila.
+  // Decodificações simultâneas têm teto próprio: trechos do mesmo
+  // áudio e pedidos vizinhos dividem o motor sem empilhar sem limite.
+  private readonly recognizers = new Map<string, Promise<any>>();
+  private readonly decodeSemaphore = new Semaphore(3);
   private modelReady?: Promise<string>;
-  private currentLanguage?: string;
-  private queue: Promise<void> = Promise.resolve();
+
+  async warmUp(): Promise<void> {
+    // Automático e português aquecidos: são os pedidos comuns e o
+    // primeiro usuário não paga a carga do modelo.
+    await Promise.all([this.getRecognizer(''), this.getRecognizer('pt')]);
+  }
 
   async transcribe(
     samples: Float32Array,
     sampleRate: number,
     language: TranscribeLanguage
   ): Promise<{ text: string; language: string }> {
-    return this.enqueue(async () => {
-      const recognizer = await this.getRecognizer();
-      const desiredLanguage = language === 'auto' ? '' : language;
-
-      if (this.currentLanguage !== desiredLanguage) {
-        const modelDirectory = await this.ensureModel();
-        recognizer.setConfig(this.buildConfig(modelDirectory, desiredLanguage));
-        this.currentLanguage = desiredLanguage;
-      }
-
+    const desiredLanguage = language === 'auto' ? '' : language;
+    return this.decodeSemaphore.run(async () => {
+      const recognizer = await this.getRecognizer(desiredLanguage);
       const stream = recognizer.createStream();
       stream.acceptWaveform({ samples, sampleRate });
       const result = await recognizer.decodeAsync(stream);
@@ -517,15 +592,10 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
     });
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
-    this.queue = run.then(() => undefined, () => undefined);
-    return run;
-  }
-
-  private getRecognizer(): Promise<any> {
-    if (!this.recognizerPromise) {
-      this.recognizerPromise = (async () => {
+  private getRecognizer(language: string): Promise<any> {
+    let recognizer = this.recognizers.get(language);
+    if (!recognizer) {
+      recognizer = (async () => {
         let sherpa: any;
         try {
           sherpa = await import('sherpa-onnx-node');
@@ -533,20 +603,16 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
           throw new DangerError('Não foi possível transcrever agora. Tente novamente mais tarde.', 503);
         }
         const modelDirectory = await this.ensureModel();
-        const recognizer = await sherpa.OfflineRecognizer.createAsync(
-          this.buildConfig(modelDirectory, '')
+        return sherpa.OfflineRecognizer.createAsync(
+          this.buildConfig(modelDirectory, language)
         );
-
-        this.currentLanguage = '';
-        return recognizer;
       })();
-
-      this.recognizerPromise.catch(() => {
-        this.recognizerPromise = undefined;
+      recognizer.catch(() => {
+        this.recognizers.delete(language);
       });
+      this.recognizers.set(language, recognizer);
     }
-
-    return this.recognizerPromise;
+    return recognizer;
   }
 
   private buildConfig(modelDirectory: string, language: string): any {

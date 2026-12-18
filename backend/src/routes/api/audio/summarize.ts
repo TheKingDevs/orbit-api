@@ -19,11 +19,12 @@ export async function audioSummarizeRoute(req: Request, url: URL): Promise<Respo
     throw new DangerError('A transcrição não reconheceu fala suficiente para gerar um resumo.', 422);
   }
 
-  const summary = await SummarizationService.summarize(
-    transcription.text,
-    options,
-    transcription.language
-  );
+  const { summary, language: summaryLanguage } =
+    await SummarizationService.summarizeDetailed(
+      transcription.text,
+      options,
+      transcription.language
+    );
 
   return jsonResponse({
     success: true,
@@ -32,6 +33,9 @@ export async function audioSummarizeRoute(req: Request, url: URL): Promise<Respo
     language: transcription.language,
     requestedLanguage: transcription.requestedLanguage,
     duration: transcription.duration,
-    summary
+    summary,
+    // Idioma real do resumo: gerado no servidor, ele mantém o idioma
+    // da fala em vez de fingir tradução para o idioma pedido.
+    summaryLanguage
   });
 }

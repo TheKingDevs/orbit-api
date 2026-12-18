@@ -939,7 +939,7 @@ export const DOCS: ApiDoc[] = [
     params: [
       TOKEN_PARAM,
       { name: "file", type: "file", required: true, description: "Imagem por upload (máx. 15 MB)." },
-      { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto." }
+      { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt, en ou es. Padrão: auto." }
     ]
   },
   {

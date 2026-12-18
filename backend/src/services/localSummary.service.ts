@@ -96,13 +96,26 @@ export function splitSentences(text: string): string[] {
   else if (rest && parts.length > 0) parts[parts.length - 1] = `${parts[parts.length - 1]} ${rest}`.trim();
   else if (rest) parts.push(rest);
 
-  // Transcrições de áudio podem vir sem pontuação: divide em trechos por
-  // palavras para ainda assim selecionar as partes mais representativas.
+  // Transcrições de áudio podem vir sem pontuação: divide em trechos
+  // para ainda assim selecionar as partes mais representativas. O
+  // corte procura uma conjunção perto do tamanho alvo em vez de
+  // parar no meio da ideia ("...durante o dia inteiro e no").
   if (parts.length <= 1 && clean.length > 300) {
     const words = clean.split(' ');
     const chunks: string[] = [];
-    for (let i = 0; i < words.length; i += 20) {
-      chunks.push(words.slice(i, i + 20).join(' '));
+    let start = 0;
+    while (start < words.length) {
+      let end = Math.min(start + 20, words.length);
+      if (end < words.length) {
+        for (let i = end; i > start + 12; i -= 1) {
+          if (/^(e|mas|porque|depois|então|quando|and|but|because|then)$/i.test(words[i])) {
+            end = i;
+            break;
+          }
+        }
+      }
+      chunks.push(words.slice(start, end).join(' '));
+      start = end;
     }
     return chunks;
   }
@@ -176,8 +189,13 @@ function targetCount(total: number, options: SummarizeOptions): number {
   // relativo abaixo garante a compressão mesmo quando todas as
   // unidades entram (fonte de 2 ou 3 frases).
   if (options.length === 'short') return Math.min(total, 2);
-  if (options.length === 'detailed') return Math.min(total, Math.max(3, Math.ceil(total * 0.5)));
-  return Math.min(total, Math.max(3, Math.ceil(total * 0.35)));
+  const medium = Math.min(total, Math.max(3, Math.ceil(total * 0.35)));
+  if (options.length === 'medium') return medium;
+  // Detalhado precisa diferir do equilibrado de verdade: com poucos
+  // trechos, os dois pediam a mesma quantidade e devolviam o mesmo
+  // resumo. Havendo trecho sobrando, o detalhado leva ao menos um a
+  // mais (o teto relativo abaixo ainda garante a compressão).
+  return Math.min(total, Math.max(medium + (total >= 5 ? 1 : 0), Math.ceil(total * 0.55)));
 }
 
 const MAX_SUMMARY_CHARS: Record<SummarizeOptions['length'], number> = {
@@ -278,16 +296,41 @@ function cleanUnitStart(text: string): string {
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
+// Palavras que nunca fecham uma frase: unidade terminando nelas foi
+// cortada no meio da ideia e precisa perder a cauda pendurada.
+const DANGLING_END = new Set([
+  'e', 'mas', 'que', 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'nos', 'nas',
+  'com', 'para', 'por', 'pelo', 'pela', 'ao', 'aos', 'à', 'às', 'o', 'a', 'os', 'as',
+  'um', 'uma', 'uns', 'umas', 'seu', 'sua', 'seus', 'suas', 'este', 'esta', 'esse', 'essa',
+  'sobre', 'entre', 'após', 'antes', 'durante', 'até', 'sem', 'também',
+  'and', 'but', 'the', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'a', 'an', 'its', 'their',
+  'about', 'after', 'before', 'during', 'into', 'over', 'under', 'between'
+]);
+
+/** Remove cauda pendurada ("...falou sobre", "...inteiro e no"). */
+export function cleanDanglingEnding(text: string): string {
+  const words = text.replace(/[,;:]+$/, '').trim().split(/\s+/).filter(Boolean);
+  while (words.length > 3) {
+    const last = words[words.length - 1].toLowerCase().replace(/[.!?…]+$/, '');
+    if (!DANGLING_END.has(last)) break;
+    words.pop();
+  }
+  return words.join(' ');
+}
+
 function formatUnits(units: SummaryUnit[], options: SummarizeOptions): string {
   const groups: string[] = [];
   let current: string[] = [];
   let currentSentence = -1;
   const flush = () => {
     if (current.length === 0) return;
-    const joined = current
-      .map((part, index) => (index === 0 ? cleanUnitStart(part) : part.trim()))
-      .join(', ');
-    groups.push(/[.!?…]$/.test(joined) ? joined : `${joined}.`);
+    const joined = cleanDanglingEnding(
+      current
+        .map((part, index) => cleanDanglingEnding(index === 0 ? cleanUnitStart(part) : part.trim()))
+        .join(', ')
+        .replace(/[.!?…]+$/, '')
+    );
+    if (joined) groups.push(`${joined}.`);
     current = [];
   };
   for (const unit of units) {
@@ -318,8 +361,8 @@ function shortenUnit(text: string, allowWordTrim: boolean, protectTail = false):
     const tail = clauses.slice(1).join(', ');
     // Abertura circunstancial curta sai antes do conteúdo principal.
     if (clauses[0].length < 25 && tail.length >= 25) return tail;
-    if (head.length >= 25) return head;
-    if (tail.length >= 25) return tail;
+    if (head.length >= 25) return cleanDanglingEnding(head);
+    if (tail.length >= 25) return cleanDanglingEnding(tail);
   }
   // Corte na última frase preposicional: termina a ideia em vez de
   // parar no meio dela ("...de entregas para" nunca sai).
@@ -327,17 +370,31 @@ function shortenUnit(text: string, allowWordTrim: boolean, protectTail = false):
   if (preposition && preposition[1].length >= 30 && text.length - preposition[1].length >= 12) {
     // A cauda da conclusão com data/número não sai para caber no teto.
     if (protectTail && DATE_OR_NUMBER.test(text.slice(preposition[1].length))) return undefined;
-    return preposition[1];
+    return cleanDanglingEnding(preposition[1]);
   }
   if (!allowWordTrim) return undefined;
   if (protectTail && DATE_OR_NUMBER.test(text.split(/\s+/).slice(-3).join(' '))) return undefined;
   const words = text.split(/\s+/);
-  if (words.length > 6) return words.slice(0, -2).join(' ');
+  if (words.length > 6) return cleanDanglingEnding(words.slice(0, -2).join(' '));
   return undefined;
 }
 
+const PREVIOUS_LENGTH: Record<SummarizeOptions['length'], SummarizeOptions['length'] | undefined> = {
+  short: undefined,
+  medium: 'short',
+  detailed: 'medium'
+};
+
 /** Resume o texto no próprio servidor, sem serviço externo nem cota. */
 export function summarizeLocally(text: string, options: SummarizeOptions): string {
+  return summarizeLocallyInternal(text, options, true);
+}
+
+function summarizeLocallyInternal(
+  text: string,
+  options: SummarizeOptions,
+  ensureBiggerThanPrevious: boolean
+): string {
   const source = text.replace(/\s+/g, ' ').trim();
   const sentences = splitSentences(source);
   if (sentences.length === 0) return source;
@@ -392,7 +449,8 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
   const kept = selected.map(sentence => ({
     text: units[sentence.index].text,
     sentence: units[sentence.index].sentence,
-    score: sentence.score
+    score: sentence.score,
+    index: sentence.index
   }));
 
   // Compressão garantida: teto absoluto e relativo à fonte. Estourou,
@@ -438,6 +496,40 @@ export function summarizeLocally(text: string, options: SummarizeOptions): strin
       }
     }
     if (!shortenedAny) break;
+  }
+
+  // Tamanho pedido precisa aparecer no resultado: se o detalhado
+  // ficou do tamanho do equilibrado (ou o equilibrado, do curto),
+  // entram os melhores trechos que ficaram de fora, na ordem do
+  // texto, até passar do tamanho anterior — sempre dentro do teto
+  // deste tamanho. Fonte curta demais não tem o que acrescentar.
+  const previous = PREVIOUS_LENGTH[options.length];
+  if (ensureBiggerThanPrevious && previous && source.length >= 250) {
+    const previousLength = summarizeLocallyInternal(
+      text,
+      { ...options, length: previous },
+      true
+    ).length;
+    const goal = Math.min(limit, Math.ceil(previousLength * 1.12));
+    if (formatUnits(kept, options).length < goal) {
+      const keptIndexes = new Set(kept.map(unit => unit.index));
+      const extras = scored
+        .filter(candidate => !keptIndexes.has(candidate.index))
+        .sort((a, b) => b.score - a.score);
+      for (const extra of extras) {
+        if (formatUnits(kept, options).length >= goal) break;
+        const candidate = {
+          text: units[extra.index].text,
+          sentence: units[extra.index].sentence,
+          score: extra.score,
+          index: extra.index
+        };
+        const trial = [...kept, candidate].sort((a, b) => a.index - b.index);
+        if (formatUnits(trial, options).length > limit) continue;
+        kept.push(candidate);
+        kept.sort((a, b) => a.index - b.index);
+      }
+    }
   }
   return formatUnits(kept, options);
 }

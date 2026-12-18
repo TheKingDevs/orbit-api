@@ -24,7 +24,7 @@ RUN bun run build
 FROM oven/bun:1.4.4 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv tesseract-ocr tesseract-ocr-por tesseract-ocr-eng curl ca-certificates libstdc++6 \
+    python3 python3-venv tesseract-ocr tesseract-ocr-por tesseract-ocr-eng tesseract-ocr-spa curl ca-certificates libstdc++6 \
     fonts-dejavu-core fonts-noto-color-emoji xz-utils && \
     rm -rf /var/lib/apt/lists/*
 

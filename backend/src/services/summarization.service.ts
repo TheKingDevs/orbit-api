@@ -2,7 +2,7 @@ import { InvalidParameterError } from '@errors/index';
 import type { ISummarizationService } from '@interface/ISummarization';
 import type { SummarizeOptions } from '@apptypes/ai.type';
 import { Semaphore } from '@utils/semaphore.util';
-import { detectSummaryLanguage, splitSentences, summarizeLocally } from '@services/localSummary.service';
+import { cleanDanglingEnding, detectSummaryLanguage, splitSentences, summarizeLocally } from '@services/localSummary.service';
 import { askTextAi } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
 
@@ -20,7 +20,7 @@ const TARGET_CHUNK_CHARS = 10_000;
 // Versão da estratégia de resumo na chave do cache da IA: mudar
 // prompt/validação invalida respostas guardadas na hora, sem esperar
 // o TTL de 5 minutos nem reinício do processo após o deploy.
-const SUMMARY_CACHE_VERSION = 'resumo-v2';
+const SUMMARY_CACHE_VERSION = 'resumo-v3';
 
 // Orçamento de palavras do resumo em relação à fonte. Sem número
 // concreto no prompt, o modelo devolvia texto do tamanho da abertura
@@ -140,13 +140,15 @@ function buildPrompt(
           : 'o mesmo idioma do conteúdo';
 
   const budget = summaryWordBudget(sourceWords, options.length);
+  // Faixa, não só teto: com "no máximo", o detalhado saía do mesmo
+  // tamanho do equilibrado. O piso da faixa é o que diferencia.
   const length = intermediate
     ? 'um resumo intermediário de 1 a 2 frases, preservando nomes, números e ideias essenciais'
     : options.length === 'short'
     ? `uma síntese curta, de 1 a 3 frases e no máximo ${budget} palavras`
     : options.length === 'detailed'
-      ? `um resumo detalhado, preservando os pontos e dados principais, em no máximo ${budget} palavras`
-      : `um resumo equilibrado, com os pontos principais, em no máximo ${budget} palavras`;
+      ? `um resumo detalhado, preservando os pontos e dados principais, entre ${Math.ceil(budget * 0.65)} e ${budget} palavras`
+      : `um resumo equilibrado, com os pontos principais, entre ${Math.ceil(budget * 0.5)} e ${budget} palavras`;
 
   const format = options.style === 'bullets'
     ? 'Organize o resultado em tópicos concisos.'
@@ -182,11 +184,42 @@ function splitForProvider(text: string): string[] {
   return chunks.filter(Boolean);
 }
 
-async function ask(prompt: string): Promise<string> {
+async function ask(prompt: string, profile: 'resumo' | 'rapido' = 'resumo'): Promise<string> {
   // Perfil leve da IA de texto (fontes sem chave primeiro, reserva
   // opcional depois); qualquer falha é tratada por quem chama, com o
   // resumo local.
-  return askTextAi(prompt, 'resumo', SUMMARY_CACHE_VERSION);
+  return askTextAi(prompt, profile, SUMMARY_CACHE_VERSION);
+}
+
+/**
+ * Frase final incompleta (resposta cortada no teto de saída) não é
+ * entregue: fica só até a última frase completa, quando ela cobre a
+ * maior parte do resumo; senão o candidato é rejeitado.
+ */
+export function trimIncompleteEnding(summary: string): string | undefined {
+  const clean = summary.trim();
+  if (/[.!?…]["')\]]?$/.test(clean)) return clean;
+  const lastEnd = Math.max(
+    clean.lastIndexOf('. '),
+    clean.lastIndexOf('! '),
+    clean.lastIndexOf('? ')
+  );
+  if (lastEnd > clean.length * 0.4) return clean.slice(0, lastEnd + 1).trim();
+  const cleaned = cleanDanglingEnding(clean);
+  return cleaned.length >= clean.length * 0.8 && countWords(cleaned) >= 6
+    ? `${cleaned}.`
+    : undefined;
+}
+
+/**
+ * Idioma pedido é conferido na saída: modelo que responde no idioma
+ * do texto ignorando o pedido não passa. Sem sinal claro (resumo
+ * curto), aceita — declarar errado é pior que não conferir.
+ */
+export function summaryLanguageMatches(summary: string, requested: 'pt' | 'en' | 'auto'): boolean {
+  if (requested === 'auto') return true;
+  const detected = detectSummaryLanguage(summary);
+  return detected === 'auto' || detected === requested;
 }
 
 export interface DetailedSummary {
@@ -234,13 +267,50 @@ class SummarizationServiceImpl implements ISummarizationService {
           ? sourceLanguage
           : detectSummaryLanguage(text);
       const sourceWords = countWords(text);
-      const accept = (candidate: string): string => {
-        if (!isAiSynthesis(candidate, text, options)) throw new AiSummaryRejected();
-        return normalizeFormat(candidate, options);
+      const budget = summaryWordBudget(sourceWords, options.length);
+      // Candidato só é entregue se sintetizar, estiver no idioma
+      // pedido, não terminar no meio da frase e — no detalhado —
+      // tiver tamanho de detalhado, não de equilibrado.
+      const accept = (candidate: string): string | undefined => {
+        const complete = trimIncompleteEnding(candidate);
+        if (!complete) return undefined;
+        if (!isAiSynthesis(complete, text, options)) return undefined;
+        if (!summaryLanguageMatches(complete, options.language)) return undefined;
+        if (
+          options.length === 'detailed' &&
+          sourceWords >= 100 &&
+          countWords(complete) < budget * 0.3
+        ) {
+          return undefined;
+        }
+        return normalizeFormat(complete, options);
+      };
+      // Uma nova tentativa corrigindo o desvio (idioma/tamanho), em
+      // outro perfil; persistindo, cai para o resumo do servidor com
+      // o idioma real declarado — nunca tradução fingida.
+      const askFinal = async (prompt: string): Promise<string> => {
+        const first = accept(await ask(prompt));
+        if (first) return first;
+        const languageName = options.language === 'en'
+          ? 'inglês'
+          : options.language === 'pt'
+            ? 'português'
+            : 'o mesmo idioma do conteúdo';
+        const correction = [
+          prompt,
+          `Correção obrigatória: escreva somente em ${languageName}, ` +
+            `entre ${Math.ceil(budget * (options.length === 'detailed' ? 0.65 : 0.5))} e ${budget} palavras, ` +
+            'com frases completas e sintetizando começo, meio e fim com suas próprias palavras.'
+        ].join('\n\n');
+        const second = accept(await ask(correction, 'rapido'));
+        if (!second) throw new AiSummaryRejected();
+        return second;
       };
       if (chunks.length === 1) {
-        const candidate = await ask(buildPrompt(chunks[0], options, sourceLanguage, false, sourceWords));
-        return { summary: accept(candidate), language: aiLanguage };
+        const summary = await askFinal(
+          buildPrompt(chunks[0], options, sourceLanguage, false, sourceWords)
+        );
+        return { summary, language: aiLanguage };
       }
 
       // Chunks resumidos em paralelo (até 3 simultâneos); Promise.all
@@ -251,15 +321,15 @@ class SummarizationServiceImpl implements ISummarizationService {
         )
       );
 
-      const candidate = await ask(
+      const summary = await askFinal(
         buildPrompt(partialSummaries.join('\n'), options, sourceLanguage, false, sourceWords)
       );
-      return { summary: accept(candidate), language: aiLanguage };
+      return { summary, language: aiLanguage };
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
       Logger.warning(
         error instanceof AiSummaryRejected
-          ? 'Resumo pela IA copiou o conteúdo ou estourou o tamanho; usando o resumo gerado no servidor.'
+          ? 'Resumo pela IA fora do idioma, do tamanho ou copiando o conteúdo; usando o resumo gerado no servidor.'
           : 'Resumo pela IA indisponível; usando o resumo gerado no servidor.',
         'IA'
       );
