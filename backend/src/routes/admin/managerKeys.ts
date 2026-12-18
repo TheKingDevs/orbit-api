@@ -21,6 +21,7 @@ export async function managerKeysRoute(req: Request): Promise<Response> {
     token: u.apiKey || u.token,
     plan: u.plan,
     dailyRequests: u.dailyRequests,
+    dailyQuotaUsed: u.dailyQuotaUsed ?? 0,
     monthlyRequests: u.monthlyRequests,
     requestsUsed: u.plan === 'free' ? u.dailyRequests : u.monthlyRequests,
     limit: u.plan === 'free'

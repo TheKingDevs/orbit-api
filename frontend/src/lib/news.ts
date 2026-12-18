@@ -43,6 +43,7 @@ export const NEWS: NewsEntry[] = [
       "**Pré-visualização** com todos os campos documentados, exemplo de código acompanhando o que você preenche e botão para baixar o resultado dos cartões e stickers.",
       "**Trabalhos** também criam transcrição e resumo de áudio pela página, e a lista mostra o estado real.",
       "**Saldo** do painel atualiza ao voltar para a página e depois de cada execução.",
+      "**Contador do dia** só sobe: repetir pedido em cache não consome cota nem faz o número cair, e a cota renova à meia-noite de Brasília.",
       "Mensagens de erro simples em português, citando o recurso certo.",
       "**Instagram, Facebook, X, Drive e SoundCloud**: foto, álbum e vídeo abrem na prévia, com título real; tipo incompatível diz qual tipo usar.",
       "**Play, download direto e Spotify**: quando a origem recusa, a resposta explica e falha rápido, sem espera longa.",

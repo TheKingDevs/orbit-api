@@ -6,6 +6,8 @@ export interface AuthUser {
   plan: string;
   role: string;
   dailyRequests: number;
+  /** Cota diária gratuita consumida; repetir em cache não consome. */
+  dailyQuotaUsed?: number;
   monthlyRequests: number;
   requestsUsed: number;
   limit: number | null;

@@ -20,6 +20,8 @@ export async function userBalanceRoute(req: Request): Promise<Response> {
     email: user.email,
     plan: user.plan,
     dailyRequestsUsed: user.dailyRequests,
+    dailyQuotaUsed: user.dailyQuotaUsed ?? 0,
+    dailyQuotaRemaining: balance.dailyRemaining,
     monthlyRequestsUsed: user.monthlyRequests,
     requestsUsed,
     limit,

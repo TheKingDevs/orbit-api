@@ -22,6 +22,7 @@ export default function DashboardPageClient() {
         plan={user?.plan}
         role={user?.role}
         dailyRequests={user?.dailyRequests}
+        dailyQuotaUsed={user?.dailyQuotaUsed}
         monthlyRequests={user?.monthlyRequests}
         requestsUsed={user?.requestsUsed}
         limit={user?.limit}

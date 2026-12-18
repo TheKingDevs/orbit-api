@@ -6,7 +6,7 @@ import { authMiddleware } from '@middlewares/authMiddleware';
 import { handleRouteError } from '@middlewares/errorHandler';
 import { SESSION_COOKIE, CSRF_COOKIE, sessionManager } from '@services/session.service';
 import { getDatabase } from '@services/mongo.service';
-import { db } from '@utils/db.util';
+import { db, getMonthKey } from '@utils/db.util';
 import type { User } from '@models/User';
 
 // Usuários descartáveis somente em memória: a guarda abaixo garante que
@@ -26,7 +26,7 @@ function testUser(role: User['role'] = 'public'): User {
     dailyRequests: 0,
     lastResetDate: new Date().toISOString().slice(0, 10),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
   createdIds.push(user.id);

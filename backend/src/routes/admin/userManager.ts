@@ -1,6 +1,6 @@
 import { sessionAuthMiddleware } from '@middlewares/authMiddleware';
 import { readJsonBodyLimited } from '@utils/request.util';
-import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT } from '@utils/db.util';
+import { BASIC_MONTHLY_LIMIT, db, FREE_DAILY_LIMIT, getDayKey, getMonthKey } from '@utils/db.util';
 import { ValidatorUtil } from '@utils/validator.util';
 import { User } from '@models/User';
 import { ForbiddenError, InvalidParameterError } from '@errors/index';
@@ -45,9 +45,10 @@ export async function userManagerRoute(req: Request): Promise<Response> {
       plan: dto.plan,
       role: dto.role,
       dailyRequests: 0,
-      lastResetDate: new Date().toISOString().split('T')[0],
+      dailyQuotaUsed: 0,
+      lastResetDate: getDayKey(),
       monthlyRequests: 0,
-      lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+      lastMonthlyResetMonth: getMonthKey(),
       ...(dto.plan !== 'free' && dto.role !== 'owner'
         ? { planExpiresAt: addOneCalendarMonth().toISOString() }
         : {}),
@@ -80,6 +81,7 @@ export async function userManagerRoute(req: Request): Promise<Response> {
       plan: user.plan,
       role: user.role,
       dailyRequests: user.dailyRequests,
+      dailyQuotaUsed: user.dailyQuotaUsed ?? 0,
       monthlyRequests: user.monthlyRequests,
       requestsUsed: user.plan === 'free' ? user.dailyRequests : user.monthlyRequests,
       limit: user.plan === 'free' ? FREE_DAILY_LIMIT : user.plan === 'basic' ? BASIC_MONTHLY_LIMIT : null,

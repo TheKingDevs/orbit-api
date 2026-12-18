@@ -38,6 +38,66 @@ export function bindRequestSocketIp(req: Request, socketIp?: string): void {
 }
 const LEGACY_AUTOBAN_REASON = 'Banido permanentemente por 3 tentativas de ataques DDoS / RateLimit violado.';
 export const FREE_DAILY_LIMIT = 100;
+/**
+ * Fuso da janela do dia e do mês do contador. A cota diária renova à
+ * meia-noite de São Paulo, como a mensagem ao usuário diz — em UTC ela
+ * zerava às 21h locais, no meio da noite de quem usa.
+ */
+export const DAY_TIME_ZONE = 'America/Sao_Paulo';
+
+const dayKeyFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: DAY_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+
+/** Data (AAAA-MM-DD) do instante no fuso da janela do dia. */
+export function getDayKey(date: Date = new Date()): string {
+  const parts = dayKeyFormatter.formatToParts(date);
+  const part = (type: string) => parts.find(item => item.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+/** Mês (AAAA-MM) do instante no fuso da janela do dia. */
+export function getMonthKey(date: Date = new Date()): string {
+  return getDayKey(date).slice(0, 7);
+}
+
+/** Últimas `days` datas da janela, da mais antiga para hoje. */
+function recentDayKeys(days: number): string[] {
+  const [year, month, day] = getDayKey().split('-').map(Number);
+  const keys: string[] = [];
+  for (let offset = days - 1; offset >= 0; offset--) {
+    const date = new Date(Date.UTC(year, month - 1, day - offset));
+    keys.push(date.toISOString().split('T')[0]);
+  }
+  return keys;
+}
+
+/** Cota diária consumida sempre inteira entre 0 e o limite gratuito. */
+export function sanitizeDailyQuotaUsed(value: number | undefined, dailyRequests: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    // Registro antigo, sem o campo: a cota consumida era o próprio
+    // contador do dia, limitado ao teto gratuito.
+    return Math.min(FREE_DAILY_LIMIT, Math.max(0, Math.floor(dailyRequests) || 0));
+  }
+  return Math.min(FREE_DAILY_LIMIT, Math.max(0, Math.floor(value)));
+}
+
+/**
+ * Recibo do que uma requisição cobrada consumiu, para o estorno de
+ * cache devolver exatamente aquilo — cota do dia ou crédito pago —
+ * sem inferir pelo estado atual da conta e sem fazer o contador do
+ * dia cair.
+ */
+export interface ChargeReceipt {
+  kind: 'free-quota' | 'credits' | 'none';
+  /** Janela do dia em que a cobrança aconteceu. */
+  date: string;
+}
+
+const chargeReceipts = new WeakMap<Request, ChargeReceipt>();
 export const BASIC_MONTHLY_LIMIT = 1500;
 /** Créditos somados ao saldo a cada ciclo Basic pago/concedido. */
 export const BASIC_CREDITS_PER_CYCLE = BASIC_MONTHLY_LIMIT;
@@ -100,6 +160,7 @@ interface UserDocument {
   plan: User['plan'];
   role: User['role'];
   dailyRequests: number;
+  dailyQuotaUsed?: number;
   lastResetDate: string;
   monthlyRequests?: number;
   lastMonthlyResetMonth?: string;
@@ -144,6 +205,7 @@ interface PersistedUserFields {
   plan: User['plan'];
   role: User['role'];
   dailyRequests: number;
+  dailyQuotaUsed: number;
   lastResetDate: string;
   monthlyRequests: number;
   lastMonthlyResetMonth: string;
@@ -199,6 +261,7 @@ function buildMutableFields(user: User): MutableUserFields {
     plan: user.plan,
     role: user.role,
     dailyRequests: user.dailyRequests,
+    dailyQuotaUsed: sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests),
     lastResetDate: user.lastResetDate,
     monthlyRequests: user.monthlyRequests,
     lastMonthlyResetMonth: user.lastMonthlyResetMonth,
@@ -269,9 +332,10 @@ function fromUserDocument(document: UserDocument): User {
     plan: document.plan,
     role: document.role,
     dailyRequests: document.dailyRequests,
+    dailyQuotaUsed: sanitizeDailyQuotaUsed(document.dailyQuotaUsed, document.dailyRequests),
     lastResetDate: document.lastResetDate,
     monthlyRequests: document.monthlyRequests ?? 0,
-    lastMonthlyResetMonth: document.lastMonthlyResetMonth ?? new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: document.lastMonthlyResetMonth ?? getMonthKey(),
     ...(document.planExpiresAt ? { planExpiresAt: document.planExpiresAt } : {}),
     ...(typeof document.requestCredits === 'number' ? { requestCredits: document.requestCredits } : {}),
     ...(document.creditExpiresAt ? { creditExpiresAt: document.creditExpiresAt } : {}),
@@ -313,6 +377,7 @@ function needsUserMigration(document: UserDocument): boolean {
 
   return (
     hasLegacyField ||
+    document.dailyQuotaUsed === undefined ||
     document.monthlyRequests === undefined ||
     document.lastMonthlyResetMonth === undefined ||
     document.requestCredits === undefined ||
@@ -481,6 +546,7 @@ class UserDatabase implements IUserService {
         plan: 'gold' as const,
         role: 'owner' as const,
         dailyRequests: 0,
+        dailyQuotaUsed: 0,
         lastResetDate: this.getTodayDateString(),
         monthlyRequests: 0,
         lastMonthlyResetMonth: this.getCurrentMonthString(),
@@ -495,6 +561,7 @@ class UserDatabase implements IUserService {
         plan: 'basic',
         role: 'admin',
         dailyRequests: 0,
+        dailyQuotaUsed: 0,
         lastResetDate: this.getTodayDateString(),
         monthlyRequests: 0,
         lastMonthlyResetMonth: this.getCurrentMonthString(),
@@ -509,6 +576,7 @@ class UserDatabase implements IUserService {
         plan: 'free',
         role: 'public',
         dailyRequests: 0,
+        dailyQuotaUsed: 0,
         lastResetDate: this.getTodayDateString(),
         monthlyRequests: 0,
         lastMonthlyResetMonth: this.getCurrentMonthString(),
@@ -527,6 +595,7 @@ class UserDatabase implements IUserService {
 
   private addUserInMemory(user: User): User {
     normalizeCreditFields(user);
+    user.dailyQuotaUsed = sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests);
     user.violationCount = user.violationCount || 0;
     const key = user.apiKey || user.token || '';
     const existingId = key ? this.users.get(key)?.id : undefined;
@@ -561,13 +630,15 @@ class UserDatabase implements IUserService {
     for (const document of documents) {
       const user = fromUserDocument(document);
       if (document.monthlyRequests === undefined) {
-        const monthStart = new Date();
-        monthStart.setUTCDate(1);
-        monthStart.setUTCHours(0, 0, 0, 0);
         user.monthlyRequests = this.requestCollection
           ? await this.requestCollection.countDocuments({
               userId: user.id,
-              timestamp: { $gte: monthStart }
+              $expr: {
+                $eq: [
+                  { $dateToString: { format: '%Y-%m', date: '$timestamp', timezone: DAY_TIME_ZONE } },
+                  getMonthKey()
+                ]
+              }
             })
           : 0;
       }
@@ -740,11 +811,11 @@ class UserDatabase implements IUserService {
   }
 
   private getTodayDateString(): string {
-    return new Date().toISOString().split('T')[0];
+    return getDayKey();
   }
 
   private getCurrentMonthString(): string {
-    return new Date().toISOString().slice(0, 7);
+    return getMonthKey();
   }
 
   public findByApiKey(apiKey: string): User | undefined {
@@ -766,7 +837,11 @@ class UserDatabase implements IUserService {
 
     if (user.lastResetDate !== today) {
       user.dailyRequests = 0;
+      user.dailyQuotaUsed = 0;
       user.lastResetDate = today;
+      changed = true;
+    } else if (user.dailyQuotaUsed === undefined) {
+      user.dailyQuotaUsed = sanitizeDailyQuotaUsed(undefined, user.dailyRequests);
       changed = true;
     }
 
@@ -810,6 +885,12 @@ class UserDatabase implements IUserService {
       Date.parse(user.planExpiresAt) <= now
     ) {
       user.plan = 'free';
+      // Quem já usou o dia no plano pago não ganha uma cota gratuita
+      // nova ao vencer: a cota do dia acompanha o contador.
+      user.dailyQuotaUsed = Math.max(
+        sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests),
+        Math.min(FREE_DAILY_LIMIT, Math.max(0, user.dailyRequests))
+      );
       changed = true;
     }
 
@@ -821,7 +902,10 @@ class UserDatabase implements IUserService {
   public getPlanBalance(user: User): PlanBalance {
     this.refreshUserPlan(user);
     const requestCredits = sanitizeCredits(user.requestCredits);
-    const dailyRemaining = Math.max(0, FREE_DAILY_LIMIT - user.dailyRequests);
+    const dailyRemaining = Math.max(
+      0,
+      FREE_DAILY_LIMIT - sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests)
+    );
     return {
       requestCredits,
       creditExpiresAt: user.creditExpiresAt ?? null,
@@ -984,6 +1068,13 @@ class UserDatabase implements IUserService {
       if (newPlan === 'free') {
         user.plan = 'free';
         user.planExpiresAt = undefined;
+        if (previousPlan !== 'free') {
+          // Downgrade não concede cota gratuita nova no mesmo dia.
+          user.dailyQuotaUsed = Math.max(
+            sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests),
+            Math.min(FREE_DAILY_LIMIT, Math.max(0, user.dailyRequests))
+          );
+        }
         // Saldo pago preservado até creditExpiresAt.
       } else if (newPlan === previousPlan) {
         // Mesmo plano já ativo: sem concessão nova. Só a validade
@@ -1176,7 +1267,7 @@ class UserDatabase implements IUserService {
 
     this.requestHistory.set(userId, history);
 
-    const date = new Date(input.timestamp).toISOString().split('T')[0];
+    const date = getDayKey(new Date(input.timestamp));
     let daily = this.requestDailyUsage.get(userId);
 
     if (!daily) {
@@ -1322,9 +1413,9 @@ class UserDatabase implements IUserService {
     // inclui as requisições que acabaram de acontecer.
     await this.flushRequestRecords();
 
-    const since = new Date();
-    since.setUTCHours(0, 0, 0, 0);
-    since.setUTCDate(since.getUTCDate() - (safeDays - 1));
+    // Folga de um dia: o recorte exato é feito pelas chaves de data
+    // da janela local abaixo, sem depender do deslocamento do fuso.
+    const since = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
     const skip = (page - 1) * limit;
 
     // Consultas separadas e paralelas, cada uma usando seu índice
@@ -1336,7 +1427,7 @@ class UserDatabase implements IUserService {
         {
           $group: {
             _id: {
-              $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: 'UTC' }
+              $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: DAY_TIME_ZONE }
             },
             count: { $sum: 1 }
           }
@@ -1359,16 +1450,10 @@ class UserDatabase implements IUserService {
 
 
     const dailyCounts = new Map(dailyRows.map(row => [row._id, row.count]));
-    const daily: Array<{ date: string; count: number }> = [];
-    const cursor = new Date();
-    cursor.setUTCHours(0, 0, 0, 0);
-
-    for (let offset = safeDays - 1; offset >= 0; offset--) {
-      const date = new Date(cursor);
-      date.setUTCDate(cursor.getUTCDate() - offset);
-      const key = date.toISOString().split('T')[0];
-      daily.push({ date: key, count: dailyCounts.get(key) ?? 0 });
-    }
+    const daily = recentDayKeys(safeDays).map(key => ({
+      date: key,
+      count: dailyCounts.get(key) ?? 0
+    }));
 
     const recent: RequestRecord[] = recentDocuments.map(document => ({
       id: document._id,
@@ -1400,16 +1485,10 @@ class UserDatabase implements IUserService {
     limit: number
   ): UsageStats {
     const dailyUsage = this.requestDailyUsage.get(userId) ?? new Map<string, number>();
-    const daily: Array<{ date: string; count: number }> = [];
-    const cursor = new Date();
-    cursor.setUTCHours(0, 0, 0, 0);
-
-    for (let offset = safeDays - 1; offset >= 0; offset--) {
-      const date = new Date(cursor);
-      date.setUTCDate(cursor.getUTCDate() - offset);
-      const key = date.toISOString().split('T')[0];
-      daily.push({ date: key, count: dailyUsage.get(key) ?? 0 });
-    }
+    const daily = recentDayKeys(safeDays).map(key => ({
+      date: key,
+      count: dailyUsage.get(key) ?? 0
+    }));
 
     const history = [...(this.requestHistory.get(userId) ?? [])]
       .sort((a, b) => b.timestamp - a.timestamp);
@@ -1566,21 +1645,32 @@ class UserDatabase implements IUserService {
     // crédito por requisição, sem reset mensal de saldo
     // (monthlyRequests é só estatística). Free usa primeiro a cota
     // diária gratuita e, esgotada ela, o saldo pago ainda válido.
+    // dailyRequests/monthlyRequests contam as requests feitas e só
+    // sobem até a virada da janela; quem estorna em cache é a cota
+    // (dailyQuotaUsed) ou o crédito, nunca o contador exibido.
     const credits = sanitizeCredits(user.requestCredits);
+    const quotaUsed = sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests);
+    let receiptKind: ChargeReceipt['kind'] = 'none';
     if (user.plan === 'basic') {
       if (credits <= 0) {
         throw new ForbiddenError('Seu saldo de requisições acabou. Renove o plano para continuar.');
       }
       user.requestCredits = credits - 1;
-    } else if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
+      receiptKind = 'credits';
+    } else if (user.plan === 'free' && quotaUsed >= FREE_DAILY_LIMIT) {
       if (credits <= 0) {
         throw new ForbiddenError('Você usou as 100 requisições de hoje do plano Free. Elas renovam à meia-noite.');
       }
       user.requestCredits = credits - 1;
+      receiptKind = 'credits';
+    } else if (user.plan === 'free') {
+      user.dailyQuotaUsed = quotaUsed + 1;
+      receiptKind = 'free-quota';
     }
 
     user.dailyRequests += 1;
     user.monthlyRequests += 1;
+    chargeReceipts.set(req, { kind: receiptKind, date: user.lastResetDate });
     this.scheduleUserSave(user);
     return user;
   }
@@ -1616,16 +1706,38 @@ class UserDatabase implements IUserService {
   }
 
   /**
-   * Estorna 1 requisição cobrada quando a resposta veio integral do
-   * cache: repetir o mesmo pedido não consome cota de novo.
+   * Recibo da cobrança feita nesta requisição, consumido uma vez.
+   * Quem cria trabalho guarda o recibo e estorna com ele quando o
+   * trabalho termina em cache, mesmo minutos depois.
    */
-  public refundRequest(user: User): void {
-    if (user.dailyRequests > 0) user.dailyRequests -= 1;
-    if (user.monthlyRequests > 0) user.monthlyRequests -= 1;
-    if (user.plan === 'basic') {
-      user.requestCredits = sanitizeCredits(user.requestCredits) + 1;
-    } else if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
-      user.requestCredits = sanitizeCredits(user.requestCredits) + 1;
+  public takeChargeReceipt(req: Request): ChargeReceipt | undefined {
+    const receipt = chargeReceipts.get(req);
+    chargeReceipts.delete(req);
+    return receipt;
+  }
+
+  /**
+   * Estorna o que a requisição consumiu quando a resposta veio
+   * integral do cache: repetir o mesmo pedido não consome cota de
+   * novo. Só a cota do dia ou o crédito pago voltam — o contador de
+   * requests do dia e do mês é estatística do que foi feito e nunca
+   * cai, então painel, saldo e uso contam a mesma história.
+   */
+  public refundRequest(user: User, receipt?: ChargeReceipt): void {
+    const kind = receipt?.kind
+      ?? (user.plan === 'basic' ? 'credits' : user.plan === 'free' ? 'free-quota' : 'none');
+    if (kind === 'credits') {
+      user.requestCredits = Math.min(
+        MAX_REQUEST_CREDITS,
+        sanitizeCredits(user.requestCredits) + 1
+      );
+    } else if (kind === 'free-quota') {
+      // Cobrança de uma janela anterior não devolve cota do dia atual:
+      // a virada já zerou a cota e o estorno tardio não cria folga nova.
+      if (!receipt || receipt.date === user.lastResetDate) {
+        const quotaUsed = sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests);
+        user.dailyQuotaUsed = Math.max(0, quotaUsed - 1);
+      }
     }
     this.scheduleUserSave(user);
   }

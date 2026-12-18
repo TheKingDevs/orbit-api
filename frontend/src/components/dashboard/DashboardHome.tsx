@@ -29,6 +29,7 @@ interface DashboardHomeProps {
   plan: string | undefined;
   role: string | undefined;
   dailyRequests: number | undefined;
+  dailyQuotaUsed: number | undefined;
   monthlyRequests: number | undefined;
   requestsUsed: number | undefined;
   limit: number | null | undefined;
@@ -61,6 +62,7 @@ export default function DashboardHome({
   plan,
   role,
   dailyRequests,
+  dailyQuotaUsed,
   monthlyRequests,
   requestsUsed: sessionRequestsUsed,
   limit,
@@ -100,7 +102,14 @@ export default function DashboardHome({
     currentPlan === "basic"
       ? Math.min(100, Math.round(((remainingRequests ?? 0) / 1500) * 100))
       : requestLimit && requestLimit > 0
-        ? Math.min(100, Math.round((usedRequests / (requestLimit + credits)) * 100))
+        ? Math.min(
+            100,
+            Math.round(
+              ((dailyQuotaUsed ?? Math.min(usedRequests, requestLimit)) /
+                (requestLimit + credits)) *
+                100
+            )
+          )
         : 0;
   const canUseKey = Boolean(apiKey) && !keyError;
   const [copied, setCopied] = useState(false);
@@ -201,15 +210,22 @@ export default function DashboardHome({
                     ? ` Válido até ${planDateFormatter.format(new Date(creditExpiresAt))}.`
                     : ""}
                 </p>
-              ) : credits > 0 ? (
+              ) : (
                 <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-                  Inclui {credits.toLocaleString("pt-BR")} de saldo pago preservado
-                  {creditExpiresAt
-                    ? `, válido até ${planDateFormatter.format(new Date(creditExpiresAt))}`
+                  {(dailyRequests ?? 0).toLocaleString("pt-BR")} requests hoje
+                  {dailyQuotaUsed !== undefined
+                    ? `; ${dailyQuotaUsed} da cota diária`
+                    : ""}
+                  {credits > 0
+                    ? `. Inclui ${credits.toLocaleString("pt-BR")} de saldo pago preservado${
+                        creditExpiresAt
+                          ? `, válido até ${planDateFormatter.format(new Date(creditExpiresAt))}`
+                          : ""
+                      }`
                     : ""}
                   .
                 </p>
-              ) : null}
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3">

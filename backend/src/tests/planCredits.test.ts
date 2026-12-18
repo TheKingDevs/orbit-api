@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { PlanType, User } from '@models/User';
 import { userBalanceRoute } from '@routes/api/user/balance';
-import { db, MAX_REQUEST_CREDITS } from '@utils/db.util';
+import { db, MAX_REQUEST_CREDITS, getDayKey, getMonthKey } from '@utils/db.util';
 
 // Testes só em memória, com usuários descartáveis e sem pagamento real:
 // a ativação é chamada direto com identificadores de pedido fictícios.
@@ -22,9 +22,9 @@ async function makeUser(overrides: Partial<User> & { plan: PlanType }): Promise<
     token: key,
     role: 'public',
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().split('T')[0],
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0,
     ...overrides
   };
@@ -132,6 +132,7 @@ describe('Saldo pago acumulativo', () => {
     // Simula o fim do Gold mantendo a validade futura do saldo.
     user.planExpiresAt = daysFromNow(-1);
     user.dailyRequests = 100;
+    user.dailyQuotaUsed = 100;
     db.refreshUserPlan(user);
     expect(user.plan).toBe('free');
     expect(user.requestCredits).toBe(50);
@@ -251,6 +252,7 @@ describe('Saldo pago acumulativo', () => {
     expect(user.plan).toBe('free');
     expect(user.requestCredits).toBe(1500);
     user.dailyRequests = 100;
+    user.dailyQuotaUsed = 100;
     consume(user);
     expect(user.requestCredits).toBe(1499);
   });

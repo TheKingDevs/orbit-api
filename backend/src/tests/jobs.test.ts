@@ -6,7 +6,7 @@ import { submitJobRoute, listJobsRoute, getJobRoute, cancelJobRoute } from '@rou
 import { router } from '@routes/index';
 import { jobQueue } from '@services/jobQueue.service';
 import { clearImageGenerationCache, resetImageGenerationPacing } from '@services/imageGeneration.service';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import type { User } from '@models/User';
 
 const originalFetch = globalThis.fetch;
@@ -27,9 +27,9 @@ function makeUser(): { id: string; apiKey: string; userAgent: string } {
     plan: 'free',
     role: 'public',
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().split('T')[0],
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
   void db.addUser(user);

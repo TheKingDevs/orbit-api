@@ -1,5 +1,5 @@
 import { CSRF_COOKIE } from "@constants";
-import { clearQueryCache } from "./queryCache";
+import { clearQueryCache, invalidateQueryPrefix } from "./queryCache";
 import { clearSessionSnapshot } from "./sessionSnapshot";
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -37,7 +37,30 @@ function mayConsumeQuota(path: string, method: string): boolean {
 
 function notifyQuotaMayHaveChanged(path: string, method: string): void {
   if (typeof window === "undefined" || !mayConsumeQuota(path, method)) return;
+  // O uso em cache (5s) não pode mostrar o contador de antes da
+  // execução quando a pessoa abre a conta logo em seguida.
+  invalidateQueryPrefix("usage:");
   window.dispatchEvent(new Event(QUOTA_CHANGED_EVENT));
+}
+
+/**
+ * Trabalho que terminou pode ter estornado a cota (resposta em
+ * cache): consultar o estado final também relê o saldo, para o
+ * painel não mostrar o número de antes da conclusão.
+ */
+function notifyJobSettled(path: string, method: string, payload: unknown): void {
+  if (typeof window === "undefined" || method !== "GET") return;
+  if (!/^\/api\/jobs\/[^/]+$/.test(path.split("?")[0])) return;
+  const status = (payload as { job?: { status?: unknown } } | null)?.job?.status;
+  if (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "expired"
+  ) {
+    invalidateQueryPrefix("usage:");
+    window.dispatchEvent(new Event(QUOTA_CHANGED_EVENT));
+  }
 }
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
@@ -114,6 +137,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
 
   const payload = await response.json().catch(() => null);
+  if (response.ok) notifyJobSettled(path, method, payload);
 
   if (!response.ok) {
     const error = new ApiError(

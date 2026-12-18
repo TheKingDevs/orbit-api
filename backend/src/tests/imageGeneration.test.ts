@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto';
 import { imageGenerationRoute } from '@routes/api/ai/image';
 import { getJobRoute } from '@routes/api/jobs';
 import { resetImageGenerationPacing } from '@services/imageGeneration.service';
-import { db } from '@utils/db.util';
+import { db, getDayKey, getMonthKey } from '@utils/db.util';
 import type { User } from '@models/User';
 
 const originalFetch = globalThis.fetch;
@@ -30,9 +30,9 @@ beforeEach(async () => {
     plan: 'free',
     role: 'public',
     dailyRequests: 0,
-    lastResetDate: new Date().toISOString().split('T')[0],
+    lastResetDate: getDayKey(),
     monthlyRequests: 0,
-    lastMonthlyResetMonth: new Date().toISOString().slice(0, 7),
+    lastMonthlyResetMonth: getMonthKey(),
     violationCount: 0
   };
   await db.addUser(user);
