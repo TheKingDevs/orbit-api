@@ -18,7 +18,7 @@ import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parseP
 import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
-import { isFacebookVideoUrl, parseFacebookPublicPage, type FacebookPublicMedia } from '@utils/facebookPublic.util';
+import { facebookPublicAttempts, isFacebookPhotoUrl, isFacebookVideoUrl, parseFacebookPublicPage, type FacebookPublicMedia } from '@utils/facebookPublic.util';
 import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -1306,19 +1306,16 @@ class BaseDownloaderService implements IDownloaderService {
    * leitura não trouxer mídia, o endereço móvel é a reserva.
    */
   private async fetchFacebookPublic(url: string): Promise<FacebookPublicMedia | undefined> {
-    const attempts: Array<{ url: string; userAgent: string }> = [
-      { url, userAgent: 'Twitterbot/1.0' }
-    ];
-    try {
-      const parsed = new URL(url);
-      if (/^(?:www\.)?facebook\.com$/i.test(parsed.hostname)) {
-        parsed.hostname = 'm.facebook.com';
-        attempts.push({
-          url: parsed.toString(),
-          userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
-        });
-      }
-    } catch { /* endereço já validado antes */ }
+    // Os endereços equivalentes da mesma publicação (foto pelo
+    // identificador, permalink antigo) vêm de facebookPublicAttempts:
+    // o formato photo/?fbid= só expõe a mídia no endereço móvel
+    // básico, lido como prévia de link.
+    const attempts = facebookPublicAttempts(url).map(attempt => ({
+      url: attempt.url,
+      userAgent: attempt.reader === 'preview'
+        ? 'Twitterbot/1.0'
+        : 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+    }));
 
     for (const attempt of attempts) {
       try {
@@ -1371,6 +1368,26 @@ class BaseDownloaderService implements IDownloaderService {
   private async resolveFacebookImage(url: string): Promise<ResolvedMedia> {
     if (isFacebookVideoUrl(url)) throw mediaTypeMismatch('video');
     const publicPage = this.fetchFacebookPublic(url);
+    if (isFacebookPhotoUrl(url)) {
+      // Link direto da foto: a página pública dela já traz a imagem
+      // no tamanho da publicação, com legenda e autor. Esperar a
+      // resolução externa antes só somava tempo — e era nela e nos
+      // extratores, que não conhecem esse formato, que o pedido
+      // morria. Sem mídia na página, os caminhos abaixo continuam.
+      const photoPage = await publicPage;
+      if (photoPage?.imageUrl && !photoPage.hasVideoStream) {
+        return {
+          mediaType: 'image',
+          directUrl: photoPage.imageUrl,
+          metadata: {
+            title: photoPage.title,
+            duration: 0,
+            author: photoPage.author,
+            thumbnail: photoPage.imageUrl
+          }
+        };
+      }
+    }
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
@@ -1516,6 +1533,9 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async resolveFacebookVideo(url: string): Promise<ResolvedMedia> {
+    // Link direto da foto pedido como vídeo: o formato já diz o
+    // tipo, sem gastar resolução externa nem extrator.
+    if (isFacebookPhotoUrl(url)) throw mediaTypeMismatch('image');
     const publicPage = this.fetchFacebookPublic(url);
     if (cobaltService.isConfigured()) {
       try {

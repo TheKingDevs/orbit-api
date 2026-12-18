@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { isInstagramVideoUrl, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { extractShortcode } from '@services/instagramPhoto.service';
-import { isFacebookVideoUrl, parseFacebookPublicPage } from '@utils/facebookPublic.util';
+import { facebookPhotoId, facebookPublicAttempts, isFacebookPhotoUrl, isFacebookVideoUrl, parseFacebookPublicPage } from '@utils/facebookPublic.util';
+import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { driveFilenameFromDisposition, extractDriveFileId, extractDriveResourceKey, isDriveFolderUrl, pickTwitterVideoVariant } from '@services/btchDownloader.service';
 import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 
@@ -54,6 +55,121 @@ describe('Facebook foto pública', () => {
     expect(isFacebookVideoUrl('https://fb.watch/abc123/')).toBe(true);
     expect(isFacebookVideoUrl('https://www.facebook.com/share/p/abc123/')).toBe(false);
     expect(isFacebookVideoUrl('https://www.facebook.com/photo/?fbid=123456')).toBe(false);
+  });
+
+  test('identificador da foto nos formatos diretos', () => {
+    expect(facebookPhotoId('https://www.facebook.com/photo/?fbid=1332383135693845&set=pcb.1332384532360372'))
+      .toBe('1332383135693845');
+    expect(facebookPhotoId('https://www.facebook.com/photo.php?fbid=1332383135693845'))
+      .toBe('1332383135693845');
+    expect(facebookPhotoId('https://m.facebook.com/photo.php?fbid=1332383135693845&set=a.123'))
+      .toBe('1332383135693845');
+    expect(facebookPhotoId('https://www.facebook.com/pagina/photos/1332383135693845/'))
+      .toBe('1332383135693845');
+    expect(facebookPhotoId('https://www.facebook.com/pagina/photos/a.1332384532360372/1332383135693845'))
+      .toBe('1332383135693845');
+    expect(isFacebookPhotoUrl('https://www.facebook.com/photo/?fbid=1332383135693845')).toBe(true);
+    // Sem identificador numérico não é formato de foto: nada de
+    // montar endereço de leitura com texto livre do link.
+    expect(facebookPhotoId('https://www.facebook.com/photo/?fbid=abc')).toBeUndefined();
+    expect(facebookPhotoId('https://www.facebook.com/photo/')).toBeUndefined();
+    expect(facebookPhotoId('https://www.facebook.com/pagina/posts/pfbid02abc')).toBeUndefined();
+    expect(facebookPhotoId('https://exemplo.com/photo/?fbid=1332383135693845')).toBeUndefined();
+  });
+
+  test('leitura da foto começa pelo endereço móvel básico', () => {
+    const attempts = facebookPublicAttempts(
+      'https://www.facebook.com/photo/?fbid=1332383135693845&set=pcb.1332384532360372'
+    );
+    expect(attempts[0]).toEqual({
+      url: 'https://mbasic.facebook.com/photo.php?fbid=1332383135693845',
+      reader: 'preview'
+    });
+    expect(attempts[1].url).toContain('www.facebook.com/photo/');
+    expect(attempts[2]).toEqual({
+      url: 'https://m.facebook.com/photo/?fbid=1332383135693845&set=pcb.1332384532360372',
+      reader: 'mobile'
+    });
+    // Publicação comum mantém a ordem de antes.
+    const post = facebookPublicAttempts('https://www.facebook.com/pagina/posts/pfbid02abc');
+    expect(post[0].url).toContain('www.facebook.com/pagina/posts/');
+    expect(post[1].url).toContain('m.facebook.com/pagina/posts/');
+  });
+
+  test('página da foto: frase genérica não vira título, autor e legenda reais', () => {
+    const media = parseFacebookPublicPage(
+      '<meta property="og:type" content="article">'
+      + '<meta property="og:title" content="Página Exemplo - Festa da cidade">'
+      + '<meta property="og:description" content="Página Exemplo adicionou uma nova foto.">'
+      + '<meta property="og:url" content="https://www.facebook.com/pagina/photos/1332383135693845/">'
+      + '<meta property="og:image" content="https://scontent.xx.fbcdn.net/v/t39/foto_n.jpg?stp=cp0_dst-jpg&amp;oh=abc">'
+    );
+    expect(media.imageUrl).toContain('foto_n.jpg');
+    expect(media.author).toBe('Página Exemplo');
+    expect(media.title).toBe('Festa da cidade');
+    expect(media.hasVideoStream).toBe(false);
+
+    const semLegenda = parseFacebookPublicPage(
+      '<meta property="og:title" content="Página Exemplo">'
+      + '<meta property="og:description" content="Página Exemplo adicionou uma nova foto.">'
+      + '<meta property="og:image" content="https://scontent.xx.fbcdn.net/v/t39/foto_n.jpg?oh=abc">'
+    );
+    expect(semLegenda.author).toBe('Página Exemplo');
+    expect(semLegenda.title).toBeUndefined();
+  });
+
+  test('fluxo: photo/?fbid= entrega a imagem e vídeo responde 422 simples', async () => {
+    // Com proxy de egresso configurado, a busca segura usa o fetch
+    // global (mockável); sem ele, o caminho fixa o DNS direto.
+    const originalProxy = process.env.HTTPS_PROXY;
+    const originalFetch = globalThis.fetch;
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    const requested: string[] = [];
+    globalThis.fetch = (async (input: string | URL) => {
+      const href = String(input);
+      requested.push(href);
+      if (href.startsWith('https://mbasic.facebook.com/photo.php?fbid=')) {
+        return new Response(
+          '<meta property="og:type" content="article">'
+          + '<meta property="og:title" content="Página Exemplo - Festa da cidade">'
+          + '<meta property="og:description" content="Página Exemplo adicionou uma nova foto.">'
+          + '<meta property="og:image" content="https://scontent.xx.fbcdn.net/v/t39/foto_n.jpg?stp=cp0_dst-jpg&amp;oh=abc">',
+          { headers: { 'content-type': 'text/html' } }
+        );
+      }
+      // O formato photo/ no endereço principal só devolve login.
+      return new Response('', {
+        status: 302,
+        headers: { location: 'https://www.facebook.com/login/' }
+      });
+    }) as typeof fetch;
+    try {
+      clearResolvedDownloadCache();
+      const service = new DownloaderService();
+      const url = 'https://www.facebook.com/photo/?fbid=1332383135693845&set=pcb.1332384532360372';
+      const result = await service.processDownload(
+        { url, platform: 'facebook', type: 'image' },
+        { baseUrl: 'http://localhost:3000' }
+      );
+      expect(result.success).toBe(true);
+      expect(result.mediaType).toBe('image');
+      expect(result.downloadUrl).toContain('/storage/');
+      expect(result.metadata?.title).toBe('Festa da cidade');
+      expect(result.metadata?.author).toBe('Página Exemplo');
+      expect(requested[0]).toBe('https://mbasic.facebook.com/photo.php?fbid=1332383135693845');
+
+      const videoError = await service.processDownload(
+        { url, platform: 'facebook', type: 'video' },
+        { baseUrl: 'http://localhost:3000' }
+      ).then(() => null, (error: any) => error);
+      expect(videoError?.statusCode).toBe(422);
+      expect(videoError?.message).toBe('Esta publicação é uma imagem. Use type=image.');
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearResolvedDownloadCache();
+      if (originalProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = originalProxy;
+    }
   });
 });
 
