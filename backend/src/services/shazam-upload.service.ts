@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { InFlightDedupe, TtlCache, hashBytes, estimatedByteSize } from '@utils/ttlCache.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
+import { lowPriorityArgv } from '@utils/cpuBudget.util';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 // Para reconhecimento bastam os primeiros segundos: pelo link, lê no
@@ -91,7 +92,7 @@ class ShazamUploadServiceImpl {
     let timedOut = false;
     try {
       child = Bun.spawn(
-        [python, '-I', resolveShazamScript()],
+        lowPriorityArgv([python, '-I', resolveShazamScript()]),
         {
           stdin: 'pipe',
           stdout: 'pipe',

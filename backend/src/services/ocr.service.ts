@@ -10,6 +10,7 @@ import { childProcessEnv } from '@utils/subprocess.util';
 import { InFlightDedupe, TtlCache, hashBytes, estimatedByteSize } from '@utils/ttlCache.util';
 import { imageDimensions } from '@utils/imageDims.util';
 import type { OcrResult as OcrResultType } from '@interface/IOcr';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 // Mesma imagem + idioma: o texto não muda. Cache curto e dedupe de
 // pedidos simultâneos evitam repetir o processo de leitura.
@@ -160,7 +161,7 @@ class OcrServiceImpl implements IOcrService {
     let processHandle: Bun.ReadableSubprocess;
     try {
       processHandle = Bun.spawn(
-        [
+        lowPriorityArgv([
           executable, inputPath, 'stdout',
           '-l', engineLanguage,
           '--oem', '1',
@@ -169,10 +170,10 @@ class OcrServiceImpl implements IOcrService {
           // evita que o leitor subestime o tamanho da letra e perca
           // acentos pequenos (tilde, cedilha, ponto do i).
           '--dpi', '300'
-        ],
+        ]),
         // Poucas threads internas: em fração de CPU, o paralelismo
         // padrão só disputa a mesma cota.
-        { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: '2' }) }
+        { stdout: 'pipe', stderr: 'pipe', env: childProcessEnv({ OMP_THREAD_LIMIT: String(childThreadCount()) }) }
       );
     } catch {
       throw new DangerError('Não foi possível ler o texto desta imagem agora. Tente novamente mais tarde.', 503);
@@ -229,14 +230,14 @@ class OcrServiceImpl implements IOcrService {
     const preparedPath = join(directory, 'prepared.png');
     try {
       const proc = Bun.spawn(
-        [
+        lowPriorityArgv([
           ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-          '-threads', '2', '-protocol_whitelist', 'file', '-i', inputPath,
-          '-filter_threads', '2',
+          '-threads', String(childThreadCount()), '-protocol_whitelist', 'file', '-i', inputPath,
+          '-filter_threads', String(childThreadCount()),
           '-vf',
           `${scale}format=gray,eq=contrast=1.12:brightness=0.01,unsharp=5:5:0.6:5:5:0,pad=iw+48:ih+48:24:24:white`,
           '-frames:v', '1', '-c:v', 'png', '-compression_level', '1', preparedPath
-        ],
+        ]),
         { stdout: 'ignore', stderr: 'ignore', env: childProcessEnv() }
       );
       const timeout = setTimeout(() => proc.kill(), localProcessTimeoutMs());

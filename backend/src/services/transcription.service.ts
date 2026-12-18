@@ -8,12 +8,12 @@ import { Logger } from '@utils/logger';
 import { getTempDir } from '@utils/temp.util';
 import { transcriptionTimeoutMs, transcriptionProcessTimeoutMs } from '@utils/timeout.util';
 import { createHash } from 'crypto';
-import { availableParallelism } from 'os';
 import { InFlightDedupe, TtlCache, estimatedByteSize } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
 import { Semaphore } from '@utils/semaphore.util';
 import { audioRms, isDegenerateTranscript } from '@utils/transcriptionQuality.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
+import { childThreadCount, lowPriorityArgv, parallelChunkCount } from '@utils/cpuBudget.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
 const MAX_ACTIVE_TRANSCRIPTIONS = 2;
@@ -320,10 +320,11 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       const end = Math.min(rangeEnd, start + chunkSize);
       if (end - start >= wav.sampleRate * 0.5) ranges.push({ start, end });
     }
-    // Trechos lidos do disco e decodificados em paralelo (até 3):
-    // em série, áudio longo somava o tempo de cada trecho. A ordem
+    // Trechos lidos do disco e decodificados em paralelo até onde a
+    // cota de CPU comporta (em fração de CPU, em série: medido, 3 em
+    // paralelo não ganharam tempo e gastaram mais memória). A ordem
     // do texto é a ordem dos trechos, não a de término.
-    const chunkSemaphore = new Semaphore(3);
+    const chunkSemaphore = new Semaphore(parallelChunkCount());
     const parts = await Promise.all(
       ranges.map(range =>
         chunkSemaphore.run(async (): Promise<{ text: string; language: string }> => {
@@ -508,13 +509,13 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 
   private async convertToWav(ffmpeg: string, inputPath: string, outputPath: string): Promise<void> {
     const proc = Bun.spawn(
-      [
+      lowPriorityArgv([
         ffmpeg,
         '-y',
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
-        '-threads', '2',
+        '-threads', String(childThreadCount()),
         '-protocol_whitelist', 'file',
         '-i', inputPath,
         '-vn',
@@ -523,7 +524,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         '-ar', '16000',
         '-t', String(MAX_DURATION_SECONDS),
         outputPath
-      ],
+      ]),
       {
         stdout: 'ignore',
         stderr: 'pipe',
@@ -561,7 +562,7 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
   // Decodificações simultâneas têm teto próprio: trechos do mesmo
   // áudio e pedidos vizinhos dividem o motor sem empilhar sem limite.
   private readonly recognizers = new Map<string, Promise<any>>();
-  private readonly decodeSemaphore = new Semaphore(3);
+  private readonly decodeSemaphore = new Semaphore(parallelChunkCount());
   private modelReady?: Promise<string>;
 
   async warmUp(): Promise<void> {
@@ -617,9 +618,12 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
 
   private buildConfig(modelDirectory: string, language: string): any {
     const configuredThreads = Number(process.env.WHISPER_THREADS);
+    // Sem configuração, threads pela cota real: pelos núcleos do
+    // hospedeiro eram até 4 disputando 0,1 de CPU, e medido em 1
+    // núcleo o trecho levou 6,8 s com 4 threads contra 2,3 s com 1.
     const numThreads = Number.isFinite(configuredThreads) && configuredThreads > 0
       ? Math.min(8, Math.floor(configuredThreads))
-      : Math.max(1, Math.min(4, availableParallelism()));
+      : childThreadCount();
 
     return {
       featConfig: {

@@ -11,6 +11,7 @@ import { localProcessTimeoutMs } from '@utils/timeout.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 const ttpCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 8 * 1024 * 1024, buffer => buffer.length);
 const ttpInFlight = new InFlightDedupe<Buffer>();
@@ -418,21 +419,24 @@ class TtpServiceImpl implements ITtpService {
     // quadro (era a maior parte do tempo) e com paleta de 128 cores,
     // suficiente para texto sobre fundo sólido.
     const proc = Bun.spawn(
-      [
+      lowPriorityArgv([
         ffmpeg,
         '-y',
+        '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
+        '-threads', String(childThreadCount()),
         '-protocol_whitelist', 'pipe',
         '-f', 'rawvideo',
         '-pix_fmt', 'rgba',
         '-s', `${WIDTH}x${HEIGHT}`,
         '-framerate', String(fps),
         '-i', 'pipe:0',
+        '-filter_threads', String(childThreadCount()),
         '-vf', 'split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
         '-loop', '0',
         output
-      ],
+      ]),
       {
         stdin: 'pipe',
         stdout: 'ignore',

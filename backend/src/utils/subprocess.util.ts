@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { lowPriorityArgv } from '@utils/cpuBudget.util';
 import { existsSync } from 'node:fs';
 
 /** Variáveis que um processo filho pode herdar: nunca segredos da API. */
@@ -64,7 +65,8 @@ export async function runCommand(
   return new Promise<RunCommandResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(argv[0], argv.slice(1), {
+      const command = lowPriorityArgv(argv);
+      child = spawn(command[0], command.slice(1), {
         shell: false,
         cwd: options.cwd,
         env: childProcessEnv(options.env),

@@ -14,6 +14,7 @@ import {
 import { childProcessEnv } from '@utils/subprocess.util';
 import { imageDimensions } from '@utils/imageDims.util';
 import { InFlightDedupe, TtlCache, hashBytes } from '@utils/ttlCache.util';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
@@ -90,9 +91,9 @@ async function convertToGif(input: Uint8Array): Promise<Buffer> {
       const inputPath = join(dir, 'input.bin');
       await Bun.write(inputPath, input);
       await runFfmpeg(ffmpeg, [
-        '-threads', '2',
+        '-threads', String(childThreadCount()),
         '-protocol_whitelist', 'file', '-i', inputPath,
-        '-filter_threads', '2',
+        '-filter_threads', String(childThreadCount()),
         '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease`,
         '-frames:v', '300', '-t', '15', outputPath
       ]);
@@ -140,17 +141,18 @@ async function convertAnimatedWebp(ffmpeg: string, input: Uint8Array, outputPath
   const repeats = repeatsFor(fps);
 
   const proc = Bun.spawn(
-    [
+    lowPriorityArgv([
       ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-threads', String(childThreadCount()),
       '-protocol_whitelist', 'pipe',
       '-f', 'rawvideo', '-pix_fmt', 'rgba',
       '-s', `${info.width}x${info.height}`,
       '-framerate', String(fps),
       '-i', 'pipe:0',
-      '-filter_threads', '2',
+      '-filter_threads', String(childThreadCount()),
       '-vf', `scale=w='min(iw,1024)':h='min(ih,1024)':force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
       '-frames:v', '750', '-t', '15', '-loop', '0', outputPath
-    ],
+    ]),
     { stdin: 'pipe', stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() }
   );
 
@@ -193,7 +195,7 @@ async function convertAnimatedWebp(ffmpeg: string, input: Uint8Array, outputPath
 
 async function runFfmpeg(ffmpeg: string, args: string[]): Promise<void> {
   const proc = Bun.spawn(
-    [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args],
+    lowPriorityArgv([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args]),
     { stdout: 'ignore', stderr: 'pipe', env: childProcessEnv() }
   );
   let timedOut = false;

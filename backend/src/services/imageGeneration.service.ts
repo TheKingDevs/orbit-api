@@ -14,6 +14,7 @@ import { childProcessEnv } from '@utils/subprocess.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 import { askTextAi } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 // Geração de imagem pelo serviço de geração de imagens.
 //
@@ -288,7 +289,7 @@ async function runFfmpeg(args: string[], timeoutMs = 30_000): Promise<void> {
 async function runFfmpegInternal(args: string[], timeoutMs = 30_000): Promise<void> {
   const ffmpeg = Bun.which('ffmpeg');
   if (!ffmpeg) throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
-  const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', ...args], {
+  const proc = Bun.spawn(lowPriorityArgv([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', ...args]), {
     stdout: 'ignore',
     stderr: 'pipe',
     env: childProcessEnv()
@@ -365,9 +366,9 @@ async function cropAndResize(
       ? ['-c:v', 'png', '-compression_level', '3']
       : [];
   await runFfmpeg([
-    '-threads', '2',
+    '-threads', String(childThreadCount()),
     '-i', inputPath,
-    '-filter_threads', '2',
+    '-filter_threads', String(childThreadCount()),
     ...(filters.length ? ['-vf', filters.join(',')] : []),
     ...qualityArgs,
     outputPath

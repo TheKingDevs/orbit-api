@@ -17,6 +17,7 @@ import { cobaltService } from '@services/cobalt.service';
 import { childProcessEnv } from '@utils/subprocess.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 import { createWriteStream, rmSync, statSync } from 'node:fs';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 export interface SpotifyDownload {
   stored: StoredMedia;
@@ -648,12 +649,12 @@ class SpotifyService {
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) throw new DangerError('Não foi possível baixar este áudio agora. Tente novamente mais tarde.', 502);
     const proc = Bun.spawn(
-      [
-        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2',
+      lowPriorityArgv([
+        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', String(childThreadCount()),
         '-protocol_whitelist', 'file',
         '-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k',
         '-compression_level', '9', outputPath
-      ],
+      ]),
       { stdout: 'ignore', stderr: 'ignore', env: childProcessEnv() }
     );
     const onAbort = () => { try { proc.kill(); } catch { /* já encerrado */ } };

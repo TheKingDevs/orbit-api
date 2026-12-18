@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { childProcessEnv } from '@utils/subprocess.util';
 import { runHeavyWork } from '@utils/heavyWork.util';
 import { createWriteStream, statSync, unlinkSync } from 'node:fs';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
@@ -1018,8 +1019,8 @@ class BaseDownloaderService implements IDownloaderService {
     const ffmpeg = Bun.which('ffmpeg');
     if (!ffmpeg) throw new DangerError('Não foi possível preparar esta mídia agora. Tente novamente mais tarde.', 502);
     const remoteInput = args.some(arg => /^https:\/\//i.test(arg));
-    const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-      '-protocol_whitelist', remoteInput ? 'https,tcp,tls,crypto' : 'file', ...args], {
+    const proc = Bun.spawn(lowPriorityArgv([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-protocol_whitelist', remoteInput ? 'https,tcp,tls,crypto' : 'file', ...args]), {
       stdout: 'ignore',
       stderr: 'pipe',
       env: childProcessEnv()
@@ -1142,7 +1143,7 @@ class BaseDownloaderService implements IDownloaderService {
       // de figurinha, com bem menos CPU e arquivo menor. A contagem
       // de quadros antiga decodificava o GIF inteiro só para conferir.
       await this.runFfmpeg([
-        '-threads', '2',
+        '-threads', String(childThreadCount()),
         '-t', '20', '-i', input,
         '-vf', 'fps=8,scale=min(320\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=64:stats_mode=diff[p];[s1][p]paletteuse=dither=none',
         '-loop', '0', outputPath

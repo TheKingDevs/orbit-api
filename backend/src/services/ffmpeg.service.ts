@@ -9,6 +9,7 @@ import { runHeavyWork } from '@utils/heavyWork.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
 import { imageDimensions } from '@utils/imageDims.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { childThreadCount, lowPriorityArgv } from '@utils/cpuBudget.util';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -134,14 +135,14 @@ class FfmpegServiceImpl {
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
-        // Poucas threads: em instância com fração de CPU, dezenas de
-        // threads só disputam a mesma cota e gastam memória.
-        '-threads', '2',
+        // Threads pela cota real de CPU: em instância com fração de
+        // CPU, dezenas de threads só disputam a cota e gastam memória.
+        '-threads', String(childThreadCount()),
         // Entrada é arquivo local já baixado: nenhum outro protocolo
         // (rede, listas remotas) pode ser aberto pelo demuxer.
         '-protocol_whitelist', 'file',
         '-i', inputPath,
-        '-filter_threads', '2',
+        '-filter_threads', String(childThreadCount()),
         ...this.buildFilterArgs(effects, options)
       ];
 
@@ -166,7 +167,7 @@ class FfmpegServiceImpl {
 
       args.push(outputPath);
 
-      const proc = Bun.spawn(args, {
+      const proc = Bun.spawn(lowPriorityArgv(args), {
         stdout: 'ignore',
         stderr: 'pipe',
         env: childProcessEnv()
