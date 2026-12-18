@@ -400,8 +400,10 @@ let primaryRotation = 0;
 const answerCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<string>>();
 
-function cacheKey(profile: TextAiProfile, prompt: string): string {
-  return createHash('sha256').update(profile).update('\0').update(prompt).digest('hex');
+function cacheKey(profile: TextAiProfile, prompt: string, cacheVersion = ''): string {
+  return createHash('sha256')
+    .update(profile).update('\0').update(cacheVersion).update('\0').update(prompt)
+    .digest('hex');
 }
 
 interface AttemptOutcome {
@@ -621,12 +623,18 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   throw new DangerError(UNAVAILABLE_MESSAGE, 503);
 }
 
-/** Pergunta à IA de texto e devolve só o texto da resposta. */
+/**
+ * Pergunta à IA de texto e devolve só o texto da resposta.
+ * `cacheVersion` separa respostas de estratégias diferentes do mesmo
+ * prompt: mudar a estratégia invalida o cache na hora, sem esperar o
+ * TTL nem depender de reinício do processo.
+ */
 export async function askTextAi(
   prompt: string,
-  profile: TextAiProfile = 'rapido'
+  profile: TextAiProfile = 'rapido',
+  cacheVersion = ''
 ): Promise<string> {
-  const key = cacheKey(profile, prompt);
+  const key = cacheKey(profile, prompt, cacheVersion);
   const cached = answerCache.get(key);
   if (cached && cached.expiresAt > Date.now()) { markCacheHit(); return cached.text; }
   if (cached) answerCache.delete(key);
