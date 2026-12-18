@@ -281,6 +281,7 @@ export interface NormalizedMediaItem {
   width?: number;
   height?: number;
   hasAudio?: boolean;
+  duration?: number;
 }
 
 /**
@@ -768,39 +769,51 @@ export function upgradeTwitterPhotoUrl(url: string): string {
 }
 
 /**
- * Variante de vídeo do X com o maior bitrate até 1080p (exportada para
+ * Variante de vídeo do X reproduzível no navegador (exportada para
  * testes), quando a fonte lista as variantes (`formats`/`variants`
- * com `bitrate` e `url`). Sem variantes utilizáveis, devolve
- * undefined e o chamador mantém a URL principal.
+ * com `bitrate` e `url`). Medido numa publicação nova: a escolha
+ * antiga pegava 2538×1080 a 10,4 Mbps (o lado menor cabia no teto,
+ * a largura não) e a prévia não abria. O teto é o mesmo dos outros
+ * vídeos: lado menor até 720 e largura até 1920, maior bitrate
+ * dentro disso. Lista de reprodução e codec não compatível com o
+ * navegador ficam fora. Sem variante utilizável, devolve undefined
+ * e o chamador mantém a URL principal.
  */
 export function pickTwitterVideoVariant(item: Record<string, unknown>): string | undefined {
   const lists = [item.formats, item.variants].filter(Array.isArray) as unknown[][];
-  const variants: Array<{ url: string; bitrate: number; shortSide: number }> = [];
+  const variants: Array<{ url: string; bitrate: number; width: number; shortSide: number }> = [];
+  const seen = new Set<string>();
   for (const list of lists) {
     for (const entry of list) {
       const variant = asRecord(entry);
       const url = asHttpUrl(variant.url);
       const bitrate = Number(variant.bitrate) || 0;
-      if (!url || !isTrustedMediaHost(url) || bitrate <= 0) continue;
+      if (!url || seen.has(url) || !isTrustedMediaHost(url) || bitrate <= 0) continue;
       if (!/\.mp4(?:[?#]|$)/i.test(url)) continue;
+      const codec = typeof variant.codec === 'string' ? variant.codec.toLowerCase() : '';
+      if (codec && !/h264|avc/.test(codec)) continue;
+      const contentType = typeof variant.content_type === 'string' ? variant.content_type : '';
+      if (contentType && contentType !== 'video/mp4') continue;
       const size = url.match(/\/(\d+)x(\d+)\//);
       const width = Number(variant.width) || Number(size?.[1]) || 0;
       const height = Number(variant.height) || Number(size?.[2]) || 0;
       const shortSide = width > 0 && height > 0 ? Math.min(width, height) : 0;
-      variants.push({ url, bitrate, shortSide });
+      seen.add(url);
+      variants.push({ url, bitrate, width, shortSide });
     }
   }
   if (variants.length === 0) return undefined;
-  // Maior qualidade sem passar de 1080 no lado menor: a variante 4K
-  // medida tinha 25 Mbps e o download do usuário arrastava, sem ganho
-  // visível no uso comum. Sem variante até 1080, a menor acima disso.
-  const withinCap = variants.filter(variant => variant.shortSide > 0 && variant.shortSide <= 1080);
-  if (withinCap.length > 0) {
-    return withinCap.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  const playable = variants.filter(variant =>
+    variant.shortSide > 0 && variant.shortSide <= 720 && variant.width <= 1920);
+  if (playable.length > 0) {
+    return playable.sort((a, b) => b.bitrate - a.bitrate)[0].url;
   }
+  // Só variantes grandes: a menor delas, nunca a maior.
   const sized = variants.filter(variant => variant.shortSide > 0);
-  if (sized.length > 0) return sized.sort((a, b) => a.shortSide - b.shortSide)[0].url;
-  return variants.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  if (sized.length > 0) {
+    return sized.sort((a, b) => a.shortSide - b.shortSide || a.bitrate - b.bitrate)[0].url;
+  }
+  return variants.sort((a, b) => a.bitrate - b.bitrate)[0].url;
 }
 
 async function fetchPublicJson(url: string): Promise<Record<string, unknown> | undefined> {
@@ -825,10 +838,17 @@ async function fetchPublicJson(url: string): Promise<Record<string, unknown> | u
  * texto, autor e todas as mídias (fotos e vídeos) com links reais.
  * Host fixo a partir de usuário/id validados — sem SSRF.
  */
+export interface TwitterResolvedMedia {
+  items: NormalizedMediaItem[];
+  title?: string;
+  text?: string;
+  creator?: string;
+  author?: string;
+}
+
 async function resolveTwitterPublic(
-  rawUrl: string,
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  rawUrl: string
+): Promise<TwitterResolvedMedia | undefined> {
   const status = extractTwitterStatus(rawUrl);
   if (!status) return undefined;
 
@@ -836,9 +856,9 @@ async function resolveTwitterPublic(
   // principal demorar, em vez de só começar depois dela falhar
   // (antes: até 15s + 15s em série no pior caso). Erro de tipo
   // definitivo da principal responde na hora, sem esperar a reserva.
-  let secondaryPromise: Promise<Record<string, unknown> | undefined> | undefined;
+  let secondaryPromise: Promise<TwitterResolvedMedia | undefined> | undefined;
   const startSecondary = () => {
-    secondaryPromise ??= resolveTwitterSecondary(status, type);
+    secondaryPromise ??= resolveTwitterSecondary(status);
     // Sem uso quando a principal resolve: evita rejeição não tratada.
     void secondaryPromise.catch(() => undefined);
     return secondaryPromise;
@@ -847,7 +867,7 @@ async function resolveTwitterPublic(
   timer.unref?.();
 
   try {
-    const primary = await resolveTwitterPrimary(status, type);
+    const primary = await resolveTwitterPrimary(status);
     if (primary) return primary;
   } catch (error) {
     if (!secondaryPromise) throw error;
@@ -862,9 +882,8 @@ async function resolveTwitterPublic(
 }
 
 async function resolveTwitterPrimary(
-  status: { user: string; id: string },
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  status: { user: string; id: string }
+): Promise<TwitterResolvedMedia | undefined> {
   const primary = await fetchPublicJson(
     `https://api.fxtwitter.com/${status.user}/status/${status.id}`
   );
@@ -884,27 +903,30 @@ async function resolveTwitterPrimary(
       items.push({
         type: kind,
         url,
-        thumbnail: asHttpUrl(item.thumbnail_url)
+        thumbnail: asHttpUrl(item.thumbnail_url),
+        width: Number(item.width) || undefined,
+        height: Number(item.height) || undefined,
+        duration: Number(item.duration) > 0 ? Number(item.duration) : undefined
       });
     }
     const author = asRecord(tweet.author);
     const screenName = typeof author.screen_name === 'string' ? author.screen_name : status.user;
     const text = typeof tweet.text === 'string' ? tweet.text : '';
-    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+    return {
+      items,
       title: text.slice(0, 200),
       text,
       creator: `@${screenName}`,
       author: typeof author.name === 'string' ? author.name : screenName
-    });
+    };
   }
 
   return undefined;
 }
 
 async function resolveTwitterSecondary(
-  status: { user: string; id: string },
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  status: { user: string; id: string }
+): Promise<TwitterResolvedMedia | undefined> {
   const secondary = await fetchPublicJson(
     `https://api.vxtwitter.com/${status.user}/status/${status.id}`
   );
@@ -928,12 +950,13 @@ async function resolveTwitterSecondary(
     const screenName = typeof secondary.user_screen_name === 'string'
       ? secondary.user_screen_name
       : status.user;
-    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+    return {
+      items,
       title: text.slice(0, 200),
       text,
       creator: `@${screenName}`,
       author: typeof secondary.user_name === 'string' ? secondary.user_name : screenName
-    });
+    };
   }
 
   return undefined;
@@ -1039,6 +1062,109 @@ class BtchDownloaderService implements IBtchDownloaderService {
       thumbnail: first.thumbnail,
       title: extra.title,
       creator: extra.creator,
+      metadata
+    };
+  }
+
+  /**
+   * Confere que o arquivo de vídeo abre de verdade antes de
+   * entregar sucesso: a URL crua da rede de mídia já voltou
+   * expirada/recusada e a prévia mostrava mídia que não abria, com
+   * o player desabilitado. Sem prova, erro simples — nunca sucesso
+   * quebrado.
+   */
+  private async assertVideoPlayable(url: string): Promise<void> {
+    const probe = async (method: 'HEAD' | 'GET') => {
+      const response = await fetchSafeUrl(url, {
+        method,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: 'video/mp4,*/*',
+          ...(method === 'GET' ? { Range: 'bytes=0-0' } : {})
+        },
+        signal: AbortSignal.timeout(5_000)
+      });
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status, contentType };
+    };
+    try {
+      let result = await probe('HEAD');
+      if ([403, 405, 501].includes(result.status)) result = await probe('GET');
+      const playable = (result.status === 200 || result.status === 206)
+        && !result.contentType.includes('text/html');
+      if (!playable) {
+        throw new WarningError('Não foi possível obter o vídeo desta publicação agora. Tente novamente.', 502);
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      throw new WarningError('Não foi possível obter o vídeo desta publicação agora. Tente novamente.', 502);
+    }
+  }
+
+  /**
+   * Entrega do X/Twitter no mesmo contrato dos demais downloads:
+   * link assinado daqui (nunca URL crua da rede de mídia, que pode
+   * expirar ou ser recusada na prévia), mensagem, mediaType,
+   * metadados reais e todas as fotos em `images`/`media`. Vídeo só
+   * sai depois da prova de que o arquivo abre.
+   */
+  private async deliverTwitter(
+    resolved: TwitterResolvedMedia,
+    type: BtchMediaKind,
+    baseUrl: string
+  ): Promise<Record<string, unknown>> {
+    const filtered = filterMediaKind(resolved.items, type, 'Twitter/X');
+    await Promise.all(filtered
+      .filter(item => item.type === 'video' || (item.type === 'gif' && /\.mp4(?:[?#]|$)/i.test(item.url)))
+      .map(item => this.assertVideoPlayable(item.url)));
+    const storedItems = await Promise.all(filtered.slice(0, 20).map(async item => {
+      const stored = await storageService.registerRemote(
+        item.url,
+        item.type,
+        item.type === 'video' ? 'mp4' : item.type === 'gif' ? 'gif' : 'jpg'
+      );
+      // Gif da publicação vem como vídeo curto MP4: na lista de
+      // mídias ele entra como vídeo, para tocar na prévia em vez de
+      // virar imagem quebrada.
+      const displayType = item.type === 'gif' && /\.mp4(?:[?#]|$)/i.test(item.url)
+        ? 'video' as const
+        : item.type;
+      return { ...item, type: displayType, url: storageService.signedUrl(baseUrl, stored.filename) };
+    }));
+    const first = storedItems[0];
+    const images = storedItems.filter(item => item.type !== 'video').map(item => item.url);
+    const thumbnail = first.thumbnail ?? (first.type !== 'video' ? first.url : undefined);
+    const metadata = cleanMetadata({
+      title: resolved.text || resolved.title,
+      author: resolved.author || resolved.creator,
+      thumbnail,
+      duration: first.duration
+    });
+    return {
+      status: true,
+      success: true,
+      message: first.type === 'video'
+        ? 'link do vídeo pronto para baixar!'
+        : images.length > 1
+          ? 'álbum baixado com sucesso!'
+          : first.type === 'gif'
+            ? 'gif baixado com sucesso!'
+            : 'imagem baixada com sucesso!',
+      type: first.type,
+      mediaType: first.type,
+      downloadUrl: first.url,
+      download: first.url,
+      ...(first.type === 'video' ? { video: first.url } : { image: first.url }),
+      images,
+      total: storedItems.length,
+      media: storedItems,
+      url: storedItems.map(item => ({ type: item.type, url: item.url, thumbnail: item.thumbnail })),
+      thumbnail: thumbnail ?? null,
+      title: resolved.title,
+      text: resolved.text,
+      creator: resolved.creator,
+      author: resolved.author,
       metadata
     };
   }
@@ -1185,8 +1311,8 @@ class BtchDownloaderService implements IBtchDownloaderService {
     // mídias; o provedor secundário só entra se ela falhar (ele já
     // devolveu sucesso vazio para publicação com fotos).
     if (platform === 'twitter') {
-      const resolved = await resolveTwitterPublic(url, type);
-      if (resolved) return resolved;
+      const resolved = await resolveTwitterPublic(url);
+      if (resolved) return this.deliverTwitter(resolved, type, baseUrl);
       Logger.warning('Resolução pública do Twitter/X falhou; usando provedor secundário.', 'Provedor');
     }
     if (activeCalls >= MAX_CONCURRENT_CALLS) {
@@ -1248,7 +1374,12 @@ class BtchDownloaderService implements IBtchDownloaderService {
       if (platform === 'google-drive') {
         return this.deliverDrive(normalizeDriveResponse(clean, url), baseUrl);
       }
-      return normalizeTwitterResponse(clean, type);
+      const normalized = normalizeTwitterResponse(clean, 'auto');
+      return this.deliverTwitter({
+        items: (normalized.media as NormalizedMediaItem[] | undefined) ?? [],
+        title: typeof normalized.title === 'string' ? normalized.title : undefined,
+        creator: typeof normalized.creator === 'string' ? normalized.creator : undefined
+      }, type, baseUrl);
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
 

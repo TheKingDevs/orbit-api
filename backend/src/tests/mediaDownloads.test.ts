@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { isInstagramVideoUrl, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { extractShortcode } from '@services/instagramPhoto.service';
 import { isFacebookVideoUrl, parseFacebookPublicPage } from '@utils/facebookPublic.util';
+import { pickTwitterVideoVariant } from '@services/btchDownloader.service';
 
 describe('Instagram foto e álbum', () => {
   test('carrossel pedido como imagem é 422 simples de álbum', () => {
@@ -52,5 +53,34 @@ describe('Facebook foto pública', () => {
     expect(isFacebookVideoUrl('https://fb.watch/abc123/')).toBe(true);
     expect(isFacebookVideoUrl('https://www.facebook.com/share/p/abc123/')).toBe(false);
     expect(isFacebookVideoUrl('https://www.facebook.com/photo/?fbid=123456')).toBe(false);
+  });
+});
+
+describe('Twitter/X vídeo reproduzível', () => {
+  test('variante larga demais e lista de reprodução ficam fora', () => {
+    const base = 'https://video.twimg.com/amplify_video/1/vid/avc1';
+    const picked = pickTwitterVideoVariant({
+      formats: [
+        { container: 'm3u8', url: 'https://video.twimg.com/amplify_video/1/pl/lista.m3u8?tag=29' },
+        { bitrate: 256000, codec: 'h264', container: 'mp4', url: `${base}/634x270/a.mp4?tag=29` },
+        { bitrate: 2176000, codec: 'h264', container: 'mp4', url: `${base}/1692x720/b.mp4?tag=29` },
+        { bitrate: 10368000, codec: 'h264', container: 'mp4', url: `${base}/2538x1080/c.mp4?tag=29` },
+        { bitrate: 25128000, codec: 'h264', container: 'mp4', url: `${base}/3840x1634/d.mp4?tag=29` }
+      ],
+      variants: [
+        { bitrate: 0, content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/amplify_video/1/pl/lista.m3u8?tag=29' }
+      ]
+    });
+    expect(picked).toBe(`${base}/1692x720/b.mp4?tag=29`);
+  });
+
+  test('só variantes grandes: a menor delas', () => {
+    const base = 'https://video.twimg.com/amplify_video/1/vid/avc1';
+    expect(pickTwitterVideoVariant({
+      variants: [
+        { bitrate: 8000000, content_type: 'video/mp4', url: `${base}/1920x1080/a.mp4` },
+        { bitrate: 20000000, content_type: 'video/mp4', url: `${base}/3840x2160/b.mp4` }
+      ]
+    })).toBe(`${base}/1920x1080/a.mp4`);
   });
 });
