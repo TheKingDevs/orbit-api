@@ -27,7 +27,7 @@ export async function managerKeysRoute(req: Request): Promise<Response> {
       ? FREE_DAILY_LIMIT
       : u.plan === 'basic'
         ? BASIC_MONTHLY_LIMIT
-        : 'Ilimitado',
+        : null,
     limitPeriod: u.plan === 'free' ? 'day' : 'month',
     planExpiresAt: u.planExpiresAt ?? null,
     requestCredits: balance.requestCredits,

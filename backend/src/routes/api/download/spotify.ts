@@ -3,6 +3,7 @@ import { authMiddleware } from '@middlewares/authMiddleware';
 import { assertReadMethod, readRequestParam } from '@utils/request.util';
 import { InvalidParameterError } from '@errors/index';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
+import { cleanMetadata } from '@utils/metadata.util';
 
 export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Response> {
   assertReadMethod(req);
@@ -26,12 +27,8 @@ export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Resp
     message: 'link do áudio pronto para baixar!',
     mediaType: 'audio',
     downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
-    thumbnail: result.metadata.thumbnail,
-    metadata: {
-      title: result.metadata.title,
-      duration: result.metadata.duration,
-      author: result.metadata.author,
-      thumbnail: result.metadata.thumbnail
-    }
+    ...(result.cached ? { cached: true } : {}),
+    thumbnail: result.metadata.thumbnail ?? null,
+    metadata: cleanMetadata(result.metadata)
   }, { status: 200 });
 }

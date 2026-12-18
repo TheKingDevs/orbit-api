@@ -12,6 +12,10 @@ export function markAuthenticatedRequest(req: Request, user: User): void {
   traces.set(req, { user, startedAt: Date.now() });
 }
 
+export function tracedUser(req: Request): User | undefined {
+  return traces.get(req)?.user;
+}
+
 export function finalizeAuthenticatedRequest(req: Request, status: number): void {
   const trace = traces.get(req);
 

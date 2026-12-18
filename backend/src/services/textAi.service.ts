@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { DangerError, RateLimitError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
@@ -94,10 +95,10 @@ interface ProfileTiming {
   reserveAttemptMs: number;
   deadlineMs: number;
 }
-const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
-  rapido: { maxOutputTokens: 1_200, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 9_000, reserveAttemptMs: 12_000, deadlineMs: 20_000 },
-  equilibrado: { maxOutputTokens: 2_000, primaryAttemptMs: 14_000, hedgeMs: 5_000, reserveAfterMs: 14_000, reserveAttemptMs: 15_000, deadlineMs: 30_000 },
-  resumo: { maxOutputTokens: 800, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 9_000, reserveAttemptMs: 12_000, deadlineMs: 20_000 }
+export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
+  rapido: { maxOutputTokens: 900, primaryAttemptMs: 6_500, hedgeMs: 2_000, reserveAfterMs: 6_000, reserveAttemptMs: 7_000, deadlineMs: 13_000 },
+  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 8_000, hedgeMs: 2_500, reserveAfterMs: 7_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
+  resumo: { maxOutputTokens: 600, primaryAttemptMs: 6_500, hedgeMs: 2_000, reserveAfterMs: 6_000, reserveAttemptMs: 7_000, deadlineMs: 13_000 }
 };
 
 function buildSources(profile: TextAiProfile): TextSource[] {
@@ -420,7 +421,7 @@ export async function askTextAi(
 ): Promise<string> {
   const key = cacheKey(profile, prompt);
   const cached = answerCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.text;
+  if (cached && cached.expiresAt > Date.now()) { markCacheHit(); return cached.text; }
   if (cached) answerCache.delete(key);
 
   const pending = inFlight.get(key);

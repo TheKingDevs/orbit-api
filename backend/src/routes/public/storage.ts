@@ -80,10 +80,6 @@ export function capStreamBytes(
 }
 
 export async function storageRoute(req: Request, url: URL): Promise<Response> {
-  // URLs de mídia podem conter conteúdo privado do usuário. Exija autenticação
-  // antes de revelar se o arquivo existe ou de acessar qualquer origem remota.
-  authMiddleware(req, undefined, false);
-
   let filename: string;
 
   try {
@@ -91,6 +87,16 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
   } catch {
     throw new NotFoundError('Arquivo não encontrado.');
   }
+
+  // Link assinado curto (ex.: imageUrl gerada) abre direto, sem
+  // header; sem assinatura válida, autenticação como sempre, antes
+  // de revelar se o arquivo existe.
+  const signed = storageService.verifySigned(
+    filename,
+    url.searchParams.get('exp'),
+    url.searchParams.get('sig')
+  );
+  if (!signed) authMiddleware(req, undefined, false);
 
   const filePath = storageService.resolveFile(filename);
 
@@ -163,6 +169,13 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     for (const name of ['content-length', 'content-range', 'etag', 'last-modified']) {
       const value = upstream.headers.get(name);
       if (value) headers.set(name, value);
+    }
+    // Origem sem Content-Length (resposta em pedaços): pergunta o
+    // total com um pedido de 1 byte e entrega o tamanho real, para
+    // o cliente mostrar progresso e conferir o arquivo.
+    if (!headers.has('content-length') && !range && upstream.status === 200) {
+      const total = await probeRemoteTotal(remote.url).catch(() => undefined);
+      if (total) headers.set('content-length', String(total));
     }
 
     return new Response(
@@ -238,4 +251,22 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
       'Content-Length': String(size)
     }
   });
+}
+
+async function probeRemoteTotal(url: string): Promise<number | undefined> {
+  const probe = await fetchSafeUrl(url, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Accept: '*/*',
+      Range: 'bytes=0-0'
+    },
+    signal: AbortSignal.timeout(5_000)
+  });
+  await probe.body?.cancel().catch(() => undefined);
+  const contentRange = probe.headers.get('content-range');
+  const total = contentRange ? Number(contentRange.split('/')[1]) : NaN;
+  if (Number.isFinite(total) && total > 0) return total;
+  const length = Number(probe.headers.get('content-length') || 0);
+  return probe.status === 200 && length > 0 ? length : undefined;
 }

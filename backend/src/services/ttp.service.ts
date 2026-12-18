@@ -1,4 +1,5 @@
 import { createCanvas, SKRSContext2D } from '@napi-rs/canvas';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { DangerError } from '@errors/index';
@@ -34,7 +35,7 @@ class TtpServiceImpl implements ITtpService {
   async generateTtp(dto: TtpDTO): Promise<Buffer> {
     const cacheKey = `ttp:${hashParams(dto)}`;
     const cached = ttpCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return cached; }
 
     return ttpInFlight.run(cacheKey, async () => {
       const canvas = createCanvas(WIDTH, HEIGHT);
@@ -54,7 +55,7 @@ class TtpServiceImpl implements ITtpService {
   async generateAttp(dto: TtpDTO): Promise<Buffer> {
     const cacheKey = `attp:${hashParams(dto)}`;
     const cached = ttpCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return cached; }
 
     return ttpInFlight.run(cacheKey, async () => {
       const result = await attpSemaphore.run(() => this.generateAttpInternal(dto));

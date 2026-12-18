@@ -61,11 +61,12 @@ export interface DownloadResponseDTO {
   images?: string[];
   /** Quantidade de imagens em `images`. */
   total?: number;
-  thumbnail?: string;
+  thumbnail?: string | null;
+  cached?: boolean;
   metadata?: {
-    title?: string;
-    duration?: number;
-    author?: string;
-    thumbnail?: string;
+    title?: string | null;
+    duration?: number | null;
+    author?: string | null;
+    thumbnail?: string | null;
   };
 }

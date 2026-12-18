@@ -19,6 +19,11 @@ import { SummarizationService } from '@services/summarization.service';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
+import { isDegenerateTranscript } from '@utils/transcriptionQuality.util';
+import { runWithCacheHitTracking } from '@utils/cacheHit.util';
+import { db } from '@utils/db.util';
+import { cleanMetadata } from '@utils/metadata.util';
+import { SPOTIFY_JOB_DEADLINE_MS } from '@services/spotify.service';
 
 /**
  * Trabalhos assíncronos (endpoint único).
@@ -201,20 +206,16 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
 async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal: AbortSignal): Promise<unknown> {
   if (parsed.platform === 'spotify') {
     const result = parsed.url
-      ? await spotifyService.downloadTrack(parsed.url, { signal })
-      : await spotifyService.downloadByName(parsed.name ?? '', { signal });
+      ? await spotifyService.downloadTrack(parsed.url, { signal, deadlineMs: SPOTIFY_JOB_DEADLINE_MS })
+      : await spotifyService.downloadByName(parsed.name ?? '', { signal, deadlineMs: SPOTIFY_JOB_DEADLINE_MS });
     return {
       success: true,
       message: 'link do áudio pronto para baixar!',
       mediaType: 'audio',
       downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
-      thumbnail: result.metadata.thumbnail,
-      metadata: {
-        title: result.metadata.title,
-        duration: result.metadata.duration,
-        author: result.metadata.author,
-        thumbnail: result.metadata.thumbnail
-      }
+      ...(result.cached ? { cached: true } : {}),
+      thumbnail: result.metadata.thumbnail ?? null,
+      metadata: cleanMetadata(result.metadata)
     };
   }
   if (parsed.platform === 'threads' || parsed.platform === 'twitter' || parsed.platform === 'google-drive') {
@@ -324,7 +325,7 @@ async function parseAudioJobForm(req: Request): Promise<ParsedJob> {
             ...transcription
           };
         }
-        if (!transcription.text.trim()) {
+        if (!transcription.text.trim() || isDegenerateTranscript(transcription.text)) {
           throw new DangerError('A transcrição não reconheceu fala suficiente para gerar um resumo.', 422);
         }
         const summary = await SummarizationService.summarize(
@@ -369,6 +370,12 @@ function parseJobBody(body: Record<string, unknown>, baseUrl: string): ParsedJob
   );
 }
 
+async function runTracked(parsed: ParsedJob, signal: AbortSignal, user: User): Promise<unknown> {
+  const { result, cacheHit } = await runWithCacheHitTracking(() => parsed.run(signal));
+  if (cacheHit) db.refundRequest(user);
+  return result;
+}
+
 export async function submitJobRoute(req: Request): Promise<Response> {
   if (req.method !== 'POST') throw new DangerError('Método não permitido. Use POST para criar ou GET para listar.', 405);
 
@@ -390,7 +397,7 @@ export async function submitJobRoute(req: Request): Promise<Response> {
     const job = jobQueue.submit(
       parsed.jobType,
       owner,
-      ({ signal }) => parsed.run(signal),
+      ({ signal }) => runTracked(parsed, signal, user),
       parsed.onDiscard
     );
     return jsonResponse({ success: true, job }, 202);
@@ -415,7 +422,7 @@ export async function submitJobRoute(req: Request): Promise<Response> {
   // Sem nenhum await entre a checagem de capacidade, o consumo e o
   // enfileiramento: nenhum outro envio ocupa a vaga no meio do caminho.
   authMiddleware(req);
-  const job = jobQueue.submit(parsed.jobType, owner, ({ signal }) => parsed.run(signal));
+  const job = jobQueue.submit(parsed.jobType, owner, ({ signal }) => runTracked(parsed, signal, user));
   return jsonResponse({ success: true, job }, 202);
 }
 

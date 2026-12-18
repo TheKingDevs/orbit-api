@@ -1,7 +1,8 @@
 import { router } from '@routes/index';
 import { handleRouteError } from '@middlewares/errorHandler';
 import { Logger } from '@utils/logger';
-import { finalizeAuthenticatedRequest } from '@services/requestTrace.service';
+import { finalizeAuthenticatedRequest, tracedUser } from '@services/requestTrace.service';
+import { runWithCacheHitTracking } from '@utils/cacheHit.util';
 import { AppError } from '@errors/index';
 import { normalizeBaseUrl } from '@utils/url.util';
 import { bindRequestSocketIp, db } from '@utils/db.util';
@@ -92,7 +93,11 @@ async function start(): Promise<void> {
 
       try {
         enforceAuthRateLimit(req, server.requestIP(req)?.address);
-        const response = await router(req);
+        const { result: response, cacheHit } = await runWithCacheHitTracking(() => router(req));
+        if (cacheHit && response.status < 400) {
+          const user = tracedUser(req);
+          if (user) db.refundRequest(user);
+        }
         finalizeAuthenticatedRequest(req, response.status);
         const corsResponse = applyCorsHeaders(req, response);
         return applySecurityHeaders(req, corsResponse);

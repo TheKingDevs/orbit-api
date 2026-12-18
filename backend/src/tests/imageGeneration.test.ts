@@ -60,7 +60,7 @@ function fixtureResponse(): Response {
 }
 
 async function storedDimensions(imageUrl: string): Promise<{ width: number; height: number }> {
-  const filename = imageUrl.split('/storage/')[1];
+  const filename = imageUrl.split('/storage/')[1].split('?')[0];
   const filePath = join(process.cwd(), 'storage', filename);
   expect(existsSync(filePath)).toBe(true);
   const proc = Bun.spawn(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath], {

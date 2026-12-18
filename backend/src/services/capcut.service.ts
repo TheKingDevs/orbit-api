@@ -1,4 +1,5 @@
 import { DangerError, WarningError } from '@errors/index';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { Logger } from '@utils/logger';
 import { readTextWithLimit } from '@utils/responseLimit.util';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
@@ -109,7 +110,7 @@ class CapCutService {
     const startUrl = validateSafeUrl(rawUrl, { platform: 'capcut', fieldName: 'url' });
     const cacheKey = canonicalMediaUrl(startUrl);
     const cached = capcutCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return { ...cached, cached: true }; }
     return shareInflight(inflightCapcut, cacheKey, async () => {
       const resolved = await this.resolveTemplateInner(startUrl);
       capcutCache.set(cacheKey, resolved);

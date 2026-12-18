@@ -1,4 +1,5 @@
 import { randomInt } from 'crypto';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -77,6 +78,7 @@ export interface GenerateImageParams {
 
 export interface GeneratedImage {
   imageUrl: string;
+  cached?: boolean;
   width: number;
   height: number;
   seed: number;
@@ -381,8 +383,10 @@ export async function generateImage(
   const key = cacheKey(params);
   const cached = imageCache.get(key);
   if (cached) {
+    markCacheHit();
     return {
-      imageUrl: `${options.baseUrl}/storage/${cached.filename}`,
+      imageUrl: storageService.signedUrl(options.baseUrl, cached.filename),
+      cached: true,
       width: cached.width,
       height: cached.height,
       seed: cached.seed
@@ -439,7 +443,7 @@ export async function generateImage(
   });
 
   return {
-    imageUrl: `${options.baseUrl}/storage/${result.filename}`,
+    imageUrl: storageService.signedUrl(options.baseUrl, result.filename),
     width: result.width,
     height: result.height,
     seed: result.seed

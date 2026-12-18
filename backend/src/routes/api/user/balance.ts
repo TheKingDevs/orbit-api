@@ -11,7 +11,7 @@ export async function userBalanceRoute(req: Request): Promise<Response> {
       ? BASIC_MONTHLY_LIMIT
       : null;
   const requestsUsed = user.plan === 'free' ? user.dailyRequests : user.monthlyRequests;
-  const limit = numericLimit ?? 'Ilimitado';
+  const limit = numericLimit;
 
   return Response.json({
     success: true,
@@ -21,6 +21,7 @@ export async function userBalanceRoute(req: Request): Promise<Response> {
     monthlyRequestsUsed: user.monthlyRequests,
     requestsUsed,
     limit,
+    unlimited: numericLimit === null,
     limitPeriod: user.plan === 'free' ? 'day' : 'month',
     planExpiresAt: user.planExpiresAt ?? null,
     // Saldo pago acumulativo: Basic = créditos; Free = cota diária

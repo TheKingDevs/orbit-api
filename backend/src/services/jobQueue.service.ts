@@ -90,7 +90,7 @@ const DEFAULT_CONFIGS: Record<JobType, JobQueueConfig> = {
     maxActivePerOwner: 2,
     // Prazo máximo de um download: acima disso o trabalho falha com
     // erro de tempo limite em vez de ficar "running" sem fim.
-    timeoutMs: 180_000,
+    timeoutMs: 90_000,
     resultTtlMs: 30 * 60_000
   },
   // Transcrição: o motor local já serializa a decodificação; 1 worker

@@ -6,6 +6,8 @@ import { assertReadMethod, readRequestParam } from '@utils/request.util';
 import { validateSafeUrl } from '@utils/urlSecurity.util';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import { Logger } from '@utils/logger';
+import { cleanMetadata } from '@utils/metadata.util';
+import { childProcessEnv } from '@utils/subprocess.util';
 
 export async function downloadCapCutRoute(req: Request, url: URL): Promise<Response> {
   assertReadMethod(req);
@@ -29,19 +31,46 @@ export async function downloadCapCut(rawUrl: string, baseUrl: string): Promise<R
     });
   }
 
-  const stored = await storageService.registerRemote(resolved.directUrl, 'video', 'mp4');
+  // Arquivo de template é pequeno: baixar de verdade permite medir
+  // a duração real (declarada na página: 17s; arquivo: 22,9s) e
+  // entregar com tamanho exato. Se o download falhar, referência.
+  const stored = await storageService.saveFromUrl(resolved.directUrl, 'video', 'mp4', {}, 30_000)
+    .catch(() => storageService.registerRemote(resolved.directUrl, 'video', 'mp4'));
+  const probedDuration = await probeLocalDuration(stored.path);
+  const metadata = cleanMetadata({
+    ...resolved.metadata,
+    duration: probedDuration ?? resolved.metadata.duration
+  });
 
   return {
     success: true,
     message: 'link do vídeo pronto para baixar!',
     mediaType: 'video',
     downloadUrl: `${baseUrl}/storage/${stored.filename}`,
-    thumbnail: resolved.metadata.thumbnail,
-    metadata: {
-      title: resolved.metadata.title,
-      duration: resolved.metadata.duration,
-      author: resolved.metadata.author,
-      thumbnail: resolved.metadata.thumbnail
-    }
+    ...(resolved.cached ? { cached: true } : {}),
+    thumbnail: metadata.thumbnail,
+    metadata
   };
+}
+
+/** Duração real do arquivo remoto, com prazo curto e só HTTPS. */
+async function probeLocalDuration(filePath: string): Promise<number | undefined> {
+  const ffprobe = Bun.which('ffprobe');
+  if (!ffprobe) return undefined;
+  try {
+    const proc = Bun.spawn(
+      [ffprobe, '-v', 'error', '-protocol_whitelist', 'file',
+        '-show_entries', 'format=duration', '-of', 'csv=p=0', filePath],
+      { stdout: 'pipe', stderr: 'ignore', env: childProcessEnv() }
+    );
+    const timeout = setTimeout(() => proc.kill(), 6_000);
+    timeout.unref?.();
+    const output = await new Response(proc.stdout).text();
+    await proc.exited;
+    clearTimeout(timeout);
+    const seconds = Number.parseFloat(output.trim());
+    return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : undefined;
+  } catch {
+    return undefined;
+  }
 }

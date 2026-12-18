@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { extname, join, resolve } from 'path';
-import { randomUUID } from 'crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import { WarningError } from '@errors/index';
 
@@ -65,6 +65,10 @@ const EXT_BY_CONTENT_TYPE: Record<string, string> = {
   'image/webp': 'webp',
   'image/gif': 'gif'
 };
+
+// Chave de assinatura só em memória: links assinados valem até
+// expirar (30 min, a vida do arquivo) ou o servidor reiniciar.
+const SIGNING_KEY = randomBytes(32);
 
 class StorageService {
   readonly directory = STORAGE_DIR;
@@ -174,6 +178,24 @@ class StorageService {
     } catch {
       return undefined;
     }
+  }
+
+  /** URL utilizável direto (sem header) por tempo curto, assinada. */
+  signedUrl(baseUrl: string, filename: string, ttlMs: number = STORAGE_TTL_MS): string {
+    // Janela fixa de 5 min: mesmo arquivo gera a mesma URL assinada
+    // dentro da janela (cache e comparação de clientes funcionam).
+    const exp = Math.ceil((Date.now() + ttlMs) / 300_000) * 300_000;
+    const sig = createHmac('sha256', SIGNING_KEY).update(`${filename}.${exp}`).digest('hex');
+    return `${baseUrl.replace(/\/+$/, '')}/storage/${filename}?exp=${exp}&sig=${sig}`;
+  }
+
+  verifySigned(filename: string, expRaw: string | null, sigRaw: string | null): boolean {
+    const exp = Number(expRaw);
+    if (!Number.isFinite(exp) || exp < Date.now() || !sigRaw) return false;
+    const expected = createHmac('sha256', SIGNING_KEY).update(`${filename}.${exp}`).digest('hex');
+    const given = Buffer.from(sigRaw);
+    const wanted = Buffer.from(expected);
+    return given.length === wanted.length && timingSafeEqual(given, wanted);
   }
 
   scheduleCleanup(filePath: string, ttlMs: number = STORAGE_TTL_MS): void {

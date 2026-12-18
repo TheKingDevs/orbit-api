@@ -57,7 +57,6 @@ export function handleRouteError(error: unknown, path: string = ''): Response {
     return Response.json(
       {
         success: false,
-        errorType: error.errorType,
         message: sanitizeErrorMessage(error.message),
         details: sanitizeDetails(error.details)
       },
@@ -73,10 +72,15 @@ export function handleRouteError(error: unknown, path: string = ''): Response {
     if (error.statusCode === 429 && 'retryAfterSeconds' in error) {
       headers['Retry-After'] = String(error.retryAfterSeconds);
     }
+    // Sem nome de classe interna na resposta. Só a suspensão tem
+    // código estável, que a interface usa para mostrar o aviso.
+    const code = error.errorType === 'AccountSuspended' || error.errorType === 'PermanentSuspension'
+      ? error.errorType
+      : undefined;
     return Response.json(
       {
         success: false,
-        errorType: error.errorType,
+        ...(code ? { code } : {}),
         message: publicErrorMessage(error)
       },
       { status: error.statusCode, headers }
@@ -87,7 +91,6 @@ export function handleRouteError(error: unknown, path: string = ''): Response {
   return Response.json(
     {
       success: false,
-      errorType: 'DangerError',
       message: 'Erro interno inesperado no servidor.'
     },
     { status: 500, headers: baseHeaders }

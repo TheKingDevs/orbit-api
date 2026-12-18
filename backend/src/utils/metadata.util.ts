@@ -8,16 +8,27 @@ import type { MediaMetadata } from '@interface/IDownload';
 const GENERIC_TITLE = /^(?:pinterest|capcut|facebook|instagram|tiktok|youtube|soundcloud|spotify|threads|media)(?:\s+(?:media|video|vídeo|audio|áudio))?$/i;
 const GENERIC_AUTHOR = /^(?:pinterest|capcut|facebook|instagram|tiktok|youtube|soundcloud|spotify|threads|media)$/i;
 
-export function cleanMetadata(metadata: MediaMetadata | undefined): MediaMetadata {
-  if (!metadata) return {};
-  const title = metadata.title?.trim();
-  const author = metadata.author?.trim();
+export interface CleanMetadata {
+  title: string | null;
+  duration: number | null;
+  author: string | null;
+  thumbnail: string | null;
+}
+
+/**
+ * Contrato estável: os quatro campos sempre presentes, com null
+ * quando o dado real não existe — campo omitido quebrava cliente
+ * que lê metadata.title direto.
+ */
+export function cleanMetadata(metadata: MediaMetadata | undefined): CleanMetadata {
+  const title = metadata?.title?.trim();
+  const author = metadata?.author?.trim();
   return {
-    ...(title && !GENERIC_TITLE.test(title) ? { title } : {}),
-    ...(typeof metadata.duration === 'number' && metadata.duration > 0
-      ? { duration: Math.round(metadata.duration) }
-      : {}),
-    ...(author && !GENERIC_AUTHOR.test(author) ? { author } : {}),
-    ...(metadata.thumbnail ? { thumbnail: metadata.thumbnail } : {})
+    title: title && !GENERIC_TITLE.test(title) ? title : null,
+    duration: typeof metadata?.duration === 'number' && metadata.duration > 0
+      ? Math.round(metadata.duration)
+      : null,
+    author: author && !GENERIC_AUTHOR.test(author) ? author : null,
+    thumbnail: metadata?.thumbnail ? metadata.thumbnail : null
   };
 }

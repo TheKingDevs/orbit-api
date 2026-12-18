@@ -140,7 +140,7 @@ function scoreSentences(sentences: string[]): ScoredSentence[] {
       index,
       text,
       tokens: tokenLists[index],
-      score: (centrality[index] * 2 + positionBias * 0.35 + hasNumber) * lengthPenalty
+      score: (centrality[index] * 2 + positionBias * 0.12 + hasNumber) * lengthPenalty
     };
   });
 }

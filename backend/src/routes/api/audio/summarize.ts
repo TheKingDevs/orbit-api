@@ -5,6 +5,7 @@ import { SummarizationService } from '@services/summarization.service';
 import { readAudioUpload } from '@utils/audioUpload.util';
 import { ValidatorUtil } from '@utils/validator.util';
 import { jsonResponse } from '@utils/request.util';
+import { isDegenerateTranscript } from '@utils/transcriptionQuality.util';
 
 export async function audioSummarizeRoute(req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new DangerError('Método não permitido. Use POST.', 405);
@@ -14,7 +15,7 @@ export async function audioSummarizeRoute(req: Request, url: URL): Promise<Respo
   const options = ValidatorUtil.validateAudioSummarizeOptions(languageInput);
   const transcription = await TranscriptionService.transcribe(input, options.language);
 
-  if (!transcription.text.trim()) {
+  if (!transcription.text.trim() || isDegenerateTranscript(transcription.text)) {
     throw new DangerError('A transcrição não reconheceu fala suficiente para gerar um resumo.', 422);
   }
 

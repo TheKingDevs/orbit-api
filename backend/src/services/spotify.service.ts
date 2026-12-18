@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { randomUUID } from 'node:crypto';
 import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
@@ -10,10 +11,12 @@ import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
+import { youtubeOriginCircuit } from '@utils/originCircuit.util';
 
 export interface SpotifyDownload {
   stored: StoredMedia;
   metadata: MediaMetadata;
+  cached?: boolean;
 }
 
 const MAX_EMBED_BYTES = 512 * 1024;
@@ -24,7 +27,9 @@ const MAX_EMBED_BYTES = 512 * 1024;
  * "running" por mais de 7 min). Estourado o prazo, falha rápida
  * com erro de tempo limite — nunca espera sem fim.
  */
-export const SPOTIFY_DEADLINE_MS = 105_000;
+export const SPOTIFY_DEADLINE_MS = 40_000;
+export const SPOTIFY_JOB_DEADLINE_MS = 60_000;
+export const SPOTIFY_CANDIDATE_CAP_MS = 18_000;
 const DURATION_TOLERANCE_SECONDS = 10;
 
 /**
@@ -131,7 +136,7 @@ function parseEmbedMetadata(html: string): { title?: string; artist?: string; du
  * e a correspondência é validada pela duração.
  */
 class SpotifyService {
-  async downloadTrack(rawUrl: string, options: { signal?: AbortSignal } = {}): Promise<SpotifyDownload> {
+  async downloadTrack(rawUrl: string, options: { signal?: AbortSignal; deadlineMs?: number } = {}): Promise<SpotifyDownload> {
     const startedAt = Date.now();
     const url = validateSafeUrl(rawUrl, { platform: 'spotify', fieldName: 'url' });
     const trackId = extractSpotifyTrackId(url);
@@ -140,7 +145,7 @@ class SpotifyService {
     }
 
     const cached = spotifyDownloadCache.get(trackId);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return { ...cached, cached: true }; }
     if (!options.signal) {
       return shareInflight(inflightSpotify, trackId, () => this.downloadTrackInner(trackId, startedAt, options));
     }
@@ -150,10 +155,10 @@ class SpotifyService {
   private async downloadTrackInner(
     trackId: string,
     startedAt: number,
-    options: { signal?: AbortSignal }
+    options: { signal?: AbortSignal; deadlineMs?: number }
   ): Promise<SpotifyDownload> {
     const cached = spotifyDownloadCache.get(trackId);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return { ...cached, cached: true }; }
     const metadata = await this.fetchTrackMetadata(trackId);
     if (!metadata.title || !metadata.artist) {
       throw new WarningError('Não foi possível obter os dados desta faixa do Spotify.', 502);
@@ -161,7 +166,8 @@ class SpotifyService {
     const result = await this.downloadByMetadata(
       { ...metadata, title: metadata.title, artist: metadata.artist },
       startedAt,
-      options.signal
+      options.signal,
+      options.deadlineMs
     );
     spotifyDownloadCache.set(trackId, result);
     return result;
@@ -172,7 +178,7 @@ class SpotifyService {
    * de faixas (sem chave) para obter título, artista, duração e capa, e
    * baixa o áudio correspondente pelo mesmo caminho do link.
    */
-  async downloadByName(rawName: string, options: { signal?: AbortSignal } = {}): Promise<SpotifyDownload> {
+  async downloadByName(rawName: string, options: { signal?: AbortSignal; deadlineMs?: number } = {}): Promise<SpotifyDownload> {
     const startedAt = Date.now();
     const name = rawName.trim().slice(0, 200);
     if (!name) {
@@ -180,7 +186,7 @@ class SpotifyService {
     }
     const cacheKey = `name:${name.toLowerCase().replace(/\s+/g, ' ')}`;
     const cached = spotifyDownloadCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return { ...cached, cached: true }; }
     if (!options.signal) {
       return shareInflight(inflightSpotify, cacheKey, () => this.downloadByNameInner(name, cacheKey, startedAt, options));
     }
@@ -191,15 +197,16 @@ class SpotifyService {
     name: string,
     cacheKey: string,
     startedAt: number,
-    options: { signal?: AbortSignal }
+    options: { signal?: AbortSignal; deadlineMs?: number }
   ): Promise<SpotifyDownload> {
     const cached = spotifyDownloadCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return { ...cached, cached: true }; }
     const metadata = await this.searchTrackByName(name);
     const result = await this.downloadByMetadata(
       { ...metadata, title: metadata.title, artist: metadata.artist },
       startedAt,
-      options.signal
+      options.signal,
+      options.deadlineMs
     );
     spotifyDownloadCache.set(cacheKey, result);
     return result;
@@ -251,7 +258,8 @@ class SpotifyService {
       thumbnail?: string;
     },
     startedAt: number = Date.now(),
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    deadlineMs: number = SPOTIFY_DEADLINE_MS
   ): Promise<SpotifyDownload> {
     const queries = [
       `${metadata.artist} - ${metadata.title} official audio`,
@@ -293,42 +301,115 @@ class SpotifyService {
       author: metadata.artist,
       thumbnail: metadata.thumbnail
     };
-    let lastError: unknown = null;
-    for (const candidate of ranked.slice(0, 3)) {
-      const remainingMs = SPOTIFY_DEADLINE_MS - (Date.now() - startedAt);
-      if (remainingMs < 8_000) {
-        throw new WarningError(
-          'Não foi possível obter o áudio desta faixa dentro do tempo limite. Tente novamente em instantes.',
-          504
-        );
-      }
-      try {
-        return await this.downloadCandidate(candidate, meta, remainingMs, signal);
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') throw error;
-        lastError = error;
-        Logger.warning('Candidato de áudio do Spotify falhou; tentando o próximo.', 'Spotify');
-      }
+    if (!youtubeOriginCircuit.allow()) {
+      throw new WarningError(
+        'A origem do áudio está recusando pedidos deste servidor agora. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
+        502
+      );
     }
-    throw lastError instanceof WarningError
-      ? lastError
-      : new WarningError('Não foi possível obter o áudio desta faixa.', 502);
+    const remainingMs = () => deadlineMs - (Date.now() - startedAt);
+    if (remainingMs() < 8_000) {
+      youtubeOriginCircuit.releaseProbe();
+      throw new WarningError(
+        'Não foi possível obter o áudio desta faixa dentro do tempo limite. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
+        504
+      );
+    }
+    // Dois melhores candidatos em paralelo, cada um com teto próprio
+    // e cancelamento real do perdedor: em série, três candidatos sem
+    // teto consumiam o prazo inteiro antes do erro.
+    const top = ranked.slice(0, 2);
+    const controllers = top.map(() => new AbortController());
+    const onAbort = () => controllers.forEach(c => c.abort());
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      // Hedge: o melhor candidato sai na frente; o segundo só entra
+      // se o primeiro demorar — corrida pura entregaria o clipe
+      // errado só por terminar antes do áudio oficial.
+      const winner = await new Promise<{ produced: { path: string; extension: 'm4a' | 'mp3' }; index: number }>((resolvePromise, rejectPromise) => {
+        let failures = 0;
+        let settled = false;
+        const launched = top.map(() => false);
+        const launch = (index: number) => {
+          if (settled || launched[index]) return;
+          launched[index] = true;
+          const cap = Math.min(SPOTIFY_CANDIDATE_CAP_MS, remainingMs());
+          this.downloadCandidate(top[index], cap, controllers[index].signal).then(
+            produced => {
+              if (settled) return;
+              settled = true;
+              resolvePromise({ produced, index });
+            },
+            error => {
+              if (settled) return;
+              failures += 1;
+              const next = launched.findIndex(done => !done);
+              if (next >= 0 && !signal?.aborted) launch(next);
+              else if (failures >= launched.filter(Boolean).length && launched.every(Boolean)) {
+                settled = true;
+                rejectPromise(error);
+              }
+            }
+          );
+        };
+        launch(0);
+        if (top.length > 1) {
+          const hedge = setTimeout(() => launch(1), 6_000);
+          hedge.unref?.();
+        }
+      });
+      controllers.forEach((c, i) => { if (i !== winner.index) c.abort(); });
+      youtubeOriginCircuit.recordSuccess();
+      const stored = await storageService.registerLocalFile(winner.produced.path, 'audio', winner.produced.extension);
+      return { stored, metadata: meta };
+    } catch (error) {
+      controllers.forEach(c => c.abort());
+      if (signal?.aborted) {
+        youtubeOriginCircuit.releaseProbe();
+        throw error;
+      }
+      // Terceiro candidato só se ainda há orçamento real.
+      const third = ranked[2];
+      if (third && remainingMs() >= 12_000) {
+        try {
+          const produced = await this.downloadCandidate(
+            third,
+            Math.min(SPOTIFY_CANDIDATE_CAP_MS, remainingMs()),
+            signal
+          );
+          youtubeOriginCircuit.recordSuccess();
+          const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
+          return { stored, metadata: meta };
+        } catch (thirdError) {
+          if (signal?.aborted) {
+            youtubeOriginCircuit.releaseProbe();
+            throw thirdError;
+          }
+          Logger.warning('Candidatos de áudio do Spotify falharam.', 'Spotify');
+        }
+      }
+      youtubeOriginCircuit.recordFailure();
+      throw new WarningError(
+        'Não foi possível obter o áudio desta faixa agora. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
+        502
+      );
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   private async downloadCandidate(
     candidate: SpotifyCandidate,
-    meta: MediaMetadata,
     deadlineMs: number,
     signal?: AbortSignal
-  ): Promise<SpotifyDownload> {
+  ): Promise<{ path: string; extension: 'm4a' | 'mp3' }> {
     const videoUrl = `https://www.youtube.com/watch?v=${candidate.videoId}`;
     // Entrega o arquivo baixado, não por referência: a origem estrangula
-    // a entrega direta e o arquivo chegava truncado (272 KB de uma faixa
-    // de 233s medidos). Baixar aqui garante o áudio íntegro.
+    // a entrega direta e o arquivo chegava truncado. Baixar aqui
+    // garante o áudio íntegro.
     const tmpBase = join(getTempDir(), `spotify-${randomUUID()}`);
-    const produced = await ytDlpService.downloadAudioBest(videoUrl, tmpBase, { deadlineMs, signal });
-    const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
-    return { stored, metadata: meta };
+    return ytDlpService.downloadAudioBest(videoUrl, tmpBase, { deadlineMs, signal });
   }
 
   /** Metadados da faixa pela página de incorporação pública + oEmbed (em paralelo). */

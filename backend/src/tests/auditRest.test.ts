@@ -135,10 +135,10 @@ describe('auditoria: threads, drive e metadados', () => {
 
   test('metadado genérico e duração zero são omitidos, real é mantido', async () => {
     const { cleanMetadata } = await import('@utils/metadata.util');
-    expect(cleanMetadata({ title: 'Pinterest Media', duration: 0, author: 'Pinterest' })).toEqual({});
-    expect(cleanMetadata({ title: 'CapCut Video', duration: 0, author: 'CapCut' })).toEqual({});
+    expect(cleanMetadata({ title: 'Pinterest Media', duration: 0, author: 'Pinterest' })).toEqual({ title: null, duration: null, author: null, thumbnail: null });
+    expect(cleanMetadata({ title: 'CapCut Video', duration: 0, author: 'CapCut' })).toEqual({ title: null, duration: null, author: null, thumbnail: null });
     expect(cleanMetadata({ title: 'Receita de bolo', duration: 42, author: 'maria' }))
-      .toEqual({ title: 'Receita de bolo', duration: 42, author: 'maria' });
+      .toEqual({ title: 'Receita de bolo', duration: 42, author: 'maria', thumbnail: null });
   });
 
   test('CapCut extrai duração e autor reais da página', async () => {
