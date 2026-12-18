@@ -17,9 +17,12 @@ describe('spotify como trabalho', () => {
     }
   });
 
-  test('fora do trabalho, a sugestão do caminho assíncrono continua', () => {
-    expect(spotifyOriginFailureMessage(false, 'refused')).toContain('POST /api/jobs');
+  test('fora do trabalho, só o prazo sugere o caminho assíncrono', () => {
+    // Recusa conhecida: a alternativa de rede já foi tentada e o
+    // trabalho repetiria o mesmo caminho, então não é sugerido.
+    expect(spotifyOriginFailureMessage(false, 'refused')).not.toContain('/api/jobs');
     expect(spotifyOriginFailureMessage(false, 'refused')).toContain('recusando');
+    expect(spotifyOriginFailureMessage(false, 'timeout')).toContain('POST /api/jobs');
   });
 
   test('espelho só de áudio resolve sem fluxo de vídeo', async () => {
