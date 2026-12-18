@@ -16,15 +16,26 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 //    aqui: modelo que já atingiu o ritmo do minuto é pulado na hora,
 //    sem fazer o usuário esperar, e o próximo modelo (com ritmo
 //    próprio) assume. Se houver chave dessa mesma fonte no ambiente,
-//    os modelos pagos dela entram na frente, sem o ritmo anônimo.
+//    os mesmos modelos gratuitos entram autenticados, com ritmo por
+//    projeto muito maior e sem o teto anônimo por rede — continuam
+//    gratuitos, nenhum modelo pago entra na cadeia. Só os dois
+//    modelos gratuitos de conversa/resumo são usados: o terceiro
+//    modelo gratuito da fonte só traduz e não segue instruções, e os
+//    demais são pagos (anônimo neles é uma chamada de teste por rede,
+//    que um serviço esgota na primeira visita e depois só recebe
+//    recusa com espera de semanas).
 // 2. Fonte sem chave de um modelo só, bem mais escassa: uma chamada
 //    por vez, espaçamento longo entre chamadas e teto diário por rede.
 //    Ela só entra se o espaço estiver livre neste instante — nunca
 //    forma fila nem segura a resposta esperando o espaçamento.
-// 3. Reserva autenticada opcional, só se houver chave no ambiente.
-//    O teto dela conta também tentativas que falham, por isso ela é a
-//    última da cadeia: só é chamada quando as fontes sem chave falham
-//    ou a espera já passou do orçamento do perfil.
+// 3. Reservas autenticadas opcionais, só se houver chave no ambiente:
+//    primeiro a de ritmo diário generoso e resposta rápida, por último
+//    a de teto diário pequeno que conta também tentativas que falham.
+//    Elas só são chamadas quando as fontes sem chave falham ou a
+//    espera já passou do orçamento do perfil. Em rede compartilhada
+//    (saída de nuvem), o teto anônimo por rede é dividido com outros
+//    serviços e pode já estar esgotado: é a chave gratuita de reserva
+//    que torna a resposta confiável nesse ambiente.
 //
 // Nenhuma fonte que registre o conteúdo do usuário ou o use para
 // treino/melhoria entra como caminho padrão.
@@ -61,6 +72,17 @@ const MODEL_GONE_COOLDOWN_MS = 30 * 60_000;
 // Reserva sem tempo de espera informado: pausa maior para não queimar
 // o teto diário dela com tentativas repetidas a cada minuto.
 const RESERVE_QUOTA_COOLDOWN_MS = 5 * 60_000;
+// Espera informada de horas/semanas na fonte sem chave não é a janela
+// do minuto: é o teto do período da rede esgotado (em rede
+// compartilhada, esgotado por outros serviços). Repetir a cada minuto
+// só soma latência e mantém a rede marcada; a fonte é retestada a
+// cada meia hora, sem condenar o caminho pelo período inteiro caso o
+// teto vire antes.
+const POOL_EXHAUSTED_COOLDOWN_MS = 30 * 60_000;
+// Fonte escassa recusando o modelo do próprio catálogo é quebra dela,
+// não limite: retestar a cada meia hora gastaria o espaço diário dela
+// à toa. Pausa de duas horas e ela volta sozinha quando se corrigir.
+const SCARCE_BROKEN_COOLDOWN_MS = 2 * 60 * 60_000;
 
 // Ritmo anônimo da primeira fonte: poucas chamadas por minuto por
 // modelo. Controlado localmente para pular o modelo cheio em vez de
@@ -107,6 +129,10 @@ function keylessAKey(): string | undefined {
   return envKey('OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY');
 }
 
+function fastReserveKey(): string | undefined {
+  return envKey('GROQ_API_KEY', 'GROQ_APIKEY');
+}
+
 function textAiDeadlineMs(profile: TextAiProfile): number {
   const parsed = Number(process.env.TEXT_AI_TIMEOUT_MS);
   const fromEnv = Number.isFinite(parsed) && parsed >= 1_000 ? Math.floor(parsed) : undefined;
@@ -121,19 +147,19 @@ function textAiDeadlineMs(profile: TextAiProfile): number {
 // "resumo" começa pelo modelo feito para resumir; "equilibrado", pelo
 // de contexto maior.
 const KEYLESS_A_MODELS: Record<TextAiProfile, string[]> = {
-  rapido: ['Olala-v1.0-mini-7A1B', 'laguna-xs-2.1', 'Olala-v1.0-summarise'],
-  equilibrado: ['laguna-xs-2.1', 'Olala-v1.0-mini-7A1B', 'Olala-v1.0-summarise'],
-  resumo: ['Olala-v1.0-summarise', 'Olala-v1.0-mini-7A1B', 'laguna-xs-2.1']
+  rapido: ['Olala-v1.0-mini-7A1B', 'Olala-v1.0-summarise'],
+  // Equilibrado usa os mesmos modelos gratuitos; o que muda é o
+  // orçamento (mais texto de saída e prazo maior), não um modelo pago.
+  equilibrado: ['Olala-v1.0-mini-7A1B', 'Olala-v1.0-summarise'],
+  resumo: ['Olala-v1.0-summarise', 'Olala-v1.0-mini-7A1B']
 };
 
-// Com chave da primeira fonte no ambiente, os modelos pagos dela
-// assumem a frente: ritmo muito maior e sem o teto anônimo. Sem
-// chave, eles nem entram — o teste anônimo deles é uma chamada por
-// rede, que um serviço esgota na primeira visita.
-const KEYED_A_MODELS: Record<TextAiProfile, string[]> = {
-  rapido: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506'],
-  equilibrado: ['Meta-Llama-3_3-70B-Instruct', 'Mistral-Small-3.2-24B-Instruct-2506'],
-  resumo: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506']
+// Reserva rápida autenticada: modelos gratuitos dela, por perfil. O
+// esforço de raciocínio baixo encurta a resposta nos perfis leves.
+const FAST_RESERVE_MODELS: Record<TextAiProfile, string> = {
+  rapido: 'openai/gpt-oss-20b',
+  equilibrado: 'openai/gpt-oss-120b',
+  resumo: 'openai/gpt-oss-20b'
 };
 
 /**
@@ -154,16 +180,22 @@ interface ProfileTiming {
   deadlineMs: number;
 }
 export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
-  rapido: { maxOutputTokens: 1_600, primaryAttemptMs: 10_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 },
+  // Hedge tardio de propósito: cada modelo lançado consome o ritmo
+  // anônimo da rede (poucas chamadas por minuto e teto do período),
+  // mesmo abortado depois. Disparar o segundo modelo cedo demais
+  // fazia uma única pergunta lenta queimar o ritmo de todos os
+  // modelos e a pergunta seguinte já nascer sem fonte.
+  rapido: { maxOutputTokens: 1_600, primaryAttemptMs: 11_000, hedgeMs: 6_500, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 16_000 },
   // Equilibrado começa pelo modelo mais lento e gera mais texto
   // (raciocínio + resposta): com o mesmo prazo do rápido, a tentativa
   // principal era abortada aos 10s, o segundo modelo só entrava aos
   // 5s e o terceiro aos 10s com 5s de orçamento — ninguém terminava
   // e o perfil falhava sempre, mesmo com as fontes respondendo.
   // Prazo e tentativa acompanham o tempo real de geração desse
-  // perfil, e o próximo modelo entra mais cedo na corrida.
-  equilibrado: { maxOutputTokens: 1_800, primaryAttemptMs: 16_000, hedgeMs: 3_500, reserveAfterMs: 10_000, reserveAttemptMs: 8_000, deadlineMs: 20_000 },
-  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 11_000, hedgeMs: 3_500, reserveAfterMs: 8_000, reserveAttemptMs: 5_000, deadlineMs: 13_000 }
+  // perfil; o próximo modelo entra na corrida sem queimar o ritmo
+  // anônimo da rede à toa.
+  equilibrado: { maxOutputTokens: 1_800, primaryAttemptMs: 17_000, hedgeMs: 6_000, reserveAfterMs: 11_000, reserveAttemptMs: 8_000, deadlineMs: 22_000 },
+  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 12_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 }
 };
 
 const KEYLESS_A_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions';
@@ -172,20 +204,42 @@ function buildSources(profile: TextAiProfile): TextSource[] {
   const sources: TextSource[] = [];
   const keyedKey = keylessAKey();
   if (keyedKey) {
-    sources.push(...KEYED_A_MODELS[profile].map(model => ({
+    // Com chave, os mesmos modelos gratuitos entram autenticados
+    // (ritmo por projeto, sem o teto anônimo da rede) e a versão
+    // anônima deles nem é tentada: seria a mesma geração, só que
+    // queimando o teto compartilhado da rede.
+    sources.push(...KEYLESS_A_MODELS[profile].map(model => ({
       id: `keyed-a:${model}`,
       url: KEYLESS_A_URL,
       model,
       stage: 0 as const,
       apiKey: keyedKey
     })));
+  } else {
+    sources.push(...KEYLESS_A_MODELS[profile].map(model => ({
+      id: `keyless-a:${model}`,
+      url: KEYLESS_A_URL,
+      model,
+      stage: 0 as const
+    })));
   }
-  sources.push(...KEYLESS_A_MODELS[profile].map(model => ({
-    id: `keyless-a:${model}`,
-    url: KEYLESS_A_URL,
-    model,
-    stage: 0 as const
-  })));
+
+  // Reserva rápida autenticada entra antes da fonte escassa: com
+  // chave no ambiente ela responde em segundos e com teto diário
+  // generoso, enquanto a escassa é uma chamada a cada 45s por rede.
+  const fastReserve = fastReserveKey();
+  if (fastReserve) {
+    sources.push({
+      id: `fast-reserve:${FAST_RESERVE_MODELS[profile]}`,
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      model: FAST_RESERVE_MODELS[profile],
+      stage: 2,
+      apiKey: fastReserve,
+      extraBody: {
+        reasoning_effort: profile === 'equilibrado' ? 'medium' : 'low'
+      }
+    });
+  }
 
   sources.push({
     id: 'keyless-b',
@@ -341,13 +395,19 @@ function cooldownFor(
       source.stage === 2 ? RESERVE_QUOTA_COOLDOWN_MS
       : source.stage === 1 ? KEYLESS_B_SPACING_MS
       : KEYLESS_A_WINDOW_MS;
-    // O tempo informado pela primeira fonte não é confiável: mesmo
-    // nos modelos gratuitos, cuja janela anônima é de um minuto, ela
-    // já respondeu espera de semanas. Pausar por esse tempo tiraria
-    // o modelo do caminho muito depois de a janela reabrir — foi o
-    // que mantinha a IA indisponível com a fonte respondendo. O teto
-    // dela é a própria janela: pouco mais de um minuto. Nas outras
-    // fontes o tempo informado é real e é respeitado, com teto.
+    // O tempo informado pela primeira fonte tem dois regimes: espera
+    // curta é a janela do minuto (teto dela: pouco mais de um
+    // minuto, mesmo que ela informe mais); espera de horas ou
+    // semanas é o teto do período da rede esgotado — em rede
+    // compartilhada, esgotado por outros serviços antes mesmo de
+    // este chamar. Nesse regime, repetir a cada minuto só soma
+    // latência a toda pergunta e mantém a rede marcada: pausa de
+    // meia hora e reteste, sem condenar o caminho pelo período
+    // inteiro. Nas outras fontes o tempo informado é respeitado,
+    // com teto.
+    if (source.stage === 0 && (failure.retryAfterMs ?? 0) > 60 * 60_000) {
+      return { ms: POOL_EXHAUSTED_COOLDOWN_MS, kind: 'quota' };
+    }
     const cap =
       source.stage === 0 ? KEYLESS_A_WINDOW_MS + 5_000
       : source.stage === 1 ? 60 * 60_000
@@ -361,7 +421,12 @@ function cooldownFor(
     };
   }
   if (failure.status === 400 || failure.status === 404 || failure.status === 410) {
-    return { ms: MODEL_GONE_COOLDOWN_MS, kind: 'gone' };
+    // A fonte escassa recusando o modelo do próprio catálogo é quebra
+    // dela: pausa longa para não gastar o espaço diário retestando.
+    return {
+      ms: source.stage === 1 ? SCARCE_BROKEN_COOLDOWN_MS : MODEL_GONE_COOLDOWN_MS,
+      kind: 'gone'
+    };
   }
   return undefined;
 }

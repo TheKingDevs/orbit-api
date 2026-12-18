@@ -3,7 +3,7 @@ import { askTextAi, PROFILE_TIMING, resetTextAiStateForTests } from '@services/t
 import { legacyTextAiRoute } from '@routes/api/ai/texto';
 
 const originalFetch = globalThis.fetch;
-const ENV_KEYS = ['OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'PUBLIC_BASE_URL', 'OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY'] as const;
+const ENV_KEYS = ['OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'PUBLIC_BASE_URL', 'OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY', 'GROQ_API_KEY', 'GROQ_APIKEY'] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 const UNAVAILABLE =
@@ -54,10 +54,12 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(seen[0].authorization).toBeNull();
   });
 
-  test('perfil equilibrado começa pelo modelo de contexto maior', async () => {
+  test('perfil equilibrado usa modelo gratuito, sem modelo pago na cadeia', async () => {
     const seen = mockFetch(async () => chatResponse('resposta equilibrada'));
     await askTextAi('Diga olá', 'equilibrado');
-    expect(seen[0].model).toBe('laguna-xs-2.1');
+    // Só os dois modelos gratuitos de conversa/resumo entram; modelo
+    // pago anônimo é uma chamada de teste por rede e depois só recusa.
+    expect(seen[0].model).toBe('Olala-v1.0-mini-7A1B');
   });
 
   test('equilibrado tem prazo e tentativa compatíveis com a geração dele', () => {
@@ -66,9 +68,12 @@ describe('IA de texto: cadeia sem chave', () => {
     const timing = PROFILE_TIMING.equilibrado;
     expect(timing.primaryAttemptMs).toBeGreaterThan(PROFILE_TIMING.rapido.primaryAttemptMs);
     expect(timing.deadlineMs).toBeGreaterThan(PROFILE_TIMING.rapido.deadlineMs);
-    expect(timing.hedgeMs).toBeLessThan(PROFILE_TIMING.rapido.hedgeMs);
-    // O terceiro modelo entra com orçamento real até o prazo.
-    expect(timing.deadlineMs - timing.hedgeMs * 2).toBeGreaterThanOrEqual(10_000);
+    // Hedge tardio nos dois perfis: cada modelo lançado consome o
+    // ritmo anônimo da rede, mesmo abortado depois.
+    expect(timing.hedgeMs).toBeGreaterThanOrEqual(5_000);
+    expect(PROFILE_TIMING.rapido.hedgeMs).toBeGreaterThanOrEqual(5_000);
+    // O segundo modelo entra com orçamento real até o prazo.
+    expect(timing.deadlineMs - timing.hedgeMs).toBeGreaterThanOrEqual(10_000);
     expect(timing.maxOutputTokens).toBeGreaterThan(PROFILE_TIMING.rapido.maxOutputTokens);
   });
 
@@ -89,12 +94,48 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(seen[0].model).toBe('Olala-v1.0-summarise');
   });
 
-  test('com chave da fonte europeia, modelo pago dela entra na frente autenticado', async () => {
+  test('com chave da fonte europeia, modelo gratuito dela entra autenticado, sem duplicar anônimo', async () => {
     process.env.OVH_AI_ENDPOINTS_ACCESS_TOKEN = 'chave-fonte-teste';
-    const seen = mockFetch(async () => chatResponse('resposta autenticada'));
-    expect(await askTextAi('Diga olá')).toBe('resposta autenticada');
-    expect(seen[0].model).toBe('Qwen3.5-9B');
-    expect(seen[0].authorization).toBe('Bearer chave-fonte-teste');
+    const seen = mockFetch(async call =>
+      call.model === 'openai-fast'
+        ? chatResponse('resposta da fonte escassa')
+        : new Response('rate limited', { status: 429 }));
+    expect(await askTextAi('Diga olá')).toBe('resposta da fonte escassa');
+    // Os dois modelos gratuitos, autenticados; nenhuma tentativa
+    // anônima dos mesmos modelos queimando o teto da rede.
+    expect(seen.slice(0, 2).map(c => c.model)).toEqual([
+      'Olala-v1.0-mini-7A1B',
+      'Olala-v1.0-summarise'
+    ]);
+    expect(seen.slice(0, 2).every(c => c.authorization === 'Bearer chave-fonte-teste')).toBe(true);
+  });
+
+  test('reserva rápida com chave entra antes da fonte escassa e da reserva de teto pequeno', async () => {
+    process.env.GROQ_API_KEY = 'chave-reserva-rapida-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
+    const seen = mockFetch(async call =>
+      call.model === 'openai/gpt-oss-20b'
+        ? chatResponse('resposta da reserva rápida')
+        : new Response('rate limited', { status: 429 }));
+    expect(await askTextAi('Diga olá')).toBe('resposta da reserva rápida');
+    expect(seen.map(c => c.model)).toEqual([
+      'Olala-v1.0-mini-7A1B',
+      'Olala-v1.0-summarise',
+      'openai/gpt-oss-20b'
+    ]);
+    const fast = seen[seen.length - 1];
+    expect(fast.authorization).toBe('Bearer chave-reserva-rapida-teste');
+    expect(fast.body.reasoning_effort).toBe('low');
+  });
+
+  test('reserva rápida no equilibrado usa o modelo maior dela', async () => {
+    process.env.GROQ_API_KEY = 'chave-reserva-rapida-teste';
+    const seen = mockFetch(async call =>
+      call.model === 'openai/gpt-oss-120b'
+        ? chatResponse('resposta equilibrada da reserva')
+        : new Response('rate limited', { status: 429 }));
+    expect(await askTextAi('Diga olá', 'equilibrado')).toBe('resposta equilibrada da reserva');
+    expect(seen[seen.length - 1].body.reasoning_effort).toBe('medium');
   });
 
   test('reserva só usa rotas que não coletam o conteúdo', async () => {
@@ -117,7 +158,6 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(await askTextAi('Diga olá')).toBe('resposta da fonte escassa');
     expect(seen.map(c => c.model)).toEqual([
       'Olala-v1.0-mini-7A1B',
-      'laguna-xs-2.1',
       'Olala-v1.0-summarise',
       'openai-fast'
     ]);
@@ -160,9 +200,9 @@ describe('IA de texto: cadeia sem chave', () => {
     await askTextAi('Pergunta quatro');
     expect(seen.map(c => c.model)).toEqual([
       'Olala-v1.0-mini-7A1B',
-      'laguna-xs-2.1',
       'Olala-v1.0-summarise',
-      'Olala-v1.0-mini-7A1B'
+      'Olala-v1.0-mini-7A1B',
+      'Olala-v1.0-summarise'
     ]);
   });
 
@@ -185,7 +225,7 @@ describe('IA de texto: cadeia sem chave', () => {
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
+    expect(seen[seen.length - 1].model).toBe('Olala-v1.0-summarise');
   });
 
   test('recusa de acesso pausa a fonte e a próxima assume', async () => {
@@ -197,7 +237,7 @@ describe('IA de texto: cadeia sem chave', () => {
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
+    expect(seen[seen.length - 1].model).toBe('Olala-v1.0-summarise');
   });
 
   test('modelo fora do catálogo pausa e o próximo responde', async () => {
@@ -209,7 +249,7 @@ describe('IA de texto: cadeia sem chave', () => {
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
+    expect(seen[seen.length - 1].model).toBe('Olala-v1.0-summarise');
   });
 
   test('pergunta repetida é servida do cache sem nova chamada externa', async () => {
@@ -251,14 +291,34 @@ describe('IA de texto: cadeia sem chave', () => {
     expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(65);
   });
 
-  test('espera absurda informada pela fonte é limitada à janela dela', async () => {
-    mockFetch(async () =>
+  test('espera de semanas é teto do período da rede: pausa longa sem repetir a cada minuto', async () => {
+    const seen = mockFetch(async () =>
       new Response('rate limited', { status: 429, headers: { 'retry-after': '1189897' } }));
     const error = await askTextAi('Diga olá').catch((e: unknown) => e);
     expect((error as Error).message).toBe(UNAVAILABLE);
-    // A janela anônima é de um minuto: a espera repassada é a dela
-    // (65s com margem), não as semanas que a origem informou.
-    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(65);
+    // Espera de semanas não vira "tente em X" para o usuário.
+    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBeUndefined();
+    const afterFirst = seen.length;
+    // Segunda pergunta imediata: fontes em pausa longa, nenhuma
+    // chamada de rede repetindo a recusa e somando latência.
+    const second = await askTextAi('Outra pergunta').catch((e: unknown) => e);
+    expect((second as Error).message).toBe(UNAVAILABLE);
+    expect(seen.length).toBe(afterFirst);
+  });
+
+  test('fonte escassa recusando o próprio modelo pausa por horas, sem gastar o espaço diário', async () => {
+    const seen = mockFetch(async call =>
+      call.model === 'openai-fast'
+        ? new Response('invalid model', { status: 400 })
+        : new Response('rate limited', { status: 429 }));
+    const error = await askTextAi('Diga olá').catch((e: unknown) => e);
+    expect((error as Error).message).toBe(UNAVAILABLE);
+    expect(seen.filter(c => c.model === 'openai-fast').length).toBe(1);
+    // Modelos sem chave voltam após a janela do minuto, mas a fonte
+    // escassa quebrada não é retestada na pergunta seguinte.
+    const afterFirst = seen.length;
+    await askTextAi('Outra pergunta').catch(() => undefined);
+    expect(seen.slice(afterFirst).map(c => c.model)).not.toContain('openai-fast');
   });
 
   test('janela abrindo em 1 segundo: espera dentro do pedido e responde', async () => {
@@ -266,7 +326,7 @@ describe('IA de texto: cadeia sem chave', () => {
     mockFetch(async () => {
       calls += 1;
       // Primeira volta: tudo no limite com espera de 1s. Segunda: ok.
-      if (calls <= 4) {
+      if (calls <= 3) {
         return new Response('rate limited', { status: 429, headers: { 'retry-after': '1' } });
       }
       return chatResponse('resposta após a janela');
