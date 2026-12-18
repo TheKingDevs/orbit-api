@@ -131,7 +131,7 @@ interface ProfileTiming {
 }
 export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
   rapido: { maxOutputTokens: 900, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
-  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 9_000, hedgeMs: 3_000, reserveAfterMs: 7_000, reserveAttemptMs: 9_000, deadlineMs: 18_000 },
+  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 8_000, hedgeMs: 3_000, reserveAfterMs: 7_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
   resumo: { maxOutputTokens: 600, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 }
 };
 
