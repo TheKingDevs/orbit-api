@@ -32,7 +32,9 @@ describe('auditoria hospedada 2026-12-18', () => {
   test('orçamentos síncronos curtos: spotify, texto e trabalho de download', () => {
     expect(SPOTIFY_DEADLINE_MS).toBeLessThanOrEqual(40_000);
     expect(SPOTIFY_CANDIDATE_CAP_MS).toBeLessThanOrEqual(20_000);
-    expect(PROFILE_TIMING.equilibrado.deadlineMs).toBeLessThanOrEqual(15_000);
+    // Equilibrado gera mais texto no modelo mais lento: 15s fazia o
+    // perfil falhar sempre, mesmo com as fontes respondendo.
+    expect(PROFILE_TIMING.equilibrado.deadlineMs).toBeLessThanOrEqual(20_000);
     expect(PROFILE_TIMING.resumo.deadlineMs).toBeLessThanOrEqual(13_000);
     expect(jobQueue.getConfig('download').timeoutMs).toBeLessThanOrEqual(90_000);
   });

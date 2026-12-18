@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { askTextAi, resetTextAiStateForTests } from '@services/textAi.service';
+import { askTextAi, PROFILE_TIMING, resetTextAiStateForTests } from '@services/textAi.service';
 import { legacyTextAiRoute } from '@routes/api/ai/texto';
 
 const originalFetch = globalThis.fetch;
@@ -58,6 +58,29 @@ describe('IA de texto: cadeia sem chave', () => {
     const seen = mockFetch(async () => chatResponse('resposta equilibrada'));
     await askTextAi('Diga olá', 'equilibrado');
     expect(seen[0].model).toBe('laguna-xs-2.1');
+  });
+
+  test('equilibrado tem prazo e tentativa compatíveis com a geração dele', () => {
+    // Antes: tentativa de 10s abortava o modelo principal no meio da
+    // geração, o hedge entrava aos 5s e o prazo de 15s matava todos.
+    const timing = PROFILE_TIMING.equilibrado;
+    expect(timing.primaryAttemptMs).toBeGreaterThan(PROFILE_TIMING.rapido.primaryAttemptMs);
+    expect(timing.deadlineMs).toBeGreaterThan(PROFILE_TIMING.rapido.deadlineMs);
+    expect(timing.hedgeMs).toBeLessThan(PROFILE_TIMING.rapido.hedgeMs);
+    // O terceiro modelo entra com orçamento real até o prazo.
+    expect(timing.deadlineMs - timing.hedgeMs * 2).toBeGreaterThanOrEqual(10_000);
+    expect(timing.maxOutputTokens).toBeGreaterThan(PROFILE_TIMING.rapido.maxOutputTokens);
+  });
+
+  test('fonte escassa recebe teto de saída menor que o do perfil', async () => {
+    const seen = mockFetch(async call =>
+      call.model === 'openai-fast'
+        ? chatResponse('resposta da fonte escassa')
+        : new Response('rate limited', { status: 429 }));
+    expect(await askTextAi('Diga olá', 'equilibrado')).toBe('resposta da fonte escassa');
+    const scarce = seen.find(call => call.model === 'openai-fast');
+    expect(scarce?.body.max_tokens).toBe(1_200);
+    expect(seen[0].body.max_tokens).toBe(PROFILE_TIMING.equilibrado.maxOutputTokens);
   });
 
   test('perfil resumo começa pelo modelo feito para resumir', async () => {
