@@ -105,8 +105,8 @@ describe('resumo pela IA de texto', () => {
       language: 'pt', style: 'paragraph', length: 'medium'
     });
     expect(summary).toBe('Resumo gerado pela IA.');
-    // Resumo usa o modelo leve primeiro, sem chave nenhuma.
-    expect(models[0]).toBe('Qwen3.5-9B');
+    // Resumo usa o modelo feito para resumir primeiro, sem chave.
+    expect(models[0]).toBe('Olala-v1.0-summarise');
   });
 });
 

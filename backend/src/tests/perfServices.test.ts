@@ -111,7 +111,7 @@ describe('IA de texto com hedge', () => {
     globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
       const model = JSON.parse(String(init?.body)).model as string;
       models.push(model);
-      if (model === 'Qwen3.5-9B') {
+      if (model === 'Olala-v1.0-mini-7A1B') {
         await new Promise(resolve => setTimeout(resolve, 500));
         return chatResponse('lenta');
       }
@@ -123,7 +123,7 @@ describe('IA de texto com hedge', () => {
     expect(result).toBe('rápida');
     expect(performance.now() - started).toBeLessThan(400);
     // Fontes seguintes não foram chamadas: hedge é só entre modelos.
-    expect(models).not.toContain('openai');
+    expect(models).not.toContain('openai-fast');
     expect(models).not.toContain('openrouter/free');
   });
 

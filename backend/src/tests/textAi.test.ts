@@ -3,21 +3,23 @@ import { askTextAi, resetTextAiStateForTests } from '@services/textAi.service';
 import { legacyTextAiRoute } from '@routes/api/ai/texto';
 
 const originalFetch = globalThis.fetch;
-const ENV_KEYS = ['OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'PUBLIC_BASE_URL'] as const;
+const ENV_KEYS = ['OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'PUBLIC_BASE_URL', 'OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY'] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 const UNAVAILABLE =
   'A IA de texto está temporariamente indisponível. Tente novamente em instantes.';
 
-interface SeenCall { url: string; model: string; authorization: string | null }
+interface SeenCall { url: string; model: string; authorization: string | null; body: Record<string, unknown> }
 
 function mockFetch(handler: (call: SeenCall, index: number) => Promise<Response>): SeenCall[] {
   const seen: SeenCall[] = [];
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     const call: SeenCall = {
       url: String(url),
-      model: JSON.parse(String(init?.body)).model,
-      authorization: new Headers(init?.headers).get('authorization')
+      model: body.model as string,
+      authorization: new Headers(init?.headers).get('authorization'),
+      body
     };
     seen.push(call);
     return handler(call, seen.length - 1);
@@ -48,29 +50,53 @@ describe('IA de texto: cadeia sem chave', () => {
     const seen = mockFetch(async () => chatResponse('olá mundo'));
     expect(await askTextAi('Diga olá')).toBe('olá mundo');
     expect(seen.length).toBe(1);
-    expect(seen[0].model).toBe('Qwen3.5-9B');
+    expect(seen[0].model).toBe('Olala-v1.0-mini-7A1B');
     expect(seen[0].authorization).toBeNull();
   });
 
-  test('perfil equilibrado começa pelo modelo maior', async () => {
+  test('perfil equilibrado começa pelo modelo de contexto maior', async () => {
     const seen = mockFetch(async () => chatResponse('resposta equilibrada'));
     await askTextAi('Diga olá', 'equilibrado');
-    expect(seen[0].model).toBe('Meta-Llama-3_3-70B-Instruct');
+    expect(seen[0].model).toBe('laguna-xs-2.1');
+  });
+
+  test('perfil resumo começa pelo modelo feito para resumir', async () => {
+    const seen = mockFetch(async () => chatResponse('resumo pronto'));
+    await askTextAi('Resuma isto', 'resumo');
+    expect(seen[0].model).toBe('Olala-v1.0-summarise');
+  });
+
+  test('com chave da fonte europeia, modelo pago dela entra na frente autenticado', async () => {
+    process.env.OVH_AI_ENDPOINTS_ACCESS_TOKEN = 'chave-fonte-teste';
+    const seen = mockFetch(async () => chatResponse('resposta autenticada'));
+    expect(await askTextAi('Diga olá')).toBe('resposta autenticada');
+    expect(seen[0].model).toBe('Qwen3.5-9B');
+    expect(seen[0].authorization).toBe('Bearer chave-fonte-teste');
+  });
+
+  test('reserva só usa rotas que não coletam o conteúdo', async () => {
+    process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
+    const seen = mockFetch(async call =>
+      call.model === 'openrouter/free'
+        ? chatResponse('resposta da reserva')
+        : new Response('indisponível', { status: 503 }));
+    expect(await askTextAi('Diga olá')).toBe('resposta da reserva');
+    const reserve = seen[seen.length - 1];
+    expect(reserve.body.provider).toEqual({ data_collection: 'deny' });
   });
 
   test('limite nos modelos cai para a fonte escassa sem chave, antes da reserva', async () => {
     process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
     const seen = mockFetch(async call =>
-      call.model === 'openai'
+      call.model === 'openai-fast'
         ? chatResponse('resposta da fonte escassa')
         : new Response('rate limited', { status: 429 }));
     expect(await askTextAi('Diga olá')).toBe('resposta da fonte escassa');
     expect(seen.map(c => c.model)).toEqual([
-      'Qwen3.5-9B',
-      'Mistral-Small-3.2-24B-Instruct-2506',
-      'Meta-Llama-3_3-70B-Instruct',
-      'gemma-4-26b-a4b',
-      'openai'
+      'Olala-v1.0-mini-7A1B',
+      'laguna-xs-2.1',
+      'Olala-v1.0-summarise',
+      'openai-fast'
     ]);
     expect(seen.every(c => c.authorization === null)).toBe(true);
   });
@@ -90,7 +116,7 @@ describe('IA de texto: cadeia sem chave', () => {
   test('fonte escassa dentro do espaçamento é pulada sem rede e sem travar', async () => {
     process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
     const seen = mockFetch(async call => {
-      if (call.model === 'openai') return chatResponse('resposta da fonte escassa');
+      if (call.model === 'openai-fast') return chatResponse('resposta da fonte escassa');
       if (call.model === 'openrouter/free') return chatResponse('resposta da reserva');
       return new Response('rate limited', { status: 429 });
     });
@@ -103,15 +129,17 @@ describe('IA de texto: cadeia sem chave', () => {
     expect(secondCalls.map(c => c.model)).toEqual(['openrouter/free']);
   });
 
-  test('ritmo local por modelo: terceira chamada no minuto pula o modelo cheio', async () => {
+  test('modelo inicial rotaciona: capacidade é a soma dos modelos', async () => {
     const seen = mockFetch(async () => chatResponse('resposta ok'));
     await askTextAi('Pergunta um');
     await askTextAi('Pergunta dois');
     await askTextAi('Pergunta três');
+    await askTextAi('Pergunta quatro');
     expect(seen.map(c => c.model)).toEqual([
-      'Qwen3.5-9B',
-      'Qwen3.5-9B',
-      'Mistral-Small-3.2-24B-Instruct-2506'
+      'Olala-v1.0-mini-7A1B',
+      'laguna-xs-2.1',
+      'Olala-v1.0-summarise',
+      'Olala-v1.0-mini-7A1B'
     ]);
   });
 
@@ -122,43 +150,43 @@ describe('IA de texto: cadeia sem chave', () => {
         ? chatResponse('resposta da reserva')
         : new Response('rate limited', { status: 429 }));
     expect(await askTextAi('a'.repeat(16_000))).toBe('resposta da reserva');
-    expect(seen.map(c => c.model)).not.toContain('openai');
+    expect(seen.map(c => c.model)).not.toContain('openai-fast');
   });
 
   test('fonte no limite entra em pausa respeitando o tempo informado', async () => {
     const seen = mockFetch(async call =>
-      call.model === 'Qwen3.5-9B'
+      call.model === 'Olala-v1.0-mini-7A1B'
         ? new Response('rate limited', { status: 429, headers: { 'retry-after': '120' } })
         : chatResponse('resposta ok'));
     await askTextAi('Primeira pergunta');
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('Mistral-Small-3.2-24B-Instruct-2506');
+    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
   });
 
   test('recusa de acesso pausa a fonte e a próxima assume', async () => {
     const seen = mockFetch(async call =>
-      call.model === 'Qwen3.5-9B'
+      call.model === 'Olala-v1.0-mini-7A1B'
         ? new Response('forbidden', { status: 403 })
         : chatResponse('resposta ok'));
     expect(await askTextAi('Primeira pergunta')).toBe('resposta ok');
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('Mistral-Small-3.2-24B-Instruct-2506');
+    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
   });
 
   test('modelo fora do catálogo pausa e o próximo responde', async () => {
     const seen = mockFetch(async call =>
-      call.model === 'Qwen3.5-9B'
+      call.model === 'Olala-v1.0-mini-7A1B'
         ? new Response('model not found', { status: 404 })
         : chatResponse('resposta ok'));
     expect(await askTextAi('Primeira pergunta')).toBe('resposta ok');
     const afterFirst = seen.length;
     expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta ok');
     expect(seen.length).toBe(afterFirst + 1);
-    expect(seen[seen.length - 1].model).toBe('Mistral-Small-3.2-24B-Instruct-2506');
+    expect(seen[seen.length - 1].model).toBe('laguna-xs-2.1');
   });
 
   test('pergunta repetida é servida do cache sem nova chamada externa', async () => {
@@ -187,17 +215,31 @@ describe('IA de texto: cadeia sem chave', () => {
     expect((error as Error).message).not.toContain('limite');
     expect((error as Error).message).not.toContain('configurada');
     expect((error as { statusCode?: number }).statusCode).toBe(429);
-    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(90);
+    // A espera menor é a da janela de um minuto dos modelos sem chave.
+    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(65);
   });
 
-  test('espera absurda informada pela fonte é limitada, não repassada', async () => {
+  test('espera absurda informada pela fonte é limitada à janela dela', async () => {
     mockFetch(async () =>
       new Response('rate limited', { status: 429, headers: { 'retry-after': '1189897' } }));
     const error = await askTextAi('Diga olá').catch((e: unknown) => e);
     expect((error as Error).message).toBe(UNAVAILABLE);
-    // A fonte de modelos se recupera em minutos: a espera informada é
-    // a dela (teto de 5 minutos), não a espera absurda da origem.
-    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(300);
+    // A janela anônima é de um minuto: a espera repassada é a dela
+    // (65s com margem), não as semanas que a origem informou.
+    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(65);
+  });
+
+  test('janela abrindo em 1 segundo: espera dentro do pedido e responde', async () => {
+    let calls = 0;
+    mockFetch(async () => {
+      calls += 1;
+      // Primeira volta: tudo no limite com espera de 1s. Segunda: ok.
+      if (calls <= 4) {
+        return new Response('rate limited', { status: 429, headers: { 'retry-after': '1' } });
+      }
+      return chatResponse('resposta após a janela');
+    });
+    expect(await askTextAi('Diga olá')).toBe('resposta após a janela');
   });
 
   test('falha de rede em todas as fontes: mesma mensagem profissional, sem texto inventado', async () => {

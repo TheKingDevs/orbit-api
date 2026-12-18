@@ -7,12 +7,16 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 // IA de texto: cadeia de fontes gratuitas, sem depender de chave.
 //
 // Ordem da cadeia (a primeira que responder vence):
-// 1. Fonte sem chave com vários modelos abertos, hospedada na Europa,
-//    que não usa o conteúdo enviado para treinar modelos. O acesso
-//    anônimo permite poucas chamadas por minuto por modelo, então o
-//    ritmo é controlado aqui: modelo que já atingiu o ritmo do minuto
-//    é pulado na hora, sem fazer o usuário esperar, e o próximo modelo
-//    (com ritmo próprio) assume.
+// 1. Fonte sem chave hospedada na Europa, que não usa o conteúdo
+//    enviado para treinar modelos. Só entram os modelos que o
+//    catálogo dela lista como gratuitos: os modelos pagos, sem
+//    chave, têm apenas uma chamada de teste por rede — na prática,
+//    indisponíveis para um serviço. O acesso anônimo permite poucas
+//    chamadas por minuto por modelo, então o ritmo é controlado
+//    aqui: modelo que já atingiu o ritmo do minuto é pulado na hora,
+//    sem fazer o usuário esperar, e o próximo modelo (com ritmo
+//    próprio) assume. Se houver chave dessa mesma fonte no ambiente,
+//    os modelos pagos dela entram na frente, sem o ritmo anônimo.
 // 2. Fonte sem chave de um modelo só, bem mais escassa: uma chamada
 //    por vez, espaçamento longo entre chamadas e teto diário por rede.
 //    Ela só entra se o espaço estiver livre neste instante — nunca
@@ -82,6 +86,7 @@ interface TextSource {
   stage: 0 | 1 | 2;
   apiKey?: string;
   extraHeaders?: Record<string, string>;
+  extraBody?: Record<string, unknown>;
 }
 
 function envKey(...names: string[]): string | undefined {
@@ -96,20 +101,37 @@ function reserveKey(): string | undefined {
   return envKey('OPENROUTER_APIKEY', 'OPENROUTER_API_KEY');
 }
 
+function keylessAKey(): string | undefined {
+  return envKey('OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY');
+}
+
 function textAiDeadlineMs(profile: TextAiProfile): number {
   const parsed = Number(process.env.TEXT_AI_TIMEOUT_MS);
   const fromEnv = Number.isFinite(parsed) && parsed >= 1_000 ? Math.floor(parsed) : undefined;
   return fromEnv ?? PROFILE_TIMING[profile].deadlineMs;
 }
 
-// Modelos abertos da primeira fonte, por perfil: "rapido" e "resumo"
-// usam o modelo leve primeiro; "equilibrado" começa pelo maior. Cada
-// modelo tem ritmo anônimo próprio, então a lista também multiplica a
-// capacidade por minuto sem chave nenhuma.
+// Modelos gratuitos da primeira fonte, por perfil. São modelos que
+// raciocinam antes de responder: o teto de saída de cada perfil
+// precisa cobrir o raciocínio mais a resposta, senão a resposta vem
+// vazia e é descartada. Cada modelo tem ritmo anônimo próprio, então
+// a lista também multiplica a capacidade por minuto sem chave.
+// "resumo" começa pelo modelo feito para resumir; "equilibrado", pelo
+// de contexto maior.
 const KEYLESS_A_MODELS: Record<TextAiProfile, string[]> = {
-  rapido: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506', 'Meta-Llama-3_3-70B-Instruct', 'gemma-4-26b-a4b'],
-  equilibrado: ['Meta-Llama-3_3-70B-Instruct', 'Mistral-Small-3.2-24B-Instruct-2506', 'Qwen3.5-9B', 'gemma-4-26b-a4b'],
-  resumo: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506', 'Meta-Llama-3_3-70B-Instruct', 'gemma-4-26b-a4b']
+  rapido: ['Olala-v1.0-mini-7A1B', 'laguna-xs-2.1', 'Olala-v1.0-summarise'],
+  equilibrado: ['laguna-xs-2.1', 'Olala-v1.0-mini-7A1B', 'Olala-v1.0-summarise'],
+  resumo: ['Olala-v1.0-summarise', 'Olala-v1.0-mini-7A1B', 'laguna-xs-2.1']
+};
+
+// Com chave da primeira fonte no ambiente, os modelos pagos dela
+// assumem a frente: ritmo muito maior e sem o teto anônimo. Sem
+// chave, eles nem entram — o teste anônimo deles é uma chamada por
+// rede, que um serviço esgota na primeira visita.
+const KEYED_A_MODELS: Record<TextAiProfile, string[]> = {
+  rapido: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506'],
+  equilibrado: ['Meta-Llama-3_3-70B-Instruct', 'Mistral-Small-3.2-24B-Instruct-2506'],
+  resumo: ['Qwen3.5-9B', 'Mistral-Small-3.2-24B-Instruct-2506']
 };
 
 /**
@@ -130,23 +152,38 @@ interface ProfileTiming {
   deadlineMs: number;
 }
 export const PROFILE_TIMING: Record<TextAiProfile, ProfileTiming> = {
-  rapido: { maxOutputTokens: 900, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
-  equilibrado: { maxOutputTokens: 1_400, primaryAttemptMs: 8_000, hedgeMs: 3_000, reserveAfterMs: 7_000, reserveAttemptMs: 8_000, deadlineMs: 15_000 },
-  resumo: { maxOutputTokens: 600, primaryAttemptMs: 7_000, hedgeMs: 2_500, reserveAfterMs: 6_000, reserveAttemptMs: 7_000, deadlineMs: 13_000 }
+  rapido: { maxOutputTokens: 1_600, primaryAttemptMs: 10_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 },
+  equilibrado: { maxOutputTokens: 2_000, primaryAttemptMs: 10_000, hedgeMs: 5_000, reserveAfterMs: 9_000, reserveAttemptMs: 6_000, deadlineMs: 15_000 },
+  resumo: { maxOutputTokens: 1_200, primaryAttemptMs: 9_000, hedgeMs: 5_000, reserveAfterMs: 8_000, reserveAttemptMs: 5_000, deadlineMs: 13_000 }
 };
 
+const KEYLESS_A_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions';
+
 function buildSources(profile: TextAiProfile): TextSource[] {
-  const sources: TextSource[] = KEYLESS_A_MODELS[profile].map(model => ({
+  const sources: TextSource[] = [];
+  const keyedKey = keylessAKey();
+  if (keyedKey) {
+    sources.push(...KEYED_A_MODELS[profile].map(model => ({
+      id: `keyed-a:${model}`,
+      url: KEYLESS_A_URL,
+      model,
+      stage: 0 as const,
+      apiKey: keyedKey
+    })));
+  }
+  sources.push(...KEYLESS_A_MODELS[profile].map(model => ({
     id: `keyless-a:${model}`,
-    url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    url: KEYLESS_A_URL,
     model,
     stage: 0 as const
-  }));
+  })));
 
   sources.push({
     id: 'keyless-b',
     url: 'https://text.pollinations.ai/openai',
-    model: 'openai',
+    // Nome válido do catálogo da fonte; o apelido antigo passou a ser
+    // recusado como modelo inválido.
+    model: 'openai-fast',
     stage: 1
   });
 
@@ -162,7 +199,9 @@ function buildSources(profile: TextAiProfile): TextSource[] {
       extraHeaders: {
         'X-Title': 'Orbit API',
         ...(referer ? { 'HTTP-Referer': referer } : {})
-      }
+      },
+      // Só rotas que não coletam o conteúdo para treino/registro.
+      extraBody: { provider: { data_collection: 'deny' } }
     });
   }
 
@@ -246,7 +285,8 @@ async function askSource(
       body: JSON.stringify({
         model: source.model,
         messages: [{ role: 'user', content: prompt }],
-        max_tokens: maxOutputTokens
+        max_tokens: maxOutputTokens,
+        ...source.extraBody
       }),
       signal
     });
@@ -289,14 +329,15 @@ function cooldownFor(
       source.stage === 2 ? RESERVE_QUOTA_COOLDOWN_MS
       : source.stage === 1 ? KEYLESS_B_SPACING_MS
       : KEYLESS_A_WINDOW_MS;
-    // O tempo informado nem sempre é confiável (já veio espera de
-    // semanas de fonte sem chave com a rede compartilhada saturada).
-    // O teto é por fonte: a de modelos se recupera em minutos e a
-    // escassa no máximo no dia seguinte, então pausar por horas só
-    // mataria a fonte depois que ela já voltou. Retentar após o teto
-    // custa uma recusa, não cota de resposta.
+    // O tempo informado pela primeira fonte não é confiável: mesmo
+    // nos modelos gratuitos, cuja janela anônima é de um minuto, ela
+    // já respondeu espera de semanas. Pausar por esse tempo tiraria
+    // o modelo do caminho muito depois de a janela reabrir — foi o
+    // que mantinha a IA indisponível com a fonte respondendo. O teto
+    // dela é a própria janela: pouco mais de um minuto. Nas outras
+    // fontes o tempo informado é real e é respeitado, com teto.
     const cap =
-      source.stage === 0 ? 5 * 60_000
+      source.stage === 0 ? KEYLESS_A_WINDOW_MS + 5_000
       : source.stage === 1 ? 60 * 60_000
       : COOLDOWN_MAX_MS;
     return { ms: Math.min(failure.retryAfterMs ?? fallback, cap), kind: 'quota' };
@@ -352,6 +393,10 @@ interface CacheEntry {
   text: string;
   expiresAt: number;
 }
+// Rotação do modelo inicial entre chamadas: sem ela, toda chamada
+// começa pelo mesmo modelo, esgota o ritmo dele primeiro e deixa os
+// outros ociosos — a capacidade por minuto é a soma dos modelos.
+let primaryRotation = 0;
 const answerCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<string>>();
 
@@ -380,14 +425,19 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   let earliestWaitMs: number | undefined;
 
   const noteWait = (waitMs: number | undefined) => {
-    if (waitMs !== undefined && Number.isFinite(waitMs) && waitMs > 0) {
+    // Só espera curta e real vira tempo de espera para o usuário;
+    // pausa longa de cota esgotada não é "tente em X".
+    if (waitMs !== undefined && Number.isFinite(waitMs) && waitMs > 0 && waitMs <= 10 * 60_000) {
       const capped = Math.min(waitMs, COOLDOWN_MAX_MS);
       earliestWaitMs = earliestWaitMs === undefined ? capped : Math.min(earliestWaitMs, capped);
     }
   };
 
   const allSources = buildSources(profile);
-  const primaries = allSources.filter(source => source.stage === 0);
+  const stageZero = allSources.filter(source => source.stage === 0);
+  const offset = stageZero.length > 0 ? primaryRotation % stageZero.length : 0;
+  primaryRotation += 1;
+  const primaries = [...stageZero.slice(offset), ...stageZero.slice(0, offset)];
   const fallbacks = allSources.filter(source => source.stage > 0);
 
   const controllers = new Map<string, AbortController>();
@@ -409,7 +459,7 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       if (cooldown.kind === 'quota') noteWait(cooldown.until - now);
       return false;
     }
-    if (source.stage === 0) {
+    if (source.stage === 0 && !source.apiKey) {
       const recent = (keylessAAttempts.get(source.model) ?? [])
         .filter(at => now - at < KEYLESS_A_WINDOW_MS);
       if (recent.length >= KEYLESS_A_LIMIT_PER_MINUTE) {
@@ -584,7 +634,21 @@ export async function askTextAi(
   const pending = inFlight.get(key);
   if (pending) return pending;
 
-  const request = askThroughChain(prompt, profile)
+  // Janela de ritmo abrindo em poucos segundos: esperar aqui dentro
+  // e tentar uma vez mais é melhor que devolver indisponibilidade
+  // para o usuário repetir o pedido na mão. Espera longa, não: ela
+  // volta como tempo de espera real no erro.
+  const attempt = async (): Promise<string> => {
+    try {
+      return await askThroughChain(prompt, profile);
+    } catch (error) {
+      const waitSeconds = (error as { retryAfterSeconds?: number }).retryAfterSeconds;
+      if (waitSeconds === undefined || waitSeconds > 8) throw error;
+      await new Promise(resolve => setTimeout(resolve, waitSeconds * 1_000 + 250));
+      return askThroughChain(prompt, profile);
+    }
+  };
+  const request = attempt()
     .then(text => {
       if (answerCache.size >= CACHE_MAX_ENTRIES) {
         const oldest = answerCache.keys().next().value;
@@ -606,6 +670,7 @@ export function resetTextAiStateForTests(): void {
   inFlight.clear();
   cooldownUntil.clear();
   keylessAAttempts.clear();
+  primaryRotation = 0;
   keylessBState.busy = false;
   keylessBState.lastStartedAt = 0;
   keylessBState.day = '';
