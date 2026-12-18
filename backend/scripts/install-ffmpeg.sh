@@ -33,7 +33,7 @@ URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${TAG}/${F
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-curl -fsSL --retry 3 --retry-delay 2 -o "$TMP/$FILE" "$URL"
+curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 -o "$TMP/$FILE" "$URL"
 echo "$SHA256  $TMP/$FILE" | sha256sum -c - >/dev/null
 tar --no-same-owner -xJf "$TMP/$FILE" -C "$TMP" --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
 
