@@ -542,75 +542,58 @@ export const DOCS: ApiDoc[] = [
       }
     ]
   },
-  unifiedDoc({
-    slug: ["downloads", "play"],
-    section: "Downloads",
-    title: "Play",
-    description: "Pesquisa pelo nome e baixa o áudio ou o vídeo.",
-    variantLabel: "Tipo",
-    variants: [
-      variantFromDoc(
-        "audio",
-        "Áudio",
-        downloadDoc(
-          "play-audio",
-          "play_audio",
-          "Play Audio",
-          "Pesquisa uma música pelo nome e baixa o MP3.",
-          [
-            {
-              name: "name",
-              type: "text",
-              required: true,
-              description: "Nome da música (máx. 500 caracteres)."
-            },
-            {
-              name: "quality",
-              type: "text",
-              required: false,
-              description: "Bitrate do MP3: 128, 192 ou 320. Sem ele, entrega o áudio no formato mais rápido."
-            }
-          ],
-          {
-            preview: "media",
-            method: "GET/POST",
-            includeUrl: false,
-            example: { name: "Shape of You" }
-          }
-        )
-      ),
-      variantFromDoc(
-        "video",
-        "Vídeo",
-        downloadDoc(
-          "play-video",
-          "play_video",
-          "Play Video",
-          "Pesquisa um vídeo pelo nome e baixa o MP4.",
-          [
-            {
-              name: "name",
-              type: "text",
-              required: true,
-              description: "Nome do vídeo (máx. 500 caracteres)."
-            },
-            {
-              name: "quality",
-              type: "text",
-              required: false,
-              description: "Altura máxima do vídeo: 360, 480, 720 ou 1080. Padrão: 720."
-            }
-          ],
-          {
-            preview: "media",
-            method: "GET/POST",
-            includeUrl: false,
-            example: { name: "Vídeo de gatos" }
-          }
-        )
-      )
-    ]
-  }),
+  downloadDoc(
+    "play-audio",
+    "play_audio",
+    "Play Áudio",
+    "Pesquisa uma música pelo nome e baixa o MP3.",
+    [
+      {
+        name: "name",
+        type: "text",
+        required: true,
+        description: "Nome da música (máx. 500 caracteres)."
+      },
+      {
+        name: "quality",
+        type: "text",
+        required: false,
+        description: "Bitrate do MP3: 128, 192 ou 320. Sem ele, entrega o áudio no formato mais rápido."
+      }
+    ],
+    {
+      preview: "media",
+      method: "GET/POST",
+      includeUrl: false,
+      example: { name: "Shape of You" }
+    }
+  ),
+  downloadDoc(
+    "play-video",
+    "play_video",
+    "Play Vídeo",
+    "Pesquisa um vídeo pelo nome e baixa o MP4.",
+    [
+      {
+        name: "name",
+        type: "text",
+        required: true,
+        description: "Nome do vídeo (máx. 500 caracteres)."
+      },
+      {
+        name: "quality",
+        type: "text",
+        required: false,
+        description: "Altura máxima do vídeo: 360, 480, 720 ou 1080. Padrão: 720."
+      }
+    ],
+    {
+      preview: "media",
+      method: "GET/POST",
+      includeUrl: false,
+      example: { name: "Vídeo de gatos" }
+    }
+  ),
   unifiedDoc({
     slug: ["downloads", "ytdl"],
     section: "Downloads",
@@ -1116,15 +1099,15 @@ export const DOCS: ApiDoc[] = [
 ];
 
 /**
- * Endereços antigos: tipos de um mesmo recurso (TikTok, Play, YTDL)
- * abrem a página unificada já no tipo certo; endereços unificados de
- * recursos diferentes, já revertidos, abrem o primeiro deles.
+ * Endereços antigos: tipos de um mesmo recurso (TikTok, YTDL) abrem
+ * a página unificada já no tipo certo. O Play voltou a dois itens
+ * próprios (Play Áudio e Play Vídeo), então o endereço unificado
+ * dele abre o primeiro; os endereços de cada um são os atuais.
  */
 const DOC_ALIASES: Record<string, { slug: string[]; variantId?: string }> = {
   "canvas/cartoes": { slug: ["canvas", "welcome"] },
   "audio/transcricao": { slug: ["audio", "transcribe"] },
-  "downloads/play-audio": { slug: ["downloads", "play"], variantId: "audio" },
-  "downloads/play-video": { slug: ["downloads", "play"], variantId: "video" },
+  "downloads/play": { slug: ["downloads", "play-audio"] },
   "downloads/ytdl-audio": { slug: ["downloads", "ytdl"], variantId: "audio" },
   "downloads/ytdl-video": { slug: ["downloads", "ytdl"], variantId: "video" },
   "downloads/tiktok-video": { slug: ["downloads", "tiktok"], variantId: "video" },

@@ -295,7 +295,7 @@ export default function JobsPlayground({
     model: ""
   });
   const [download, setDownload] = useState({
-    platform: "play",
+    platform: "play_audio",
     variant: "",
     url: "",
     name: "Shape of You",
@@ -693,8 +693,8 @@ export default function JobsPlayground({
                   />
                 </label>
               )}
-              {(download.platform === "ytdl" || download.platform === "play") && (() => {
-                const variant = download.variant || platform?.variants?.[0]?.value || "";
+              {(download.platform === "ytdl" || download.platform === "play_audio" || download.platform === "play_video") && (() => {
+                const variant = download.variant || platform?.variants?.[0]?.value || download.platform;
                 const audioVariant = variant.endsWith("_audio");
                 return (
                   <label className="block">

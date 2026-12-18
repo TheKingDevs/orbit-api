@@ -55,7 +55,11 @@ describe("trabalhos: corpo de criação", () => {
         }
       }
     );
-    // Sem tipo, vale o primeiro; código direto também continua aceito.
+    // Play separado: cada item envia o próprio código; o valor
+    // antigo unificado continua aceito como Play Áudio.
+    const playVideo = buildDownloadJobPayload({ platform: "play_video", name: "gatos" });
+    assert.ok("payload" in playVideo);
+    assert.equal(playVideo.payload.platform, "play_video");
     const playDefault = buildDownloadJobPayload({ platform: "play", name: "Shape of You" });
     assert.ok("payload" in playDefault);
     assert.equal(playDefault.payload.platform, "play_audio");

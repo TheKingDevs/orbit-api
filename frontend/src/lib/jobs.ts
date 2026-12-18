@@ -103,15 +103,8 @@ export interface JobPlatform {
  * recurso: o tipo é escolhido à parte, igual ao menu.
  */
 export const JOB_PLATFORMS: JobPlatform[] = [
-  {
-    value: "play",
-    label: "Play",
-    input: "name",
-    variants: [
-      { value: "play_audio", label: "Áudio" },
-      { value: "play_video", label: "Vídeo" }
-    ]
-  },
+  { value: "play_audio", label: "Play Áudio", input: "name" },
+  { value: "play_video", label: "Play Vídeo", input: "name" },
   { value: "spotify", label: "Spotify", input: "url-or-name" },
   {
     value: "ytdl",
@@ -143,6 +136,8 @@ export const JOB_PLATFORMS: JobPlatform[] = [
 ];
 
 export function jobPlatform(value: string): JobPlatform | undefined {
+  // Valor antigo do Play unificado: continua valendo, como Play Áudio.
+  if (value === "play") return JOB_PLATFORMS.find((platform) => platform.value === "play_audio");
   return JOB_PLATFORMS.find(
     (platform) =>
       platform.value === value ||
