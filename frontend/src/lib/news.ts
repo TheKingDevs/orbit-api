@@ -175,41 +175,24 @@ export const NEWS: NewsEntry[] = [
     date: "10 de novembro de 2026",
     dateTime: "2026-11-10",
     version: "2.0.0",
-    title: "Ajustes na API e no painel",
-    summary: "Novos recursos de IA e downloads, com o painel mais completo.",
+    title: "IA, downloads e painel completo",
+    summary:
+      "IA, downloads ampliados, busca no YouTube, planos e consumo no painel.",
     items: [
-      "Novos endpoints de **IA** para imagem, OCR e resumo.",
-      "Mais opções de **download** em outras plataformas.",
-      "Histórico com paginação de 10 ou 50 itens.",
-      "Painel com dados e foto de perfil mais completos.",
+      "**IA de texto**, **imagem**, **OCR**, **resumo** e **reconhecimento de música** na API.",
+      "Downloads de **TikTok, Facebook e SoundCloud**, com carrossel de imagens.",
+      "**Busca no YouTube** com vídeos, canais e dados da mídia.",
+      "**Play áudio** e **play vídeo** pelo nome da música ou do vídeo.",
+      "**Download direto** a partir do link do YouTube.",
       "Planos **Basic** e **Gold** com pagamento pelo Mercado Pago.",
+      "Histórico com paginação de 10 ou 50 itens.",
+      "Painel com dados, foto de perfil, requisições do dia e endpoints mais usados.",
+      "Menu lateral por categorias e documentação com prévia ao vivo do resultado.",
       "Administração e navegação da conta melhoradas."
     ],
     link: {
       label: "Explorar novos recursos",
       href: "/app/doc/image-ai/stable-diffusion"
-    }
-  },
-  {
-    date: "7 de novembro de 2026",
-    dateTime: "2026-11-07",
-    version: "2.0.0",
-    title: "IA, downloads e métricas de uso",
-    summary:
-      "IA, downloads ampliados, busca no YouTube e consumo no painel.",
-    items: [
-      "**IA de texto** e **reconhecimento de música** na API.",
-      "Downloads de **TikTok, Facebook e SoundCloud**, com carrossel de imagens.",
-      "**Busca no YouTube** com vídeos, canais e dados da mídia.",
-      "**Play áudio** e **play vídeo** pelo nome da música ou do vídeo.",
-      "**Download direto** a partir do link do YouTube.",
-      "Menu lateral organizado por categorias.",
-      "Painel com requisições do dia e endpoints mais usados.",
-      "Documentação com prévia ao vivo do resultado."
-    ],
-    link: {
-      label: "Explorar recursos da versão 2.0.0",
-      href: "/app/doc/text-ai/texto"
     }
   },
   {
