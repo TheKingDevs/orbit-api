@@ -24,6 +24,7 @@ export const NEWS: NewsEntry[] = [
     items: [
       "**Trabalhos**: o acompanhamento fica visível ao trocar de página, até você dispensar.",
       "**Contador**: o número grande é o que resta hoje; usados e cota vêm explicados embaixo.",
+      "**Play Áudio**, **Play Vídeo**, **Spotify** e **download direto**: outra rota de entrega quando a origem recusa este servidor.",
       "**SoundCloud**: faixa que só existe como prévia curta não é mais entregue como completa; a resposta explica direto.",
       "**Downloads em paralelo**: pedidos ao mesmo tempo esperam a vez dentro do prazo; se o serviço estiver cheio, a resposta diz para aguardar em vez de falhar sem explicação.",
       "**Play Áudio** e **Play Vídeo** de volta a itens separados no menu, cada um com sua página; o endereço unificado continua abrindo.",

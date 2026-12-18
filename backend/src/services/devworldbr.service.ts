@@ -10,6 +10,7 @@ import { rememberYoutubeSearch, youtubeService, type YouTubeSearchItem } from '@
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { TtlCache, canonicalMediaUrl, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
 import { cobaltService, type CobaltPickerItem } from '@services/cobalt.service';
+import { createWriteStream } from 'node:fs';
 
 const PROMO_KEYS = ['criador', 'whatsapp'] as const;
 const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworldbr.site/api').replace(/\/+$/, '');
@@ -356,6 +357,73 @@ class DevWorldBRService implements IDevWorldBRService {
   youtubeMediaSource(url: string | undefined | null, type: 'audio' | 'video'): string {
     const link = requireUrl(url, 'url', 'youtube');
     return `${DEVWORLD_API_BASE}/downloads/youtube/${type}/v1?link=${encodeURIComponent(link)}`;
+  }
+
+  hasProviderKey(): boolean {
+    return providerApiKey() !== undefined;
+  }
+
+  /**
+   * Baixa a mídia do vídeo pela rota do provedor já contratado:
+   * saída de rede dele, não a deste servidor — é a rota que pode
+   * entregar quando a origem recusa o IP daqui. A chave vai no
+   * cabeçalho (nunca na URL), o corpo é lido em fluxo com teto de
+   * bytes reais e resposta que não é mídia (erro em JSON/HTML)
+   * nunca vira arquivo entregue.
+   */
+  async downloadYoutubeMediaToFile(
+    url: string,
+    type: 'audio' | 'video',
+    filePath: string,
+    options: { signal?: AbortSignal; timeoutMs: number; maxBytes: number }
+  ): Promise<void> {
+    const key = providerApiKey();
+    if (!key) throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+    if (activeProviderCalls >= MAX_CONCURRENT_PROVIDER_CALLS) {
+      throw new DangerError('O serviço está ocupado. Tente novamente em instantes.', 503);
+    }
+    activeProviderCalls += 1;
+    try {
+      const response = await fetch(this.youtubeMediaSource(url, type), {
+        headers: { Accept: '*/*', 'dwbr-token-id': key },
+        redirect: 'follow',
+        signal: options.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)])
+          : AbortSignal.timeout(options.timeoutMs)
+      });
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!response.ok || !response.body || contentType.includes('application/json') || contentType.includes('text/html')) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+      }
+      const declared = Number(response.headers.get('content-length') || 0);
+      if (Number.isFinite(declared) && declared > options.maxBytes) {
+        await response.body.cancel().catch(() => undefined);
+        throw new DangerError('A mídia excede o limite permitido.', 400);
+      }
+      const reader = response.body.getReader();
+      const stream = createWriteStream(filePath);
+      let written = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          written += value.byteLength;
+          if (written > options.maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new DangerError('A mídia excede o limite permitido.', 400);
+          }
+          await new Promise<void>((resolveWrite, rejectWrite) => {
+            stream.write(value, error => (error ? rejectWrite(error) : resolveWrite()));
+          });
+        }
+      } finally {
+        await new Promise<void>(resolveClose => stream.end(() => resolveClose()));
+      }
+      if (written === 0) throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+    } finally {
+      activeProviderCalls = Math.max(0, activeProviderCalls - 1);
+    }
   }
 
   async tiktokImages(url: string | undefined | null): Promise<SdkResponse> {

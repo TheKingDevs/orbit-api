@@ -11,7 +11,8 @@ import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
-import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { ownInstanceCircuit, providerMediaCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { devWorldBRService } from '@services/devworldbr.service';
 import { invidiousService } from '@services/invidious.service';
 import { cobaltService } from '@services/cobalt.service';
 import { childProcessEnv } from '@utils/subprocess.util';
@@ -396,7 +397,7 @@ class SpotifyService {
         const launch = (index: number) => {
           if (settled || launched[index]) return;
           launched[index] = true;
-          const cap = Math.min(SPOTIFY_CANDIDATE_CAP_MS, remainingMs());
+          const cap = Math.min(SPOTIFY_CANDIDATE_CAP_MS, Math.max(6_000, remainingMs() - (isJob ? 25_000 : 15_000)));
           this.downloadCandidate(top[index], cap, controllers[index].signal).then(
             produced => {
               if (settled) return;
@@ -434,11 +435,11 @@ class SpotifyService {
       }
       // Terceiro candidato só se ainda há orçamento real.
       const third = ranked[2];
-      if (third && remainingMs() >= 12_000) {
+      if (third && remainingMs() >= (isJob ? 37_000 : 27_000)) {
         try {
           const produced = await this.downloadCandidate(
             third,
-            Math.min(SPOTIFY_CANDIDATE_CAP_MS, remainingMs()),
+            Math.min(SPOTIFY_CANDIDATE_CAP_MS, Math.max(6_000, remainingMs() - (isJob ? 25_000 : 15_000))),
             signal
           );
           youtubeOriginCircuit.recordSuccess();
@@ -493,6 +494,13 @@ class SpotifyService {
     const deadline = Date.now() + budgetMs;
     const remaining = () => deadline - Date.now();
     const candidateCapMs = isJob ? 25_000 : 15_000;
+    // Rota do provedor contratado primeiro: saída de rede dele,
+    // não a deste servidor recusado pela origem.
+    if (devWorldBRService.hasProviderKey() && remaining() >= 8_000) {
+      const provided = await this.tryProviderDownload(ranked, meta, remaining(), candidateCapMs, signal);
+      if (provided) return provided;
+      if (signal?.aborted) return null;
+    }
     if (cobaltService.isConfigured() && remaining() >= 8_000) {
       const own = await this.tryOwnInstanceDownload(
         ranked, meta, remaining(), candidateCapMs, signal
@@ -533,6 +541,66 @@ class SpotifyService {
       }
     }
     youtubeMirrorCircuit.recordFailure();
+    return null;
+  }
+
+  /** Áudio da faixa pela rota do provedor contratado, já em MP3. */
+  private async tryProviderDownload(
+    ranked: SpotifyCandidate[],
+    meta: MediaMetadata,
+    budgetMs: number,
+    candidateCapMs: number,
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload | null> {
+    if (!providerMediaCircuit.allow()) return null;
+    const deadline = Date.now() + budgetMs;
+    for (const candidate of ranked.slice(0, 2)) {
+      if (signal?.aborted) {
+        providerMediaCircuit.releaseProbe();
+        return null;
+      }
+      const left = deadline - Date.now();
+      if (left < 8_000) break;
+      const capMs = Math.min(left, candidateCapMs);
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      if (signal?.aborted) controller.abort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), capMs);
+      timer.unref?.();
+      const inputPath = join(getTempDir(), `spotify-provider-${randomUUID()}.mp3`);
+      const outputPath = join(getTempDir(), `spotify-provider-${randomUUID()}-out.mp3`);
+      try {
+        await devWorldBRService.downloadYoutubeMediaToFile(
+          `https://www.youtube.com/watch?v=${candidate.videoId}`,
+          'audio',
+          inputPath,
+          { signal: controller.signal, timeoutMs: capMs, maxBytes: 100 * 1024 * 1024 }
+        );
+        if (!statSync(inputPath).size) {
+          throw new WarningError('O áudio baixado veio vazio.', 502);
+        }
+        await this.convertToMp3(inputPath, outputPath, controller.signal);
+        providerMediaCircuit.recordSuccess();
+        const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
+        return { stored, metadata: meta };
+      } catch (error) {
+        try { rmSync(outputPath, { force: true }); } catch { /* temporário */ }
+        if (signal?.aborted) {
+          providerMediaCircuit.releaseProbe();
+          return null;
+        }
+        Logger.warning(
+          `Rota alternativa principal não entregou o áudio (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}).`,
+          'Spotify'
+        );
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        try { rmSync(inputPath, { force: true }); } catch { /* temporário */ }
+      }
+    }
+    providerMediaCircuit.recordFailure();
     return null;
   }
 
