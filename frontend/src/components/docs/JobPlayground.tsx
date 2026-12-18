@@ -57,8 +57,8 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 export type JobResultRenderer = (job: JobView) => ReactNode;
 
 interface JobRunnerProps {
-  /** Corpo de criação. Ausente quando só acompanha um trabalho existente. */
-  payload?: Record<string, unknown>;
+  /** Corpo de criação (JSON ou upload). Ausente quando só acompanha um trabalho existente. */
+  payload?: Record<string, unknown> | FormData;
   /** Trabalho existente para acompanhar, sem criar (não consome cota). */
   jobId?: string;
   renderResult: JobResultRenderer;
@@ -98,8 +98,12 @@ export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }
       if (payload) {
         const submitted = await apiFetch<{ job: JobView }>("/api/jobs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          ...(payload instanceof FormData
+            ? { body: payload }
+            : {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+              }),
           signal: controller.signal
         });
         current = submitted.job;
@@ -264,7 +268,7 @@ function formatJobTime(iso: string): string {
   });
 }
 
-type JobKind = "image" | "download";
+type JobKind = "image" | "download" | "transcription" | "audio-summary";
 
 const MEDIA_TYPE_LABELS: Record<string, string> = {
   auto: "Automático",
@@ -288,12 +292,15 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
     variant: "",
     url: "",
     name: "Shape of You",
-    mediaType: ""
+    mediaType: "",
+    quality: ""
   });
+  const [audio, setAudio] = useState({ language: "auto", style: "paragraph", length: "medium" });
+  const [audioFile, setAudioFile] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [runner, setRunner] = useState<{
     key: number;
-    payload?: Record<string, unknown>;
+    payload?: Record<string, unknown> | FormData;
     jobId?: string;
   } | null>(null);
   const [jobs, setJobs] = useState<JobView[] | null>(null);
@@ -322,8 +329,65 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
     void loadJobs(true);
   }, [loadJobs]);
 
+  // Lista sincronizada com o estado real: enquanto houver trabalho
+  // ativo nela, consulta de novo a cada poucos segundos (listar não
+  // consome cota) e ao voltar para a página. Sem isso a lista ficava
+  // dizendo "Em execução" com o resultado já pronto.
+  const hasActiveJob = (jobs ?? []).some((job) => !isTerminalJobStatus(job.status));
+  useEffect(() => {
+    if (!hasActiveJob) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadJobs(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveJob, loadJobs]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") void loadJobs(true);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadJobs]);
+
+  /** Estado real vindo do acompanhamento entra na lista na hora. */
+  function mergeJob(job: JobView): void {
+    setJobs((current) => {
+      if (!current) return [job];
+      return current.some((entry) => entry.id === job.id)
+        ? current.map((entry) => (entry.id === job.id ? { ...entry, ...job } : entry))
+        : [job, ...current];
+    });
+  }
+
   function submit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (kind === "transcription" || kind === "audio-summary") {
+      if (!audioFile) {
+        setFormError("Escolha o arquivo de áudio ou vídeo para enviar.");
+        return;
+      }
+      if (audioFile.size > 50 * 1024 * 1024) {
+        setFormError("O arquivo deve ter no máximo 50 MB.");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("type", kind);
+      formData.append("file", audioFile);
+      formData.append("language", audio.language);
+      if (kind === "audio-summary") {
+        formData.append("style", audio.style);
+        formData.append("length", audio.length);
+      }
+      setFormError(null);
+      runnerKeyRef.current += 1;
+      setRunner({ key: runnerKeyRef.current, payload: formData });
+      return;
+    }
     const built =
       kind === "image" ? buildImageJobPayload(image) : buildDownloadJobPayload(download);
     if ("error" in built) {
@@ -367,11 +431,13 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
         </span>
       </div>
 
-      <div className="mt-4 inline-flex gap-1 rounded-lg border border-white/[0.07] bg-[#0c0c0e] p-1" role="tablist" aria-label="Tipo do trabalho">
+      <div className="mt-4 flex flex-wrap gap-1 rounded-lg border border-white/[0.07] bg-[#0c0c0e] p-1 sm:inline-flex" role="tablist" aria-label="Tipo do trabalho">
         {(
           [
             { value: "image", label: "Imagem" },
-            { value: "download", label: "Download" }
+            { value: "download", label: "Download" },
+            { value: "transcription", label: "Transcrição" },
+            { value: "audio-summary", label: "Resumo de áudio" }
           ] as { value: JobKind; label: string }[]
         ).map((tab) => (
           <button
@@ -379,7 +445,7 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
             type="button"
             role="tab"
             aria-selected={kind === tab.value}
-            onClick={() => setKind(tab.value)}
+            onClick={() => { setKind(tab.value); setFormError(null); }}
             className={`h-8 rounded-md px-4 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 ${
               kind === tab.value
                 ? "bg-violet-400/20 text-violet-100"
@@ -392,7 +458,46 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
       </div>
 
       <form onSubmit={submit} className="mt-4 space-y-3">
-        {kind === "image" ? (
+        {kind === "transcription" || kind === "audio-summary" ? (
+          <>
+            <div className="rounded-xl border border-white/[0.08] bg-[#0c0c0e] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-zinc-400">Arquivo de áudio ou vídeo (máx. 50 MB)</span>
+                <span className="text-[11px] text-zinc-500 truncate max-w-[200px]">{audioFile ? audioFile.name : "Nenhum selecionado"}</span>
+              </div>
+              <input type="file" accept="audio/*,video/*" onChange={(event) => setAudioFile(event.target.files?.[0] ?? null)} className="block w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-white/10 file:bg-white/[0.04] file:text-xs file:font-semibold file:text-zinc-200 file:cursor-pointer hover:file:bg-white/[0.08]" />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className={labelClass}>Idioma do áudio</span>
+                <select value={audio.language} onChange={(event) => setAudio({ ...audio, language: event.target.value })} className={inputClass}>
+                  <option value="auto">Automático</option>
+                  <option value="pt">Português</option>
+                  <option value="en">Inglês</option>
+                </select>
+              </label>
+              {kind === "audio-summary" && (
+                <>
+                  <label className="block">
+                    <span className={labelClass}>Formato do resumo</span>
+                    <select value={audio.style} onChange={(event) => setAudio({ ...audio, style: event.target.value })} className={inputClass}>
+                      <option value="paragraph">Parágrafo</option>
+                      <option value="bullets">Tópicos</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className={labelClass}>Tamanho do resumo</span>
+                    <select value={audio.length} onChange={(event) => setAudio({ ...audio, length: event.target.value })} className={inputClass}>
+                      <option value="short">Curto</option>
+                      <option value="medium">Médio</option>
+                      <option value="detailed">Detalhado</option>
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+          </>
+        ) : kind === "image" ? (
           <>
             <label className="block">
               <span className={labelClass}>Descrição da imagem</span>
@@ -465,9 +570,20 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
               <span className={labelClass}>Plataforma</span>
               <select
                 value={download.platform}
-                onChange={(event) =>
-                  setDownload({ ...download, platform: event.target.value, variant: "", mediaType: "" })
-                }
+                onChange={(event) => {
+                  // Trocar de plataforma limpa link, nome e qualidade
+                  // da anterior: campo de outra plataforma não pode
+                  // seguir preenchido nem ser enviado por engano.
+                  setDownload({
+                    platform: event.target.value,
+                    variant: "",
+                    url: "",
+                    name: "",
+                    mediaType: "",
+                    quality: ""
+                  });
+                  setFormError(null);
+                }}
                 className={inputClass}
               >
                 {JOB_PLATFORMS.map((option) => (
@@ -494,7 +610,7 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        onClick={() => setDownload({ ...download, variant: variant.value })}
+                        onClick={() => setDownload({ ...download, variant: variant.value, quality: "" })}
                         className={`h-10 flex-1 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 sm:flex-none ${
                           selected
                             ? "bg-violet-400/20 text-violet-100"
@@ -543,6 +659,37 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
                   />
                 </label>
               )}
+              {(download.platform === "ytdl" || download.platform === "play") && (() => {
+                const variant = download.variant || platform?.variants?.[0]?.value || "";
+                const audioVariant = variant.endsWith("_audio");
+                return (
+                  <label className="block">
+                    <span className={labelClass}>{audioVariant ? "Qualidade do áudio" : "Qualidade do vídeo"}</span>
+                    <select
+                      value={download.quality}
+                      onChange={(event) => setDownload({ ...download, quality: event.target.value })}
+                      className={inputClass}
+                    >
+                      {audioVariant ? (
+                        <>
+                          <option value="">Automático (mais rápido)</option>
+                          <option value="128">MP3 128 kbps</option>
+                          <option value="192">MP3 192 kbps</option>
+                          <option value="320">MP3 320 kbps</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="">Até 720p (padrão)</option>
+                          <option value="360">Até 360p (mais leve)</option>
+                          <option value="480">Até 480p</option>
+                          <option value="720">Até 720p</option>
+                          <option value="1080">Até 1080p (mais pesado)</option>
+                        </>
+                      )}
+                    </select>
+                  </label>
+                );
+              })()}
               {platform?.mediaTypes && (
                 <label className="block">
                   <span className={labelClass}>Tipo de mídia</span>
@@ -583,8 +730,8 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
             payload={runner.payload}
             jobId={runner.jobId}
             renderResult={renderResult}
-            onCreated={() => void loadJobs()}
-            onSettled={() => void loadJobs()}
+            onCreated={(job) => { mergeJob(job); void loadJobs(true); }}
+            onSettled={(job) => { mergeJob(job); void loadJobs(true); }}
           />
         </div>
       )}

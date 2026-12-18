@@ -47,6 +47,20 @@ const LENGTH_OPTIONS = [
   { value: "detailed", label: "Detalhado" }
 ];
 
+const VIDEO_QUALITY_OPTIONS = [
+  { value: "360", label: "Até 360p (mais leve)" },
+  { value: "480", label: "Até 480p" },
+  { value: "720", label: "Até 720p (padrão)" },
+  { value: "1080", label: "Até 1080p (mais pesado)" }
+];
+
+const AUDIO_QUALITY_OPTIONS = [
+  { value: "", label: "Automático (mais rápido)" },
+  { value: "128", label: "MP3 128 kbps" },
+  { value: "192", label: "MP3 192 kbps" },
+  { value: "320", label: "MP3 320 kbps" }
+];
+
 interface YouTubeItem {
   title: string;
   url: string | null;
@@ -198,6 +212,18 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "query",
           label: "Termo de pesquisa",
           placeholder: "gatos fofos"
+        },
+        {
+          name: "limit",
+          label: "Quantos vídeos",
+          placeholder: "20",
+          hint: "De 1 a 50. Padrão: 20.",
+          options: [
+            { value: "5", label: "5 vídeos" },
+            { value: "10", label: "10 vídeos" },
+            { value: "20", label: "20 vídeos" },
+            { value: "50", label: "50 vídeos" }
+          ]
         }
       ];
     case "pinterest":
@@ -272,6 +298,12 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
             name: "name",
             label: "Nome da música",
             placeholder: "Shape of You"
+          },
+          {
+            name: "quality",
+            label: "Qualidade do áudio",
+            placeholder: "",
+            options: AUDIO_QUALITY_OPTIONS
           }
         ];
       }
@@ -281,6 +313,28 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
             name: "name",
             label: "Nome do vídeo",
             placeholder: "Vídeo de gatos fofos"
+          },
+          {
+            name: "quality",
+            label: "Qualidade do vídeo",
+            placeholder: "720",
+            options: VIDEO_QUALITY_OPTIONS
+          }
+        ];
+      }
+      if (doc.path.endsWith("/ytdl_audio") || doc.path.endsWith("/ytdl_video")) {
+        const audio = doc.path.endsWith("/ytdl_audio");
+        return [
+          {
+            name: "url",
+            label: "URL do vídeo do YouTube",
+            placeholder: "https://www.youtube.com/watch?v=..."
+          },
+          {
+            name: "quality",
+            label: audio ? "Qualidade do áudio" : "Qualidade do vídeo",
+            placeholder: audio ? "" : "720",
+            options: audio ? AUDIO_QUALITY_OPTIONS : VIDEO_QUALITY_OPTIONS
           }
         ];
       }
@@ -388,12 +442,45 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         {
           name: "format",
           label: "Formato de saída",
-          placeholder: "png ou webp"
+          placeholder: "png",
+          options: [
+            { value: "png", label: "PNG" },
+            { value: "webp", label: "WebP" }
+          ]
         },
         {
           name: "size",
           label: "Tamanho máximo",
           placeholder: "16 a 2048"
+        },
+        {
+          name: "blurRadius",
+          label: "Raio do desfoque (blur)",
+          placeholder: "8",
+          hint: "De 0.1 a 50. Só com o efeito blur."
+        },
+        {
+          name: "pixelSize",
+          label: "Tamanho do bloco (pixel)",
+          placeholder: "16",
+          hint: "De 2 a 128. Só com o efeito pixel."
+        },
+        {
+          name: "upscaleFactor",
+          label: "Fator de ampliação (upscale)",
+          placeholder: "2",
+          hint: "De 1.1 a 4. Só com o efeito upscale."
+        },
+        {
+          name: "mirrorDirection",
+          label: "Direção do espelho (mirror)",
+          placeholder: "horizontal",
+          hint: "Só com o efeito mirror.",
+          options: [
+            { value: "horizontal", label: "Horizontal" },
+            { value: "vertical", label: "Vertical" },
+            { value: "both", label: "Horizontal e vertical" }
+          ]
         }
       ];
     case "transcribe":
@@ -446,7 +533,7 @@ function playgroundDefaults(doc: ApiDoc, preview: DocPreview): Record<string, st
         model: "flux"
       };
     case "youtube":
-      return { query: "gatos fofos" };
+      return { query: "gatos fofos", limit: "20" };
     case "pinterest":
       return { url: "https://br.pinterest.com/pin/769834130090232508/", type: "image" };
     case "shazam":
@@ -464,7 +551,16 @@ function playgroundDefaults(doc: ApiDoc, preview: DocPreview): Record<string, st
     }
     case "media":
       if (doc.path.endsWith("/play_audio")) {
-        return { name: "Shape of You" };
+        return { name: "Shape of You", quality: "" };
+      }
+      if (doc.path.endsWith("/play_video")) {
+        return { quality: "720" };
+      }
+      if (doc.path.endsWith("/ytdl_audio")) {
+        return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk", quality: "" };
+      }
+      if (doc.path.endsWith("/ytdl_video")) {
+        return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk", quality: "720" };
       }
       if (doc.path.endsWith("/instagram")) {
         return { type: "video" };
@@ -494,7 +590,8 @@ function playgroundDefaults(doc: ApiDoc, preview: DocPreview): Record<string, st
         url: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400",
         effect: "circle",
         format: "png",
-        size: "512"
+        size: "512",
+        mirrorDirection: "horizontal"
       };
     case "transcribe":
       return { language: "auto" };
@@ -781,7 +878,7 @@ function YouTubeResult({ data }: { data: unknown }) {
   return (
     <div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {items.slice(0, 6).map((item, index) => (
+        {items.map((item, index) => (
           <a
             key={`${item.url ?? item.title}-${index}`}
             href={item.url ?? "#"}
@@ -1709,6 +1806,10 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         if (values.effect?.trim()) params.set("effect", values.effect.trim());
         if (values.format?.trim()) params.set("format", values.format.trim());
         if (values.size?.trim()) params.set("size", values.size.trim());
+        if (values.blurRadius?.trim()) params.set("blurRadius", values.blurRadius.trim());
+        if (values.pixelSize?.trim()) params.set("pixelSize", values.pixelSize.trim());
+        if (values.upscaleFactor?.trim()) params.set("upscaleFactor", values.upscaleFactor.trim());
+        if (values.mirrorDirection?.trim()) params.set("mirrorDirection", values.mirrorDirection.trim());
         params.set("preview", "docs");
 
         const data = await apiFetch<{ blobUrl: string }>(`${doc.path}?${params.toString()}`);

@@ -113,6 +113,34 @@ describe("trabalhos: corpo de criação", () => {
   });
 });
 
+describe("trabalhos: qualidade do YouTube", () => {
+  test("quality chega ao corpo no tipo certo e fora da faixa não envia", () => {
+    assert.deepEqual(
+      buildDownloadJobPayload({
+        platform: "ytdl", variant: "ytdl_video",
+        url: "https://youtu.be/x", quality: "480"
+      }),
+      { payload: { type: "download", platform: "ytdl_video", url: "https://youtu.be/x", quality: "480" } }
+    );
+    const wrong = buildDownloadJobPayload({
+      platform: "ytdl", variant: "ytdl_audio",
+      url: "https://youtu.be/x", quality: "720"
+    });
+    assert.ok("error" in wrong && /qualidade do áudio/.test(wrong.error));
+    const other = buildDownloadJobPayload({
+      platform: "instagram", url: "https://www.instagram.com/reel/x/", quality: "720"
+    });
+    assert.ok("error" in other && /só funciona/.test(other.error));
+  });
+
+  test("oferta de trabalho leva a qualidade escolhida no playground", () => {
+    const offer = jobOfferForDoc("/api/download/ytdl_video", {
+      url: "https://youtu.be/x", quality: "1080"
+    });
+    assert.equal(offer?.payload.quality, "1080");
+  });
+});
+
 describe("trabalhos: oferta nos recursos de origem recusada", () => {
   test("play, spotify e ytdl montam o trabalho dos campos preenchidos", () => {
     assert.equal(
