@@ -6,12 +6,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode
 } from "react";
 import { useRouter } from "next/navigation";
-import { ApiError, setSuspensionHandler, setUnauthorizedHandler } from "./http";
+import { ApiError, QUOTA_CHANGED_EVENT, setSuspensionHandler, setUnauthorizedHandler } from "./http";
 import { clearQueryCache } from "./queryCache";
 import { fetchSession, performLogout, startGoogleLogin } from "./session";
 import {
@@ -46,6 +47,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     readSessionSnapshot,
     () => null
   );
+
+  // Saldo real relido do servidor ao voltar para a página/foco e
+  // depois de execução que consome cota. Sem isso o dashboard ficava
+  // congelado no número da abertura (ex.: 100/100 após a liberação
+  // diária). Nenhum número é estimado aqui: só o que o servidor diz.
+  const statusRef = useRef<AuthStatus>("loading");
+  const refreshingRef = useRef(false);
+  const refreshTimerRef = useRef<number | null>(null);
+  const refreshSession = useCallback(() => {
+    if (statusRef.current !== "authenticated" || refreshingRef.current) return;
+    refreshingRef.current = true;
+    fetchSession()
+      .then(({ user }) => {
+        writeSessionSnapshot(user);
+        setState({ status: "authenticated", user, suspensionReason: null });
+      })
+      .catch(() => {
+        // Falha passageira mantém o último saldo real conhecido.
+      })
+      .finally(() => {
+        refreshingRef.current = false;
+      });
+  }, []);
+  useEffect(() => {
+    statusRef.current = state.status;
+  }, [state.status]);
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshSession();
+    };
+    const onQuota = () => {
+      // Agrupa execuções seguidas numa releitura só.
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = window.setTimeout(refreshSession, 600);
+    };
+    window.addEventListener("focus", refreshSession);
+    window.addEventListener("pageshow", refreshSession);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(QUOTA_CHANGED_EVENT, onQuota);
+    return () => {
+      window.removeEventListener("focus", refreshSession);
+      window.removeEventListener("pageshow", refreshSession);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(QUOTA_CHANGED_EVENT, onQuota);
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    };
+  }, [refreshSession]);
 
   useEffect(() => {
     let active = true;
