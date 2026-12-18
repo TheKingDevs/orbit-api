@@ -828,7 +828,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Saldo e plano",
     description:
-      "Mostra seu plano, uso e saldo de requisições.",
+      "Mostra seu plano, uso e saldo. Plano ilimitado vem com limit e remainingRequests nulos e unlimited verdadeiro.",
     method: "GET",
     path: "/api/user/balance",
     cost: "0 requests",
@@ -924,7 +924,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search",
     description:
-      "Pesquisa vídeos no YouTube. Resposta enxuta em português: data com id, url, titulo, duracao, segundos, views, canal e thumbnail.",
+      "Pesquisa vídeos no YouTube. Resposta com success, total e data em português: id, url, titulo, duracao, segundos, views, canal e thumbnail.",
     method: "GET/POST",
     path: "/api/search/youtube",
     cost: "1 request",
@@ -944,7 +944,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search v2",
     description:
-      "Pesquisa vídeos no YouTube, com a mesma resposta enxuta e os campos em inglês: data com id, url, title, duration, seconds, views, channel e thumbnail.",
+      "Pesquisa vídeos no YouTube, com success, total e data em inglês: id, url, title, duration, seconds, views, channel e thumbnail.",
     method: "GET/POST",
     path: "/api/search/youtube/v2",
     cost: "1 request",
