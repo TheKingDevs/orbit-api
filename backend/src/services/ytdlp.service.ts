@@ -36,6 +36,18 @@ export const VIDEO_720_SELECTOR =
   + '/bv*[ext=mp4][height<=720][vcodec^=avc1]'
   + '/bv*[ext=mp4][height<=720]/b[ext=mp4]/b';
 
+/**
+ * Seletor de vídeo com teto de altura pedido (quality): mesma ordem
+ * do padrão, mas nenhuma reserva passa do teto — qualidade pedida é
+ * contrato, não sugestão trocada em silêncio.
+ */
+export function videoSelector(maxHeight: number): string {
+  if (maxHeight === 720) return VIDEO_720_SELECTOR;
+  return `bv*[ext=mp4][height<=${maxHeight}][vcodec^=avc1][protocol*=m3u8]`
+    + `/bv*[ext=mp4][height<=${maxHeight}][vcodec^=avc1]`
+    + `/bv*[ext=mp4][height<=${maxHeight}]/b[ext=mp4][height<=${maxHeight}]/b[height<=${maxHeight}]`;
+}
+
 function isYouTubeUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -283,6 +295,10 @@ export interface AudioDownloadOptions {
   signal?: AbortSignal;
   /** Grava o JSON de metadados ao lado do arquivo (uma extração só). */
   writeInfoJson?: boolean;
+  /** Teto de altura do vídeo pedido (quality); padrão 720. */
+  maxHeight?: number;
+  /** Bitrate do MP3 pedido (quality), em kbps. */
+  audioBitrateKbps?: number;
 }
 
 function clientsFor(url: string, attempts: number): string[] {
@@ -635,7 +651,7 @@ class YtDlpService {
           YTDLP_BIN, ...baseArgs(url, client),
           '-N', '8',
           '-f', AUDIO_SELECTOR,
-          '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+          '-x', '--audio-format', 'mp3', '--audio-quality', options.audioBitrateKbps ? `${options.audioBitrateKbps}K` : '0',
           // Codificador no modo rápido: mesmo bitrate, metade do tempo
           // de conversão medido numa faixa de ~4min30.
           '--postprocessor-args', 'ExtractAudio:-compression_level 9',
@@ -672,7 +688,7 @@ class YtDlpService {
             YTDLP_BIN, ...baseArgs(url, client),
             '-N', '8',
             '-f', AUDIO_SELECTOR,
-            '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+            '-x', '--audio-format', 'mp3', '--audio-quality', `${options.audioBitrateKbps ?? 192}K`,
             '--postprocessor-args', 'ExtractAudio:-compression_level 9',
             '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
             '-o', tryPath, '--max-filesize', '200M', '--', url
@@ -715,7 +731,7 @@ class YtDlpService {
     const { unlinkSync } = await import('node:fs');
     try {
       await Promise.all([
-        this.downloadFormat(url, VIDEO_720_SELECTOR, videoPath, options),
+        this.downloadFormat(url, videoSelector(options.maxHeight ?? 720), videoPath, options),
         this.downloadFormat(url, AUDIO_SELECTOR, audioPath, options)
       ]);
       const ffmpeg = Bun.which('ffmpeg');

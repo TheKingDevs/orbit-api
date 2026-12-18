@@ -563,6 +563,12 @@ export const DOCS: ApiDoc[] = [
               type: "text",
               required: true,
               description: "Nome da música (máx. 500 caracteres)."
+            },
+            {
+              name: "quality",
+              type: "text",
+              required: false,
+              description: "Bitrate do MP3: 128, 192 ou 320. Sem ele, entrega o áudio no formato mais rápido."
             }
           ],
           {
@@ -587,6 +593,12 @@ export const DOCS: ApiDoc[] = [
               type: "text",
               required: true,
               description: "Nome do vídeo (máx. 500 caracteres)."
+            },
+            {
+              name: "quality",
+              type: "text",
+              required: false,
+              description: "Altura máxima do vídeo: 360, 480, 720 ou 1080. Padrão: 720."
             }
           ],
           {
@@ -621,6 +633,12 @@ export const DOCS: ApiDoc[] = [
             type: "link",
             required: true,
             description: "URL do vídeo do YouTube."
+          },
+          {
+            name: "quality",
+            type: "text",
+            required: false,
+            description: "Bitrate do MP3: 128, 192 ou 320. Sem ele, entrega o áudio no formato mais rápido."
           }
         ]
       },
@@ -639,6 +657,12 @@ export const DOCS: ApiDoc[] = [
             type: "link",
             required: true,
             description: "URL do vídeo do YouTube."
+          },
+          {
+            name: "quality",
+            type: "text",
+            required: false,
+            description: "Altura máxima do vídeo: 360, 480, 720 ou 1080. Padrão: 720."
           }
         ]
       }
@@ -893,6 +917,7 @@ export const DOCS: ApiDoc[] = [
       { name: "url", type: "text", required: false, description: "Link da mídia." },
       { name: "mediaType", type: "text", required: false, description: "Tipo da mídia quando a plataforma tem mais de um. Padrão por plataforma: instagram video (image, video, album), pinterest image (image, gif, video), facebook video (video, image), threads e twitter auto (auto, video, image)." },
       { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play e spotify, máx. 500 caracteres)." },
+      { name: "quality", type: "text", required: false, description: "Download do YouTube (ytdl e play): altura máxima do vídeo (360, 480, 720 ou 1080) ou bitrate do MP3 (128, 192 ou 320)." },
       { name: "limit", type: "number", required: false, description: "Só na listagem GET /api/jobs?limit=: quantos trabalhos listar (1 a 50). Padrão: 20. Não vai no POST de criação." }
     ]
   },

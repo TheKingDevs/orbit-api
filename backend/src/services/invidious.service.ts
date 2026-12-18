@@ -20,6 +20,7 @@ const MAX_MIRROR_HOSTS = 5;
 // Itags de vídeo progressivo separado (só vídeo, sem áudio): h264 em
 // MP4 até 720p, do maior para o menor. Áudio: AAC em MP4 (itag 140).
 const VIDEO_ITAGS = [136, 135, 134, 133];
+const VIDEO_ITAG_HEIGHTS: Record<number, number> = { 136: 720, 135: 480, 134: 360, 133: 240 };
 const AUDIO_ITAG = 140;
 
 let cachedInstances: { at: number; hosts: string[] } | null = null;
@@ -92,7 +93,7 @@ class InvidiousService {
   async getStreams(
     videoId: string,
     signal?: AbortSignal,
-    options: { audioOnly?: boolean } = {}
+    options: { audioOnly?: boolean; maxHeight?: number } = {}
   ): Promise<InvidiousStreams> {
     const hosts = await discoverInstances(signal);
     if (hosts.length === 0) {
@@ -116,6 +117,9 @@ class InvidiousService {
       const data = (await readJsonWithLimit(response, 2 * 1024 * 1024)) as any;
       const adaptive = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
       const video = VIDEO_ITAGS
+        // Qualidade pedida é teto também no caminho alternativo:
+        // nenhum fluxo acima dela entra.
+        .filter(itag => options.maxHeight === undefined || VIDEO_ITAG_HEIGHTS[itag] <= options.maxHeight)
         .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))
         .find(Boolean);
       const audio = adaptive.find((f: any) => Number(f?.itag) === AUDIO_ITAG && typeof f?.url === 'string');

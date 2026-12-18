@@ -122,6 +122,12 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
     throw new InvalidParameterError(`O campo "platform" deve ser um dos valores: ${JOB_PLATFORMS.join(', ')}.`);
   }
   const jobPlatform = platform as JobPlatform;
+  const quality = typeof body.quality === 'string' || typeof body.quality === 'number'
+    ? String(body.quality)
+    : undefined;
+  if (quality !== undefined && !['ytdl_audio', 'ytdl_video', 'play_audio', 'play_video'].includes(jobPlatform)) {
+    throw new InvalidParameterError('O campo "quality" só funciona nas plataformas ytdl_audio, ytdl_video, play_audio e play_video.');
+  }
 
   if (jobPlatform === 'spotify') {
     // Link da faixa ou pesquisa pelo nome da música.
@@ -140,7 +146,8 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
     const dto = ValidatorUtil.validateDownloadPayload({
       name: assertSearchNameLength(body.name),
       platform: 'youtube',
-      type: jobPlatform === 'play_audio' ? 'audio' : 'video'
+      type: jobPlatform === 'play_audio' ? 'audio' : 'video',
+      quality
     });
     return { platform: jobPlatform, dto, url: '' };
   }
@@ -199,7 +206,8 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
   const dto = ValidatorUtil.validateDownloadPayload({
     url,
     platform: jobPlatform === 'soundcloud' ? 'soundcloud' : 'youtube',
-    type: jobPlatform === 'ytdl_video' ? 'video' : 'audio'
+    type: jobPlatform === 'ytdl_video' ? 'video' : 'audio',
+    quality
   });
   return { platform: jobPlatform, dto, url };
 }
