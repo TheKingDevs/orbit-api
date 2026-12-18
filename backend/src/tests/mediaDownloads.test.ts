@@ -3,6 +3,7 @@ import { isInstagramVideoUrl, mediaTypeMismatch } from '@utils/mediaMismatch.uti
 import { extractShortcode } from '@services/instagramPhoto.service';
 import { isFacebookVideoUrl, parseFacebookPublicPage } from '@utils/facebookPublic.util';
 import { driveFilenameFromDisposition, extractDriveFileId, extractDriveResourceKey, isDriveFolderUrl, pickTwitterVideoVariant } from '@services/btchDownloader.service';
+import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 
 describe('Instagram foto e álbum', () => {
   test('carrossel pedido como imagem é 422 simples de álbum', () => {
@@ -102,5 +103,27 @@ describe('Google Drive link natural', () => {
       .toBe('relatório final.pdf');
     expect(driveFilenameFromDisposition('attachment; filename="daily-20220516.csv"'))
       .toBe('daily-20220516.csv');
+  });
+});
+
+describe('SoundCloud caminho da faixa', () => {
+  test('slug com parâmetros de compartilhamento vira link canônico', () => {
+    expect(normalizeSoundCloudTrackUrl(
+      'https://soundcloud.com/tbomusic2026/naruto-shippuden-same-fire-in?si=abc&utm_source=clipboard'
+    )).toBe('https://soundcloud.com/tbomusic2026/naruto-shippuden-same-fire-in');
+    expect(normalizeSoundCloudTrackUrl('https://m.soundcloud.com/forss/flickermood?in=forss/sets/x'))
+      .toBe('https://soundcloud.com/forss/flickermood');
+    expect(normalizeSoundCloudTrackUrl('https://soundcloud.com/artista/faixa/s-segredo123'))
+      .toBe('https://soundcloud.com/artista/faixa/s-segredo123');
+    expect(isSoundCloudShortUrl('https://on.soundcloud.com/abc123')).toBe(true);
+  });
+
+  test('álbum e perfil são erro simples, não extração longa', () => {
+    expect(() => normalizeSoundCloudTrackUrl('https://soundcloud.com/artista/sets/album-novo'))
+      .toThrow(expect.objectContaining({ statusCode: 422 }));
+    expect(() => normalizeSoundCloudTrackUrl('https://soundcloud.com/artista'))
+      .toThrow(expect.objectContaining({ statusCode: 422 }));
+    expect(() => normalizeSoundCloudTrackUrl('https://soundcloud.com/discover'))
+      .toThrow(expect.objectContaining({ statusCode: 422 }));
   });
 });

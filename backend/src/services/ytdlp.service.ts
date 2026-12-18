@@ -36,6 +36,14 @@ export const VIDEO_720_SELECTOR =
   + '/bv*[ext=mp4][height<=720][vcodec^=avc1]'
   + '/bv*[ext=mp4][height<=720]/b[ext=mp4]/b';
 
+function safeHostname(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 function isYouTubeUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -46,7 +54,15 @@ function isYouTubeUrl(url: string): boolean {
 }
 
 function baseArgs(url: string, playerClient: string = 'default'): string[] {
-  const args: string[] = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '10'];
+  // SoundCloud guarda a identificação pública da leitura em cache:
+  // sem ela, cada faixa relê a página principal e o pacote de
+  // scripts antes de começar (medido: extração de ~14s para ~5s).
+  const isSoundCloud = /(?:^|\.)soundcloud\.com$/i.test(safeHostname(url));
+  const args: string[] = [
+    '--ignore-config',
+    ...(isSoundCloud ? [] : ['--no-cache-dir']),
+    '--no-playlist', '--no-warnings', '--socket-timeout', '10'
+  ];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
   // Um cliente por extração: combiná-los misturava os formatos dos
   // dois e o seletor escolhia o fluxo cuja URL é recusada (403) na
@@ -384,7 +400,9 @@ class YtDlpService {
     once: (client: string, tryPath: string, signal: AbortSignal) => Promise<string>
   ): Promise<string> {
     const { renameSync, unlinkSync } = await import('node:fs');
-    const clients = isYouTubeUrl(url) ? [...YOUTUBE_PLAYER_CLIENTS] : ['default', 'default'];
+    // Fora do YouTube não há cliente alternativo: repetir a mesma
+    // extração idêntica só queimava o prazo até o erro de tempo.
+    const clients = isYouTubeUrl(url) ? [...YOUTUBE_PLAYER_CLIENTS] : ['default'];
     const tryPathFor = (index: number) => outputPath.replace(/(\.[a-z0-9]+)$/i, `.try${index}$1`);
     const cleanupTry = (index: number) => {
       for (const suffix of ['', '.info.json', '.part']) {
@@ -559,7 +577,7 @@ class YtDlpService {
         ...(options.writeInfoJson ? ['--write-info-json'] : []),
         '-o', outputPath, '--max-filesize', '200M', '--', url
       ],
-      { timeoutMs: this.attemptTimeoutMs(options, startedAt, 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
+      { timeoutMs: this.attemptTimeoutMs(options, startedAt, options.deadlineMs ?? 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
     );
 
     if (result.timedOut) {
@@ -642,7 +660,7 @@ class YtDlpService {
           '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: this.attemptTimeoutMs(options, startedAt, 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
+        { timeoutMs: this.attemptTimeoutMs(options, startedAt, options.deadlineMs ?? 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
       );
 
       if (result.timedOut) {

@@ -19,6 +19,7 @@ import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@ut
 import { cleanMetadata } from '@utils/metadata.util';
 import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { isFacebookVideoUrl, parseFacebookPublicPage, type FacebookPublicMedia } from '@utils/facebookPublic.util';
+import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { childProcessEnv } from '@utils/subprocess.util';
@@ -1367,17 +1368,36 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async downloadSoundCloudAudio(url: string, baseUrl: string, signal?: AbortSignal): Promise<DownloadResponseDTO> {
+    // Caminho conferido antes da extração: link curto resolve para
+    // a faixa, link de álbum/perfil responde o erro simples na
+    // hora e parâmetros de compartilhamento não vão para o extrator.
+    let trackUrl = url;
+    if (isSoundCloudShortUrl(url)) {
+      trackUrl = await this.resolveSoundCloudShortUrl(url);
+    }
+    trackUrl = normalizeSoundCloudTrackUrl(trackUrl);
     // Os links de stream do SoundCloud são listas HLS (não o arquivo):
     // não há entrega por referência aqui. Uma extração só baixa o
     // áudio (fragmentos em paralelo, sem reconversão quando a origem
     // já entrega AAC) e grava os metadados ao lado — antes uma segunda
     // extração em paralelo disputava o limite e somava segundos.
     const tmpBase = join(getTempDir(), `soundcloud-${randomUUID()}`);
-    const produced = await ytDlpService.downloadAudioBest(url, tmpBase, {
-      deadlineMs: signal ? 60_000 : 45_000,
-      signal,
-      writeInfoJson: true
-    });
+    let produced;
+    try {
+      produced = await ytDlpService.downloadAudioBest(trackUrl, tmpBase, {
+        deadlineMs: signal ? 60_000 : 45_000,
+        signal,
+        writeInfoJson: true
+      });
+    } catch (error) {
+      if (error instanceof WarningError && error.statusCode === 502) {
+        throw new WarningError(
+          'Não foi possível obter esta faixa agora. Confira se ela é pública e tente novamente.',
+          502
+        );
+      }
+      throw error;
+    }
     const metadata = await this.readInfoJsonMetadata(`${tmpBase}.info.json`);
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
@@ -1393,6 +1413,29 @@ class BaseDownloaderService implements IDownloaderService {
         thumbnail: metadata.thumbnail
       }
     };
+  }
+
+  /** Link curto de compartilhamento: segue um salto validado até a faixa. */
+  private async resolveSoundCloudShortUrl(url: string): Promise<string> {
+    try {
+      const response = await fetchSafeUrl(url, {
+        method: 'HEAD',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        },
+        signal: AbortSignal.timeout(8_000)
+      }, { platform: 'soundcloud', maxRedirects: 0 });
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => undefined);
+      if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+        return validateSafeUrl(new URL(location, url).toString(), { platform: 'soundcloud' });
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      // Sem resolver aqui, o extrator ainda tenta o link curto.
+      return url;
+    }
+    return url;
   }
 
   /** Metadados reais gravados pela própria extração (sem segunda chamada). */
