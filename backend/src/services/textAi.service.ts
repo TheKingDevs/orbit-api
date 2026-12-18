@@ -7,6 +7,15 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 // IA de texto: cadeia de fontes gratuitas, sem depender de chave.
 //
 // Ordem da cadeia (a primeira que responder vence):
+// 0. Reserva rápida autenticada, quando há chave no ambiente: ela
+//    entra primeiro, não atrás das fontes anônimas. Em rede
+//    compartilhada o teto anônimo pode já nascer esgotado e as
+//    fontes sem chave consomem o orçamento da chamada antes de a
+//    reserva concluir — a primeira chamada após a subida falhava
+//    mesmo com chave válida configurada. Com chave, a resposta
+//    confiável e rápida é o caminho principal; as fontes sem chave
+//    viram reserva dela. Sem chave, nada muda: a cadeia começa nas
+//    fontes anônimas, como sempre.
 // 1. Fonte sem chave hospedada na Europa, que não usa o conteúdo
 //    enviado para treinar modelos. Só entram os modelos que o
 //    catálogo dela lista como gratuitos: os modelos pagos, sem
@@ -28,14 +37,10 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 //    por vez, espaçamento longo entre chamadas e teto diário por rede.
 //    Ela só entra se o espaço estiver livre neste instante — nunca
 //    forma fila nem segura a resposta esperando o espaçamento.
-// 3. Reservas autenticadas opcionais, só se houver chave no ambiente:
-//    primeiro a de ritmo diário generoso e resposta rápida, por último
-//    a de teto diário pequeno que conta também tentativas que falham.
-//    Elas só são chamadas quando as fontes sem chave falham ou a
-//    espera já passou do orçamento do perfil. Em rede compartilhada
-//    (saída de nuvem), o teto anônimo por rede é dividido com outros
-//    serviços e pode já estar esgotado: é a chave gratuita de reserva
-//    que torna a resposta confiável nesse ambiente.
+// 3. Reserva autenticada de teto diário pequeno, só se houver chave
+//    no ambiente: ela conta também tentativas que falham, então fica
+//    por último e só entra quando o resto falhou ou a espera já
+//    passou do orçamento do perfil.
 //
 // Nenhuma fonte que registre o conteúdo do usuário ou o use para
 // treino/melhoria entra como caminho padrão.
@@ -111,6 +116,14 @@ interface TextSource {
   extraBody?: Record<string, unknown>;
   /** Teto de saída próprio, quando menor que o do perfil. */
   maxOutputTokens?: number;
+  /** Prazo próprio da tentativa, quando diferente do estágio. */
+  attemptMs?: number;
+  /**
+   * Pausa de cota como reserva autenticada, mesmo entrando no
+   * estágio principal: limite dela não é a janela curta da fonte
+   * anônima, e repetir a cada minuto queimaria o teto diário.
+   */
+  reserveQuotaCooldown?: boolean;
 }
 
 function envKey(...names: string[]): string | undefined {
@@ -202,6 +215,30 @@ const KEYLESS_A_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/com
 
 function buildSources(profile: TextAiProfile): TextSource[] {
   const sources: TextSource[] = [];
+
+  // Reserva rápida autenticada primeiro quando há chave: atrás das
+  // fontes anônimas, ela só entrava depois do orçamento do perfil
+  // (9–11s) e a primeira chamada após a subida estourava o prazo
+  // com as fontes esgotadas, mesmo respondendo em menos de 1s
+  // quando finalmente era chamada. O prazo próprio dela continua o
+  // de reserva: se travar, a próxima fonte entra pelo hedge/falha
+  // sem segurar a chamada pelo prazo de modelo principal.
+  const fastReserve = fastReserveKey();
+  if (fastReserve) {
+    sources.push({
+      id: `fast-reserve:${FAST_RESERVE_MODELS[profile]}`,
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      model: FAST_RESERVE_MODELS[profile],
+      stage: 0,
+      apiKey: fastReserve,
+      attemptMs: PROFILE_TIMING[profile].reserveAttemptMs,
+      reserveQuotaCooldown: true,
+      extraBody: {
+        reasoning_effort: profile === 'equilibrado' ? 'medium' : 'low'
+      }
+    });
+  }
+
   const keyedKey = keylessAKey();
   if (keyedKey) {
     // Com chave, os mesmos modelos gratuitos entram autenticados
@@ -222,23 +259,6 @@ function buildSources(profile: TextAiProfile): TextSource[] {
       model,
       stage: 0 as const
     })));
-  }
-
-  // Reserva rápida autenticada entra antes da fonte escassa: com
-  // chave no ambiente ela responde em segundos e com teto diário
-  // generoso, enquanto a escassa é uma chamada a cada 45s por rede.
-  const fastReserve = fastReserveKey();
-  if (fastReserve) {
-    sources.push({
-      id: `fast-reserve:${FAST_RESERVE_MODELS[profile]}`,
-      url: 'https://api.groq.com/openai/v1/chat/completions',
-      model: FAST_RESERVE_MODELS[profile],
-      stage: 2,
-      apiKey: fastReserve,
-      extraBody: {
-        reasoning_effort: profile === 'equilibrado' ? 'medium' : 'low'
-      }
-    });
   }
 
   sources.push({
@@ -391,8 +411,9 @@ function cooldownFor(
   source: TextSource
 ): { ms: number; kind: CooldownKind } | undefined {
   if (failure.status === 429 || failure.status === 402) {
+    const isReserve = source.stage === 2 || source.reserveQuotaCooldown === true;
     const fallback =
-      source.stage === 2 ? RESERVE_QUOTA_COOLDOWN_MS
+      isReserve ? RESERVE_QUOTA_COOLDOWN_MS
       : source.stage === 1 ? KEYLESS_B_SPACING_MS
       : KEYLESS_A_WINDOW_MS;
     // O tempo informado pela primeira fonte tem dois regimes: espera
@@ -409,9 +430,9 @@ function cooldownFor(
       return { ms: POOL_EXHAUSTED_COOLDOWN_MS, kind: 'quota' };
     }
     const cap =
-      source.stage === 0 ? KEYLESS_A_WINDOW_MS + 5_000
-      : source.stage === 1 ? 60 * 60_000
-      : COOLDOWN_MAX_MS;
+      isReserve ? COOLDOWN_MAX_MS
+      : source.stage === 0 ? KEYLESS_A_WINDOW_MS + 5_000
+      : 60 * 60_000;
     return { ms: Math.min(failure.retryAfterMs ?? fallback, cap), kind: 'quota' };
   }
   if (failure.status === 401 || failure.status === 403) {
@@ -514,9 +535,18 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
 
   const allSources = buildSources(profile);
   const stageZero = allSources.filter(source => source.stage === 0);
-  const offset = stageZero.length > 0 ? primaryRotation % stageZero.length : 0;
+  // A reserva autenticada fica sempre na frente; a rotação do modelo
+  // inicial vale só para os modelos seguintes, cuja capacidade por
+  // minuto é a soma dos ritmos individuais.
+  const fastFirst = stageZero.filter(source => source.id.startsWith('fast-reserve:'));
+  const rotatable = stageZero.filter(source => !source.id.startsWith('fast-reserve:'));
+  const offset = rotatable.length > 0 ? primaryRotation % rotatable.length : 0;
   primaryRotation += 1;
-  const primaries = [...stageZero.slice(offset), ...stageZero.slice(0, offset)];
+  const primaries = [
+    ...fastFirst,
+    ...rotatable.slice(offset),
+    ...rotatable.slice(0, offset)
+  ];
   const fallbacks = allSources.filter(source => source.stage > 0);
 
   const controllers = new Map<string, AbortController>();
@@ -571,7 +601,9 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
     }
     const controller = new AbortController();
     controllers.set(source.id, controller);
-    const attemptMs = source.stage === 0 ? timing.primaryAttemptMs : timing.reserveAttemptMs;
+    const attemptMs =
+      source.attemptMs ??
+      (source.stage === 0 ? timing.primaryAttemptMs : timing.reserveAttemptMs);
     const budgetMs = Math.max(500, Math.min(attemptMs, deadline - Date.now()));
     let timedOut = false;
     const timer = setTimeout(() => {
