@@ -143,6 +143,50 @@ describe('IA de texto: cadeia primária e reserva', () => {
     expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(90);
   });
 
+  test('recusa de acesso em todas as fontes não vira erro de limite', async () => {
+    process.env.OPENCODE_APIKEY2 = 'chave-primaria-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
+    const seen = mockFetch(async () => new Response('forbidden', { status: 403 }));
+    const error = await askTextAi('Diga olá').catch((e: unknown) => e);
+    expect((error as Error).message).toContain('indisponível');
+    expect((error as Error).message).not.toContain('limite');
+    expect((error as { statusCode?: number }).statusCode).toBe(503);
+    // Com as fontes em pausa por acesso, a próxima chamada também não
+    // pode dizer que o limite foi atingido nem repetir a rede.
+    const callsAfterFirst = seen.length;
+    const second = await askTextAi('Outra pergunta').catch((e: unknown) => e);
+    expect((second as Error).message).not.toContain('limite');
+    expect((second as { statusCode?: number }).statusCode).toBe(503);
+    expect(seen.length).toBe(callsAfterFirst);
+  });
+
+  test('modelo fora da lista pausa e a reserva responde', async () => {
+    process.env.OPENCODE_APIKEY2 = 'chave-primaria-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
+    const seen = mockFetch(async call =>
+      call.model === 'openrouter/free'
+        ? chatResponse('resposta da reserva')
+        : new Response('model not found', { status: 404 }));
+    expect(await askTextAi('Primeira pergunta')).toBe('resposta da reserva');
+    const afterFirst = seen.length;
+    expect(await askTextAi('Segunda pergunta diferente')).toBe('resposta da reserva');
+    expect(seen.length).toBe(afterFirst + 1);
+    expect(seen[seen.length - 1].model).toBe('openrouter/free');
+  });
+
+  test('limite real misturado com recusa continua sendo erro de limite', async () => {
+    process.env.OPENCODE_APIKEY2 = 'chave-primaria-teste';
+    process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
+    mockFetch(async call =>
+      call.model === 'openrouter/free'
+        ? new Response('rate limited', { status: 429, headers: { 'retry-after': '45' } })
+        : new Response('forbidden', { status: 403 }));
+    const error = await askTextAi('Diga olá').catch((e: unknown) => e);
+    expect((error as Error).message).toContain('limite gratuito');
+    expect((error as { statusCode?: number }).statusCode).toBe(429);
+    expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(45);
+  });
+
   test('falha de rede em todas as fontes vira erro honesto, sem texto inventado', async () => {
     process.env.OPENROUTER_APIKEY = 'chave-reserva-teste';
     mockFetch(async () => { throw new Error('network down'); });

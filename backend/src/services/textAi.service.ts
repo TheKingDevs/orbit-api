@@ -18,8 +18,11 @@ import { readTextWithLimit } from '@utils/responseLimit.util';
 // - cache curto em memória e deduplicação de pedidos idênticos;
 // - fonte que responde limite entra em pausa respeitando o tempo de
 //   espera informado (com teto) e é pulada nas próximas chamadas;
-// - recusa de acesso (401/403) pausa a fonte por mais tempo: repetir a
-//   mesma chamada só geraria a mesma recusa;
+// - recusa de acesso (401/403) e modelo que saiu da lista gratuita
+//   (404/410) também pausam a fonte, mas não são limite de uso: o
+//   erro final só fala em limite quando alguma fonte respondeu limite
+//   de verdade. Misturar as causas fazia conta nova ver "limite
+//   atingido" por horas quando o problema era acesso/configuração;
 // - prazo total por chamada, repartido entre as fontes;
 // - se todas falharem, erro honesto (limite com tempo de espera real,
 //   indisponibilidade ou falta de configuração) — nunca texto inventado.
@@ -32,7 +35,16 @@ const MAX_RESPONSE_BYTES = 1024 * 1024;
 const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
 const COOLDOWN_MAX_MS = 6 * 60 * 60_000;
-const ACCESS_DENIED_COOLDOWN_MS = 6 * 60 * 60_000;
+// Recusa de acesso pausa por pouco tempo: se a chave for corrigida no
+// painel, a fonte volta a ser tentada sem esperar horas (o processo
+// não reinicia a cada ajuste de variável). Repetir a cada chamada só
+// geraria a mesma recusa e somaria latência.
+const ACCESS_DENIED_COOLDOWN_MS = 15 * 60_000;
+// Modelo fora da lista gratuita: pausa maior, a lista roda devagar.
+const MODEL_GONE_COOLDOWN_MS = 30 * 60_000;
+// Reserva sem tempo de espera informado: pausa maior para não queimar
+// o teto diário dela com tentativas repetidas a cada minuto.
+const RESERVE_QUOTA_COOLDOWN_MS = 5 * 60_000;
 
 interface TextSource {
   id: string;
@@ -235,15 +247,29 @@ async function askSource(
 }
 
 // Pausa por fonte após limite/recusa, para as próximas chamadas pularem
-// direto para a reserva em vez de repetir a falha e queimar cota.
-const cooldownUntil = new Map<string, number>();
+// direto para a reserva em vez de repetir a falha e queimar cota. O
+// motivo da pausa fica guardado: só pausa por limite conta como limite
+// no erro final.
+type CooldownKind = 'quota' | 'access' | 'gone';
+interface Cooldown { until: number; kind: CooldownKind }
+const cooldownUntil = new Map<string, Cooldown>();
 
-function cooldownMsFor(failure: SourceFailure): number | undefined {
+function cooldownFor(
+  failure: SourceFailure,
+  source: TextSource
+): { ms: number; kind: CooldownKind } | undefined {
   if (failure.status === 429 || failure.status === 402) {
-    return Math.min(failure.retryAfterMs ?? 60_000, COOLDOWN_MAX_MS);
+    const fallback = source.reserve ? RESERVE_QUOTA_COOLDOWN_MS : 60_000;
+    return { ms: Math.min(failure.retryAfterMs ?? fallback, COOLDOWN_MAX_MS), kind: 'quota' };
   }
   if (failure.status === 401 || failure.status === 403) {
-    return Math.min(failure.retryAfterMs ?? ACCESS_DENIED_COOLDOWN_MS, COOLDOWN_MAX_MS);
+    return {
+      ms: Math.min(failure.retryAfterMs ?? ACCESS_DENIED_COOLDOWN_MS, COOLDOWN_MAX_MS),
+      kind: 'access'
+    };
+  }
+  if (failure.status === 404 || failure.status === 410) {
+    return { ms: MODEL_GONE_COOLDOWN_MS, kind: 'gone' };
   }
   return undefined;
 }
@@ -282,6 +308,7 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   const startedAt = Date.now();
   const deadline = startedAt + textAiDeadlineMs(profile);
   let sawQuotaLimit = false;
+  let sawAccessProblem = false;
   let earliestRetryMs: number | undefined;
 
   const noteQuota = (retryMs: number | undefined) => {
@@ -292,9 +319,10 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
   };
 
   const available = allSources.filter(source => {
-    const until = cooldownUntil.get(source.id) ?? 0;
-    if (until > Date.now()) {
-      noteQuota(until - Date.now());
+    const cooldown = cooldownUntil.get(source.id);
+    if (cooldown && cooldown.until > Date.now()) {
+      if (cooldown.kind === 'quota') noteQuota(cooldown.until - Date.now());
+      else sawAccessProblem = true;
       return false;
     }
     return true;
@@ -383,9 +411,12 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       if (outcome.abortedByUs) continue;
 
       const failure = outcome.failure ?? new SourceFailure(undefined, undefined);
-      const pause = cooldownMsFor(failure);
-      if (pause) cooldownUntil.set(outcome.source.id, Date.now() + pause);
-      if (failure.status === 429 || failure.status === 402) noteQuota(pause);
+      const pause = cooldownFor(failure, outcome.source);
+      if (pause) {
+        cooldownUntil.set(outcome.source.id, { until: Date.now() + pause.ms, kind: pause.kind });
+        if (pause.kind === 'quota') noteQuota(pause.ms);
+        else sawAccessProblem = true;
+      }
       Logger.warning(
         `Fonte de IA de texto indisponível (HTTP ${failure.status ?? 'rede'}); tentando a próxima.`,
         'IA'
@@ -410,6 +441,11 @@ async function askThroughChain(prompt: string, profile: TextAiProfile): Promise<
       'O limite gratuito da IA de texto foi atingido. Tente novamente mais tarde.',
       retrySeconds
     );
+  }
+  if (sawAccessProblem) {
+    // Acesso recusado ou modelo fora da lista: não é limite do usuário
+    // nem da conta dele. Mensagem simples, sem expor a fonte interna.
+    throw new DangerError('A IA de texto está indisponível no momento. Tente novamente mais tarde.', 503);
   }
   throw new DangerError('O serviço de IA está indisponível no momento.', 502);
 }
