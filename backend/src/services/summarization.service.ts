@@ -2,7 +2,7 @@ import { InvalidParameterError } from '@errors/index';
 import type { ISummarizationService } from '@interface/ISummarization';
 import type { SummarizeOptions } from '@apptypes/ai.type';
 import { Semaphore } from '@utils/semaphore.util';
-import { cleanDanglingEnding, detectSummaryLanguage, splitSentences, summarizeLocally } from '@services/localSummary.service';
+import { cleanDanglingEnding, detectSummaryLanguage, sentenceLooksComplete, splitSentences, summarizeLocally } from '@services/localSummary.service';
 import { askTextAi } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
 
@@ -23,7 +23,7 @@ const TARGET_CHUNK_CHARS = 10_000;
 // Versão da estratégia de resumo na chave do cache da IA: mudar
 // prompt/validação invalida respostas guardadas na hora, sem esperar
 // o TTL de 5 minutos nem reinício do processo após o deploy.
-const SUMMARY_CACHE_VERSION = 'resumo-v4';
+const SUMMARY_CACHE_VERSION = 'resumo-v5';
 
 // Orçamento de palavras do resumo em relação à fonte. Sem número
 // concreto no prompt, o modelo devolvia texto do tamanho da abertura
@@ -195,35 +195,41 @@ async function ask(prompt: string, profile: 'resumo' | 'rapido' = 'resumo'): Pro
 }
 
 /**
- * Frase final incompleta (resposta cortada no teto de saída) não é
- * entregue: fica só até a última frase completa, quando ela cobre a
- * maior parte do resumo; senão o candidato é rejeitado.
+ * Frase final incompleta (resposta cortada no teto de saída ou
+ * fragmento pontuado pelo modelo) não é entregue: sai a última
+ * frase e fica o que está completo, quando isso cobre a maior parte
+ * do resumo; senão o candidato é rejeitado e cai para o resumo do
+ * servidor. Ponto final nunca é fabricado em cima de corte
+ * ("...so that passengers can" não vira "...passengers can.").
  */
 export function trimIncompleteEnding(summary: string): string | undefined {
   const clean = summary.trim();
-  // Reticências no fim são corte, não fechamento.
-  if (!/(\.\.\.|…)$/.test(clean) && /[.!?]["')\]]?$/.test(clean)) return clean;
-  const lastEnd = Math.max(
-    clean.lastIndexOf('. '),
-    clean.lastIndexOf('! '),
-    clean.lastIndexOf('? ')
-  );
-  if (lastEnd > clean.length * 0.4) return clean.slice(0, lastEnd + 1).trim();
-  const cleaned = cleanDanglingEnding(clean);
-  return cleaned.length >= clean.length * 0.8 && countWords(cleaned) >= 6
-    ? `${cleaned}.`
-    : undefined;
+  if (!clean) return undefined;
+  // Texto longo sem pontuação é corte, não resumo: dividir em
+  // trechos e pontuar cada um fabricaria frases.
+  if (clean.length > 300 && (clean.match(/[.!?…]/g) ?? []).length < 2) {
+    return undefined;
+  }
+  const sentences = splitSentences(clean);
+  if (sentences.length === 0) return undefined;
+  const originalCount = sentences.length;
+  while (
+    sentences.length > 1 &&
+    !sentenceLooksComplete(sentences[sentences.length - 1])
+  ) {
+    sentences.pop();
+  }
+  if (!sentenceLooksComplete(sentences[sentences.length - 1])) {
+    return undefined;
+  }
+  const joined = sentences.join(' ').trim();
+  // Aproveitar só o começo de um resumo cortado perde o fim do
+  // conteúdo: abaixo disso o candidato é rejeitado inteiro.
+  if (sentences.length < originalCount && joined.length <= clean.length * 0.4) {
+    return undefined;
+  }
+  return /[.!?]["')\]]?$/.test(joined) ? joined : `${joined}.`;
 }
-
-const FRAGMENT_STARTERS = new Set([
-  'se', 'quando', 'enquanto', 'porque', 'como', 'embora', 'caso',
-  'when', 'while', 'if', 'because', 'although', 'since', 'unless',
-  'com', 'para', 'por', 'pelo', 'pela', 'de', 'do', 'da', 'em', 'no',
-  'na', 'ao', 'sobre', 'entre', 'após', 'antes', 'durante', 'até',
-  'sem', 'based', 'with', 'for', 'from', 'in', 'on', 'at', 'by',
-  'about', 'after', 'before', 'during', 'into', 'over', 'under'
-]);
-const RELATIVE_STARTERS = new Set(['que', 'which', 'who', 'whom', 'onde', 'where']);
 
 /**
  * Resumo bem formado: frases completas, sem fragmento solto, sem
@@ -257,26 +263,14 @@ export function isWellFormedSummary(summary: string): boolean {
   for (const sentence of sentences) {
     const words = sentence.split(/\s+/).filter(Boolean);
     if (words.length < 3) return false;
+    // Frase sem verbo finito, subordinada/relativa sem oração
+    // principal ou cauda pendurada é corte, em qualquer idioma
+    // ("A larger waiting hall and access to every platform.",
+    // "Traders who have worked in the hall for decades.",
+    // "Os médicos afirmaram que o setor atual.").
+    if (!sentenceLooksComplete(sentence)) return false;
     // Frase começando minúscula é pedaço cortado da anterior.
     if (/^[a-zà-ÿ]/.test(sentence)) return false;
-    const first = (words[0] ?? '').toLowerCase().replace(/[^\p{L}]/gu, '');
-    if (RELATIVE_STARTERS.has(first)) return false;
-    // Subordinada/preposição sem a oração principal depois da
-    // vírgula é fragmento ("Se as mudas vingarem.").
-    if (FRAGMENT_STARTERS.has(first) && !sentence.includes(',')) return false;
-    // Infinitivo/gerúndio abrindo sem vírgula: falta o sujeito
-    // ("Retomar a coleta de caranguejos em três anos.").
-    const second = (words[1] ?? '').toLowerCase();
-    if (
-      /^[\p{L}]{3,}(ar|er|ir)$/u.test(first) &&
-      !['de', 'do', 'da', 'em', 'no', 'na'].includes(second) &&
-      !sentence.includes(',')
-    ) {
-      return false;
-    }
-    if (/(ando|endo|indo|ing)$/.test(first) && first.length > 5 && !sentence.includes(',')) {
-      return false;
-    }
     // Cauda pendurada antes do ponto final é corte no meio da ideia.
     const body = sentence.replace(/[.!?]+$/, '').trim();
     if (cleanDanglingEnding(body) !== body) return false;
@@ -330,6 +324,27 @@ export interface DetailedSummary {
   summary: string;
   /** Idioma real do resumo entregue (nunca o pedido, se não foi atendido). */
   language: 'pt' | 'en' | 'auto';
+}
+
+/**
+ * Última conferência do resumo do servidor: ele já nasce reparado,
+ * mas frase incompleta que ainda assim apareça sai do resultado em
+ * vez de ser entregue. Sem nenhuma frase completa (fonte que ela
+ * mesma é fragmento), devolve o resumo como está.
+ */
+function wellFormedLocalSummary(text: string, options: SummarizeOptions): string {
+  const summary = summarizeLocally(text, options);
+  if (isWellFormedSummary(summary)) return summary;
+  const lines = summary.split('\n').filter(Boolean);
+  const kept = lines.flatMap(line => {
+    const bullet = /^\s*[-•*]\s+/.test(line);
+    return splitSentences(line.replace(/^\s*[-•*]\s+/, ''))
+      .filter(sentence => sentenceLooksComplete(sentence))
+      .map(sentence => (bullet ? `- ${sentence}` : sentence));
+  });
+  return kept.length > 0
+    ? kept.join(options.style === 'bullets' ? '\n' : ' ')
+    : summary;
 }
 
 class SummarizationServiceImpl implements ISummarizationService {
@@ -399,7 +414,8 @@ class SummarizationServiceImpl implements ISummarizationService {
         ) {
           return undefined;
         }
-        return normalizeFormat(complete, options);
+        const formatted = normalizeFormat(complete, options);
+        return isWellFormedSummary(formatted) ? formatted : undefined;
       };
       // Uma nova tentativa corrigindo o desvio (idioma/tamanho), em
       // outro perfil; persistindo, cai para o resumo do servidor com
@@ -450,7 +466,7 @@ class SummarizationServiceImpl implements ISummarizationService {
         'IA'
       );
       return {
-        summary: summarizeLocally(text, options),
+        summary: wellFormedLocalSummary(text, options),
         language: sourceLanguage === 'pt' || sourceLanguage === 'en'
           ? sourceLanguage
           : detectSummaryLanguage(text)

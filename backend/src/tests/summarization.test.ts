@@ -324,7 +324,7 @@ describe('tamanhos e idioma do resumo', () => {
   test('frase final incompleta da IA é cortada ou rejeitada', () => {
     expect(trimIncompleteEnding('O plano reduz o trânsito no centro. Os corredores de ônibus começam em'))
       .toBe('O plano reduz o trânsito no centro.');
-    expect(trimIncompleteEnding('Resumo completo e fechado.')).toBe('Resumo completo e fechado.');
+    expect(trimIncompleteEnding('O resumo está completo e fechado.')).toBe('O resumo está completo e fechado.');
     expect(trimIncompleteEnding('começo cortado no meio da')).toBeUndefined();
   });
 
@@ -469,5 +469,136 @@ describe('resumo bem formado, sem fragmentos', () => {
     expect(summary).not.toContain('inteiro e no');
     expect(isWellFormedSummary(summary)).toBe(true);
     expect(summary).toContain('manguezais');
+  });
+});
+
+describe('frase cortada em inglês não é entregue', () => {
+  const EN_NEW = [
+    'The coastal town of Marhaven announced on Monday that its aging ferry terminal will be rebuilt over the next eighteen months, with a larger waiting hall and step-free access to every platform.',
+    'Ferry operators said the current terminal, built in 1974, can no longer handle the summer crowds that arrive for the island routes.',
+    'During the construction, passengers will use a temporary pavilion beside the harbour office, where tickets will be sold from portable counters.',
+    'Local shopkeepers worried that the works would block the promenade and drive away visitors during the busiest weekends of the year.',
+    'The mayor promised that at least half of the promenade will remain open at all times and that noisy work will stop before the evening sailings.',
+    'Engineers will raise the quay by forty centimetres because winter storms have flooded the terminal three times in the past five years.',
+    'The new building will include solar panels on the roof, a small cafe run by a local cooperative and lockers for cyclists arriving from the coastal path.',
+    'Funding comes from a national transport grant that covers most of the cost, while the town council will pay for the landscaping around the harbour.',
+    'Residents will be able to follow the progress of the works through monthly reports published on the town website.',
+    'The rebuilt terminal is scheduled to open in June 2028, in time for the sailing festival that brings thousands of visitors to Marhaven every summer.'
+  ].join(' ');
+
+  const PT_NEW = [
+    'A cidade costeira de Maré Alta anunciou na segunda-feira que o terminal de balsas, já antigo, será reconstruído nos próximos dezoito meses, com um saguão de espera maior e acesso sem degraus a todas as plataformas.',
+    'As empresas de balsas afirmaram que o terminal atual, construído em 1974, não consegue mais atender às multidões do verão que chegam para as rotas das ilhas.',
+    'Durante a obra, os passageiros usarão um pavilhão temporário ao lado do escritório do porto, onde as passagens serão vendidas em balcões portáteis.',
+    'Comerciantes locais temiam que a obra bloqueasse o calçadão e afastasse os visitantes nos fins de semana mais movimentados do ano.',
+    'A prefeita prometeu que pelo menos metade do calçadão ficará aberta o tempo todo e que o trabalho barulhento parará antes das travessias da noite.',
+    'Os engenheiros elevarão o cais em quarenta centímetros porque as tempestades de inverno alagaram o terminal três vezes nos últimos cinco anos.',
+    'O prédio novo terá painéis solares no telhado, um pequeno café administrado por uma cooperativa local e armários para ciclistas que chegam pela ciclovia costeira.',
+    'O financiamento vem de um fundo nacional de transporte que cobre a maior parte do custo, enquanto a prefeitura pagará pelo paisagismo ao redor do porto.',
+    'Os moradores poderão acompanhar o andamento da obra por relatórios mensais publicados no site da cidade.',
+    'O terminal reconstruído deve abrir em junho de 2028, a tempo do festival de vela que traz milhares de visitantes a Maré Alta todos os verões.'
+  ].join(' ');
+
+  test('resumo do servidor em inglês: frases completas e cobertura nos três tamanhos', () => {
+    const summaries = (['short', 'medium', 'detailed'] as const).map(length =>
+      summarizeLocally(EN_NEW, { language: 'en', style: 'paragraph', length })
+    );
+    for (const summary of summaries) {
+      expect(isWellFormedSummary(summary)).toBe(true);
+      expect(summary.toLowerCase()).toContain('terminal');
+      expect(summary).toContain('June 2028');
+      expect(summary).not.toContain('. A small cafe run by');
+      expect(summary).not.toMatch(/\b(can|will|than|around|by|for)\.$/);
+    }
+    expect(summaries[1]).toMatch(/landscaping|harbour|promenade/);
+    expect(summaries[2]).toMatch(/cafe|cyclists|residents/i);
+    expect(summaries[1].length).toBeGreaterThan(summaries[0].length);
+    expect(summaries[2].length).toBeGreaterThan(summaries[1].length);
+    const bullets = summarizeLocally(EN_NEW, { language: 'en', style: 'bullets', length: 'detailed' });
+    expect(isWellFormedSummary(bullets)).toBe(true);
+    expect(bullets.split('\n').every(line => line.startsWith('- '))).toBe(true);
+  });
+
+  test('resumo do servidor em português: frases completas e cobertura nos três tamanhos', () => {
+    const summaries = (['short', 'medium', 'detailed'] as const).map(length =>
+      summarizeLocally(PT_NEW, { language: 'pt', style: 'paragraph', length })
+    );
+    for (const summary of summaries) {
+      expect(isWellFormedSummary(summary)).toBe(true);
+      expect(summary.toLowerCase()).toContain('terminal');
+      expect(summary).toContain('junho de 2028');
+      expect(summary).not.toContain('que o terminal de balsas, já antigo.');
+    }
+    expect(summaries[1]).toMatch(/financiamento|engenheiros|calçadão/);
+    expect(summaries[2]).toMatch(/saguão|moradores|painéis/);
+    expect(summaries[1].length).toBeGreaterThan(summaries[0].length);
+    expect(summaries[2].length).toBeGreaterThan(summaries[1].length);
+    const bullets = summarizeLocally(PT_NEW, { language: 'pt', style: 'bullets', length: 'detailed' });
+    expect(isWellFormedSummary(bullets)).toBe(true);
+  });
+
+  test('validação rejeita fragmento em inglês e aceita frase completa difícil', () => {
+    const fragments = [
+      'A larger waiting hall and step-free access to every platform.',
+      'A small cafe run by a local cooperative, lockers for cyclists arriving from the coastal path.',
+      'Traders who have worked in the hall for decades.',
+      'The roof, which has leaked during heavy rain for years.',
+      'While the town council will pay for the landscaping around the harbour.',
+      'Covering most of the cost, the national transport grant, together with council funding for the landscaping.',
+      'The new terminal will be more accessible than.',
+      'Passengers will use a temporary pavilion so that they can.',
+      'Os médicos afirmaram que o setor atual.',
+      'Um fundo que cobre a maior parte do custo.'
+    ];
+    for (const fragment of fragments) {
+      expect(isWellFormedSummary(fragment)).toBe(false);
+    }
+    const complete = [
+      'Based on the attendance figures, the council will decide in December.',
+      'When evening visits rose, students studied longer at the library.',
+      'Building new homes will help families in the region.',
+      'In June the rebuilt terminal will open for the sailing festival.',
+      'Traders who have worked in the hall for decades celebrated the decision.',
+      'A construção será financiada por um fundo que cobre a maior parte do custo.',
+      'Na verdade ficou bem melhor porque as mesas são compartilhadas.'
+    ];
+    for (const sentence of complete) {
+      expect(isWellFormedSummary(sentence)).toBe(true);
+    }
+  });
+
+  test('corte sem pontuação não ganha ponto fabricado; fragmento final sai', () => {
+    expect(trimIncompleteEnding(
+      'The town will rebuild its ferry terminal over eighteen months so that passengers can'
+    )).toBeUndefined();
+    expect(trimIncompleteEnding(
+      'Tickets will be sold from portable'
+    )).toBeUndefined();
+    expect(trimIncompleteEnding(
+      'The town will rebuild its ferry terminal over the next eighteen months. A larger waiting hall and step-free access to every platform.'
+    )).toBe('The town will rebuild its ferry terminal over the next eighteen months.');
+  });
+
+  test('IA cortando o curto e o detalhado em inglês cai para o resumo do servidor completo', async () => {
+    const cut: Record<string, string> = {
+      short: 'A larger waiting hall and step-free access to every platform, with solar panels and a cafe run by',
+      detailed: 'The town will rebuild its ferry terminal over the next eighteen months so that passengers can'
+    };
+    for (const length of ['short', 'detailed'] as const) {
+      resetTextAiStateForTests();
+      globalThis.fetch = (async () =>
+        Response.json({
+          choices: [{ message: { content: cut[length] } }]
+        })) as unknown as typeof fetch;
+      const result = await SummarizationService.summarizeDetailed(EN_NEW, {
+        language: 'en', style: 'paragraph', length
+      });
+      expect(result.language).toBe('en');
+      expect(isWellFormedSummary(result.summary)).toBe(true);
+      expect(result.summary.toLowerCase()).toContain('terminal');
+      expect(result.summary).toContain('June 2028');
+      expect(result.summary).not.toContain('passengers can');
+      expect(result.summary).not.toMatch(/cafe run by\.?$/);
+    }
   });
 });
