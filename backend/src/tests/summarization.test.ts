@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { SummarizationService, summaryLanguageMatches, trimIncompleteEnding } from '@services/summarization.service';
+import { coversEnding, isWellFormedSummary, SummarizationService, summaryLanguageMatches, trimIncompleteEnding } from '@services/summarization.service';
 import { summarizeLocally } from '@services/localSummary.service';
 import { resetTextAiStateForTests } from '@services/textAi.service';
 
@@ -195,7 +195,7 @@ describe('transcrição curta resume de verdade', () => {
     expect(summary).not.toContain('Well');
     expect(summary).toContain('Westminster Abbey');
     expect(summary).toMatch(/heart of the Abbey|Anglo-Saxon/);
-    expect(summary).toContain('Rebuilt the Abbey');
+    expect(summary).toMatch(/rebuilt the Abbey/i);
   });
 
   test('curto e detalhado também comprimem; detalhado traz nome e datas', () => {
@@ -206,7 +206,7 @@ describe('transcrição curta resume de verdade', () => {
       language: 'auto', style: 'paragraph', length: 'detailed'
     });
     expect(short.length).toBeLessThan(SAMPLE.length * 0.42);
-    expect(short).toContain('Rebuilt the Abbey');
+    expect(short).toMatch(/rebuilt the Abbey/i);
     expect(detailed.length).toBeLessThan(SAMPLE.length * 0.72);
     expect(detailed.length).toBeGreaterThan(short.length);
     expect(detailed).toContain('John Hall');
@@ -221,7 +221,7 @@ describe('transcrição curta resume de verdade', () => {
     expect(lines.length).toBeGreaterThanOrEqual(2);
     expect(lines.every(line => line.startsWith('- '))).toBe(true);
     expect(summary.length).toBeLessThan(SAMPLE.length * 0.65);
-    expect(summary).toContain('Rebuilt the Abbey');
+    expect(summary).toMatch(/rebuilt the Abbey/i);
   });
 
   test('poucas frases nunca voltam inteiras, em nenhum tamanho', () => {
@@ -254,7 +254,7 @@ describe('transcrição curta resume de verdade', () => {
     );
     expect(SAMPLE.startsWith(summary)).toBe(false);
     expect(summary.length).toBeLessThan(SAMPLE.length * 0.58);
-    expect(summary).toContain('Rebuilt the Abbey');
+    expect(summary).toMatch(/rebuilt the Abbey/i);
   });
 
   test('IA devolvendo texto longo demais também cai para o resumo do servidor', async () => {
@@ -366,5 +366,108 @@ describe('tamanhos e idioma do resumo', () => {
     // de repetir o 'en' pedido como se tivesse traduzido.
     expect(result.language).toBe('pt');
     expect(result.summary.toLowerCase()).toContain('mobilidade');
+  });
+});
+
+describe('resumo bem formado, sem fragmentos', () => {
+  const PT = [
+    'A cooperativa de pescadores do litoral norte anunciou nesta semana um programa para recuperar os manguezais da região, que perderam quase metade da área original nas últimas três décadas por causa da ocupação irregular e do despejo de esgoto sem tratamento.',
+    'O programa prevê o plantio de mudas de mangue vermelho em quarenta hectares, a remoção de entulho das margens e a instalação de barreiras para conter o lixo que chega com a maré.',
+    'Biólogos da universidade estadual vão acompanhar a qualidade da água e contar as espécies de caranguejos e peixes jovens que voltarem a usar o manguezal como berçário.',
+    'Os pescadores mais antigos dizem que, quando o mangue estava inteiro, a pesca de camarão rendia o dobro e sustentava as famílias durante todo o ano.',
+    'A prefeitura prometeu fiscalizar novas construções na área e multar quem despejar esgoto no rio, mas moradores cobram um cronograma público de fiscalização.',
+    'O financiamento inicial vem de um fundo estadual de meio ambiente e cobre dois anos de trabalho, incluindo o pagamento de vinte moradores contratados para o plantio.',
+    'Se as mudas vingarem, a cooperativa espera retomar a coleta sustentável de caranguejos em três anos e criar um roteiro de visitas guiadas para escolas da região.',
+    'A primeira avaliação dos resultados será publicada em novembro do próximo ano, com dados de sobrevivência das mudas e da qualidade da água.'
+  ].join(' ');
+
+  const EN = [
+    'The city library system will extend opening hours at twelve branches starting next spring, after a year-long pilot showed that evening visits rose by almost forty percent.',
+    'Librarians reported that students used the extra hours to study for exams, while parents attended free computer classes held after dinner.',
+    'The expansion will be paid for with a grant from a regional foundation, which also covers new lighting and security staff for the late shifts.',
+    'Some residents worried that longer hours would bring noise to quiet streets, but the pilot recorded no increase in complaints.',
+    'The library director said the busiest branches will stay open until ten at night on weekdays, and Sunday hours will return for the first time since the budget cuts.',
+    'A final decision on permanent funding will be made by the city council in December, based on attendance figures from the first six months.'
+  ].join(' ');
+
+  const TRANSCRIPT =
+    'então pessoal hoje eu quero contar como foi a mudança do escritório porque a gente saiu daquele prédio antigo no centro e foi para um espaço menor perto da estação e no começo todo mundo achou que ia ficar apertado mas na verdade ficou bem melhor porque as mesas são compartilhadas e a gente conversa mais durante o dia e também o aluguel caiu quase pela metade o que ajudou muito no caixa da empresa e aí a gente conseguiu contratar uma pessoa nova para o atendimento e comprar computadores melhores para todo mundo e o único problema até agora foi o barulho da obra no prédio do lado que começa cedo e atrapalha as ligações com os clientes mas o síndico prometeu que a obra termina no mês que vem e depois disso a ideia é abrir o escritório para receber os clientes pessoalmente duas vezes por semana';
+
+  test('resumo local em português não entrega cláusula solta como frase', () => {
+    for (const length of ['short', 'medium', 'detailed'] as const) {
+      const summary = summarizeLocally(PT, { language: 'pt', style: 'paragraph', length });
+      expect(summary).not.toContain('Se as mudas vingarem.');
+      expect(summary).not.toContain('Multar quem despejar');
+      expect(summary).not.toContain('Cobre dois anos de trabalho.');
+      expect(summary).not.toContain('Com dados de sobrevivência');
+      expect(summary).not.toContain('dizem.');
+      expect(isWellFormedSummary(summary)).toBe(true);
+    }
+    const medium = summarizeLocally(PT, { language: 'pt', style: 'paragraph', length: 'medium' });
+    const detailed = summarizeLocally(PT, { language: 'pt', style: 'paragraph', length: 'detailed' });
+    const short = summarizeLocally(PT, { language: 'pt', style: 'paragraph', length: 'short' });
+    expect(medium.length).toBeGreaterThan(short.length);
+    expect(detailed.length).toBeGreaterThan(medium.length);
+    expect(medium).toContain('manguezais');
+    expect(detailed).toContain('novembro');
+  });
+
+  test('resumo local em inglês não entrega subordinada solta', () => {
+    for (const length of ['short', 'medium', 'detailed'] as const) {
+      const summary = summarizeLocally(EN, { language: 'en', style: 'paragraph', length });
+      expect(summary).not.toContain('Which also covers');
+      expect(summary).not.toContain('While parents attended');
+      expect(summary).not.toContain('Based on attendance');
+      expect(isWellFormedSummary(summary)).toBe(true);
+    }
+    const detailed = summarizeLocally(EN, { language: 'en', style: 'paragraph', length: 'detailed' });
+    expect(detailed).toContain('library');
+    expect(detailed.length).toBeLessThan(EN.length);
+  });
+
+  test('transcrição sem pontuação resume em trechos completos, com começo e fim', () => {
+    for (const length of ['short', 'medium', 'detailed'] as const) {
+      const summary = summarizeLocally(TRANSCRIPT, { language: 'pt', style: 'paragraph', length });
+      expect(summary).not.toContain('Centro e foi para');
+      expect(summary.endsWith('.')).toBe(true);
+      expect(summary.length).toBeLessThan(TRANSCRIPT.length);
+    }
+    const medium = summarizeLocally(TRANSCRIPT, { language: 'pt', style: 'paragraph', length: 'medium' });
+    expect(medium).toContain('mudança do escritório');
+    expect(medium).toMatch(/clientes|obra|síndico/);
+  });
+
+  test('validação rejeita fragmento, repetição, palavra-chave e cauda pendurada', () => {
+    expect(isWellFormedSummary('O programa recupera manguezais do litoral. Plantio de mudas nas margens durante o dia inteiro e no.')).toBe(false);
+    expect(isWellFormedSummary('Se as mudas vingarem. A cooperativa espera retomar a coleta em três anos.')).toBe(false);
+    expect(isWellFormedSummary('manguezais, mudas, hectares, caranguejos, peixes, berçário, camarão, fiscalização, novembro.')).toBe(false);
+    expect(isWellFormedSummary('A cooperativa anunciou o programa de recuperação dos manguezais. A cooperativa anunciou o programa de recuperação dos manguezais.')).toBe(false);
+    expect(isWellFormedSummary('que perderam quase metade da área original por causa da ocupação irregular.')).toBe(false);
+    expect(isWellFormedSummary('Retomar a coleta sustentável de caranguejos em três anos.')).toBe(false);
+    expect(isWellFormedSummary('A cooperativa vai recuperar os manguezais com plantio de mudas. Se as mudas vingarem, a coleta de caranguejos volta em três anos.')).toBe(true);
+    expect(isWellFormedSummary('Em novembro, a primeira avaliação dos resultados será publicada para os moradores.')).toBe(true);
+  });
+
+  test('reticências no fim são corte, não fechamento', () => {
+    expect(trimIncompleteEnding('O plano reduz o trânsito no centro. Os corredores começam em...'))
+      .toBe('O plano reduz o trânsito no centro.');
+  });
+
+  test('cobertura do fim: resumo só do começo é reprovado', () => {
+    expect(coversEnding('A cooperativa anunciou um programa para recuperar os manguezais da região com plantio de mudas.', PT)).toBe(false);
+    expect(coversEnding('A cooperativa vai recuperar os manguezais e a primeira avaliação sai em novembro.', PT)).toBe(true);
+  });
+
+  test('IA entregando fragmento cai para o resumo do servidor bem formado', async () => {
+    globalThis.fetch = (async () =>
+      Response.json({
+        choices: [{ message: { content: 'O programa recupera manguezais do litoral. Plantio de mudas e remoção de entulho nas margens durante o dia inteiro e no.' } }]
+      })) as unknown as typeof fetch;
+    const summary = await SummarizationService.summarize(PT, {
+      language: 'pt', style: 'paragraph', length: 'medium'
+    });
+    expect(summary).not.toContain('inteiro e no');
+    expect(isWellFormedSummary(summary)).toBe(true);
+    expect(summary).toContain('manguezais');
   });
 });

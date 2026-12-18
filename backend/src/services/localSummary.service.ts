@@ -182,20 +182,29 @@ function scoreSentences(sentences: string[]): ScoredSentence[] {
   });
 }
 
-function targetCount(total: number, options: SummarizeOptions): number {
+function targetCount(total: number, options: SummarizeOptions, sentenceCount = total): number {
   // Sem piso que engula a fonte: numa transcrição curta, pedir 3 ou 4
   // frases de um total de 5 ou 6 devolvia quase o texto inteiro,
   // palavra por palavra. A quantidade cresce com o conteúdo e o teto
   // relativo abaixo garante a compressão mesmo quando todas as
   // unidades entram (fonte de 2 ou 3 frases).
   if (options.length === 'short') return Math.min(total, 2);
-  const medium = Math.min(total, Math.max(3, Math.ceil(total * 0.35)));
+  // Teto pelo número de frases: unidade aqui pode ser cláusula, e
+  // pedir 35% das cláusulas de um texto de 8 frases devolvia 8
+  // fragmentos soltos em vez de 4 ou 5 frases completas.
+  const mediumCap = Math.max(3, Math.ceil(sentenceCount * 0.65));
+  const medium = Math.min(total, mediumCap, Math.max(3, Math.ceil(total * 0.35)));
   if (options.length === 'medium') return medium;
   // Detalhado precisa diferir do equilibrado de verdade: com poucos
   // trechos, os dois pediam a mesma quantidade e devolviam o mesmo
   // resumo. Havendo trecho sobrando, o detalhado leva ao menos um a
   // mais (o teto relativo abaixo ainda garante a compressão).
-  return Math.min(total, Math.max(medium + (total >= 5 ? 1 : 0), Math.ceil(total * 0.55)));
+  const detailedCap = Math.max(medium + 1, Math.ceil(sentenceCount * 0.95));
+  return Math.min(
+    total,
+    detailedCap,
+    Math.max(medium + (total >= 5 ? 1 : 0), Math.ceil(total * 0.55))
+  );
 }
 
 const MAX_SUMMARY_CHARS: Record<SummarizeOptions['length'], number> = {
@@ -223,6 +232,74 @@ interface SummaryUnit {
   text: string;
   /** Frase de origem: cláusulas vizinhas da mesma frase se juntam. */
   sentence: number;
+  /** Cláusula que sozinha não é frase completa (subordinada, infinitivo...). */
+  fragment: boolean;
+  /** Fragmento verbal com conteúdo (predicado sem sujeito): juntável. */
+  verbFragment?: boolean;
+}
+
+// Inícios que denunciam cláusula dependente: selecionada sozinha, ela
+// vira fragmento com ponto final ("Se as mudas vingarem.", "Com dados
+// de sobrevivência...", "Which also covers new lighting.").
+const FRAGMENT_STARTERS = new Set([
+  'se', 'quando', 'enquanto', 'porque', 'como', 'embora', 'caso', 'conforme',
+  'que', 'which', 'who', 'whom', 'onde', 'where', 'when', 'while', 'if',
+  'because', 'although', 'since', 'unless', 'until',
+  'com', 'para', 'por', 'pelo', 'pela', 'de', 'do', 'da', 'dos', 'das',
+  'em', 'no', 'na', 'nos', 'nas', 'ao', 'aos', 'à', 'às', 'sobre', 'entre',
+  'após', 'antes', 'durante', 'até', 'sem', 'based', 'with', 'for', 'from',
+  'in', 'on', 'at', 'by', 'about', 'after', 'before', 'during', 'into',
+  'over', 'under', 'between', 'beside', 'to'
+]);
+
+/**
+ * A cláusula, sozinha, lê como frase completa? Subordinada, relativa,
+ * sintagma preposicional, infinitivo/gerúndio inicial e verbo sem
+ * sujeito vindo do meio da frase são fragmentos: podem entrar se o
+ * segmento não tiver nada melhor, mas perdem para qualquer cláusula
+ * completa do mesmo trecho.
+ */
+function fragmentKind(text: string, clauseIndex: number): 'subordinate' | 'verb' | undefined {
+  const clean = text.trim();
+  // "which for me is the very heart..." vira sintagma nominal legível
+  // na formatação; não é fragmento.
+  if (/^(which|que)\s+(for me|para mim)\s+(is|é)\s+/i.test(clean)) return undefined;
+  const words = clean.split(/\s+/);
+  const first = (words[0] ?? '').toLowerCase().replace(/[^\p{L}]/gu, '');
+  // Terminar em palavra pendurada é corte no meio da ideia
+  // ("Os pescadores mais antigos dizem que").
+  const last = (words[words.length - 1] ?? '').toLowerCase().replace(/[^\p{L}]/gu, '');
+  if (['que', 'e', 'mas', 'de', 'com', 'para', 'por', 'em', 'a', 'o', 'and', 'but', 'the', 'of', 'to', 'with', 'for'].includes(last)) {
+    return 'subordinate';
+  }
+  if (!first) return 'subordinate';
+  if (FRAGMENT_STARTERS.has(first)) {
+    // Abertura circunstancial com a oração principal depois da
+    // vírgula é frase completa ("Em março, a prefeitura...").
+    return clean.includes(',') ? undefined : 'subordinate';
+  }
+  // Infinitivo ou gerúndio abrindo a cláusula: falta o sujeito
+  // ("Multar quem despejar...", "Comprar computadores melhores...").
+  if (/^[\p{L}]{3,}(ar|er|ir)$/u.test(first) && clauseIndex >= 0 && words.length > 2) {
+    // Substantivo terminado igual existe ("lugar", "prazer"): só
+    // conta como infinitivo se o que segue não for artigo/adjetivo
+    // de sintagma nominal simples.
+    const second = (words[1] ?? '').toLowerCase();
+    if (!['de', 'do', 'da', 'em', 'no', 'na'].includes(second)) return 'subordinate';
+  }
+  if (/(ando|endo|indo|ing)$/.test(first) && first.length > 5) return 'subordinate';
+  // Verbo sem sujeito vindo do meio da frase ("sustentava as
+  // famílias", "cobre dois anos", "rebuilt the Abbey"): cláusula não
+  // inicial começando minúscula sem artigo/pronome de sujeito.
+  if (clauseIndex > 0 && /^[a-zà-ÿ]/.test(clean)) {
+    const subjectStarters = new Set([
+      'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'ele', 'ela',
+      'eles', 'elas', 'isso', 'esse', 'essa', 'este', 'esta', 'the',
+      'he', 'she', 'they', 'it', 'this', 'that', 'mas', 'but', 'e', 'and'
+    ]);
+    if (!subjectStarters.has(first)) return 'verb';
+  }
+  return undefined;
 }
 
 /**
@@ -275,11 +352,24 @@ function buildUnits(sentences: string[]): SummaryUnit[] {
     // Conteúdo longo resume por frases; conteúdo curto (ou frase muito
     // longa) resume por cláusulas, senão não há o que comprimir.
     if (sentences.length <= 8 || sentence.length > 140) {
-      for (const clause of splitClauses(sentence)) {
-        units.push({ text: clause, sentence: index });
-      }
+      splitClauses(sentence).forEach((clause, clauseIndex) => {
+        const kind = fragmentKind(clause, clauseIndex);
+        units.push({
+          text: clause,
+          sentence: index,
+          fragment: kind !== undefined,
+          verbFragment: kind === 'verb'
+        });
+      });
     } else {
-      units.push({ text: sentence.replace(/[.!?…]+$/, '').trim(), sentence: index });
+      const text = sentence.replace(/[.!?…]+$/, '').trim();
+      const kind = fragmentKind(text, 0);
+      units.push({
+        text,
+        sentence: index,
+        fragment: kind !== undefined,
+        verbFragment: kind === 'verb'
+      });
     }
   });
   return units.filter(unit => unit.text.length > 0);
@@ -359,6 +449,16 @@ function shortenUnit(text: string, allowWordTrim: boolean, protectTail = false):
   if (clauses.length > 1) {
     const head = clauses.slice(0, -1).join(', ');
     const tail = clauses.slice(1).join(', ');
+    // Conclusão com data/número na última cláusula não é o que sai
+    // para caber no teto: sai o começo e fica a conclusão.
+    const lastClause = clauses[clauses.length - 1];
+    if (
+      DATE_OR_NUMBER.test(lastClause) &&
+      !DATE_OR_NUMBER.test(head) &&
+      lastClause.length >= 25
+    ) {
+      return cleanDanglingEnding(lastClause);
+    }
     // Abertura circunstancial curta sai antes do conteúdo principal.
     if (clauses[0].length < 25 && tail.length >= 25) return tail;
     if (head.length >= 25) return cleanDanglingEnding(head);
@@ -399,7 +499,19 @@ function summarizeLocallyInternal(
   const sentences = splitSentences(source);
   if (sentences.length === 0) return source;
 
-  const units = buildUnits(sentences);
+  // Transcrição sem pontuação: os trechos já vêm alinhados em
+  // conjunções; dividir cada trecho em cláusulas só produz
+  // fragmentos ("Centro e foi para um espaço menor..."). O trecho
+  // inteiro é a unidade, e a compressão corta pelo teto.
+  const unpunctuated =
+    source.length > 300 && (source.match(/[.!?…]/g) ?? []).length < 2;
+  const units = unpunctuated
+    ? sentences.map((sentence, index) => ({
+        text: sentence.replace(/[.!?…]+$/, '').trim(),
+        sentence: index,
+        fragment: false
+      }))
+    : buildUnits(sentences);
   if (units.length === 0) return source;
   // Fonte de uma frase só e já curta: não há compressão extrativa
   // honesta além de tirar a abertura de fala; devolver a frase limpa
@@ -408,7 +520,7 @@ function summarizeLocallyInternal(
     return formatUnits(units, options);
   }
 
-  const wanted = targetCount(units.length, options);
+  const wanted = targetCount(units.length, options, sentences.length);
   const scored = scoreSentences(units.map(unit => unit.text));
   const selected: ScoredSentence[] = [];
   const covered = new Set<string>();
@@ -434,7 +546,27 @@ function summarizeLocallyInternal(
       if (selected.includes(candidate)) continue;
       const fresh = candidate.tokens.filter(token => !covered.has(token)).length;
       const novelty = candidate.tokens.length ? fresh / candidate.tokens.length : 0;
-      const value = (candidate.score * (0.45 + 0.55 * novelty)) / (1 + candidate.text.length / 160);
+      // Fragmento perde para cláusula completa do mesmo segmento:
+      // resumo é frase inteira, não pedaço de frase com ponto final.
+      // Fragmento juntável à vizinha (abaixo) perde menos que corte
+      // pendurado no meio da ideia, que quase nunca entra.
+      const dangling = /\b(que|e|mas|de|com|para|por|em|and|but|the|of|to|with|for)$/i
+        .test(candidate.text.trim());
+      const completeness = dangling
+        ? 0.1
+        : units[candidate.index].verbFragment
+          ? 0.75
+          : units[candidate.index].fragment
+            ? 0.35
+            : 1;
+      // No último segmento, trecho mais perto do fim vale mais: é a
+      // conclusão (data, decisão, resultado), não o meio dela.
+      const conclusionBonus =
+        segment === wanted - 1 ? 1 + 0.6 * (candidate.index / Math.max(scored.length - 1, 1)) : 1;
+      const value =
+        ((candidate.score * (0.45 + 0.55 * novelty)) / (1 + candidate.text.length / 160)) *
+        completeness *
+        conclusionBonus;
       if (value > bestValue) {
         bestValue = value;
         best = candidate;
@@ -446,12 +578,31 @@ function summarizeLocallyInternal(
   }
 
   selected.sort((a, b) => a.index - b.index);
-  const kept = selected.map(sentence => ({
-    text: units[sentence.index].text,
-    sentence: units[sentence.index].sentence,
-    score: sentence.score,
-    index: sentence.index
-  }));
+  const selectedIndexes = new Set(selected.map(sentence => sentence.index));
+  const kept = selected.map(sentence => {
+    const unit = units[sentence.index];
+    let text = unit.text;
+    // Fragmento que entrou pela relevância não sai sozinho: junta a
+    // cláusula vizinha da mesma frase e vira frase completa
+    // ("He rained from 1042 to 1066, rebuilt the Abbey...",
+    // "Se as mudas vingarem, a cooperativa espera...").
+    if (unit.fragment) {
+      const before = units[sentence.index - 1];
+      const after = units[sentence.index + 1];
+      if (before && before.sentence === unit.sentence && !selectedIndexes.has(sentence.index - 1)) {
+        text = `${before.text}, ${unit.text}`;
+      } else if (after && after.sentence === unit.sentence && !selectedIndexes.has(sentence.index + 1)) {
+        text = `${unit.text}, ${after.text}`;
+      }
+    }
+    return {
+      text,
+      sentence: unit.sentence,
+      fragment: unit.fragment,
+      score: sentence.score,
+      index: sentence.index
+    };
+  });
 
   // Compressão garantida: teto absoluto e relativo à fonte. Estourou,
   // saem primeiro as unidades de menor relevância do meio (começo e
@@ -495,6 +646,17 @@ function summarizeLocallyInternal(
         break;
       }
     }
+    // Última unidade protegida só enquanto outra encurta: se nada
+    // mais encurta e ainda está acima do teto, ela encurta também
+    // (com a cauda de data/número protegida dentro do encurtamento).
+    if (!shortenedAny && kept.length > 1) {
+      const lastIndex = kept.length - 1;
+      const shortened = shortenUnit(kept[lastIndex].text, allowWordTrim, true);
+      if (shortened) {
+        kept[lastIndex] = { ...kept[lastIndex], text: shortened };
+        shortenedAny = true;
+      }
+    }
     if (!shortenedAny) break;
   }
 
@@ -518,13 +680,37 @@ function summarizeLocallyInternal(
         .sort((a, b) => b.score - a.score);
       for (const extra of extras) {
         if (formatUnits(kept, options).length >= goal) break;
+        const extraUnit = units[extra.index];
+        let extraText = extraUnit.text;
+        if (extraUnit.fragment) {
+          const before = units[extra.index - 1];
+          const after = units[extra.index + 1];
+          if (before && before.sentence === extraUnit.sentence && !keptIndexes.has(extra.index - 1)) {
+            extraText = `${before.text}, ${extraUnit.text}`;
+          } else if (after && after.sentence === extraUnit.sentence && !keptIndexes.has(extra.index + 1)) {
+            extraText = `${extraUnit.text}, ${after.text}`;
+          } else {
+            continue;
+          }
+        }
         const candidate = {
-          text: units[extra.index].text,
-          sentence: units[extra.index].sentence,
+          text: extraText,
+          sentence: extraUnit.sentence,
+          fragment: extraUnit.fragment,
           score: extra.score,
           index: extra.index
         };
-        const trial = [...kept, candidate].sort((a, b) => a.index - b.index);
+        let trial = [...kept, candidate].sort((a, b) => a.index - b.index);
+        // Candidato que não cabe inteiro entra encurtado por cláusula,
+        // em vez de o detalhado ficar do tamanho do equilibrado.
+        let guardExtra = 0;
+        while (formatUnits(trial, options).length > limit && guardExtra < 4) {
+          guardExtra += 1;
+          const shortened = shortenUnit(candidate.text, false);
+          if (!shortened) break;
+          candidate.text = shortened;
+          trial = [...kept, candidate].sort((a, b) => a.index - b.index);
+        }
         if (formatUnits(trial, options).length > limit) continue;
         kept.push(candidate);
         kept.sort((a, b) => a.index - b.index);
