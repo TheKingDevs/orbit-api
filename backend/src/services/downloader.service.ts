@@ -301,11 +301,11 @@ class BaseDownloaderService implements IDownloaderService {
           }
         };
       } else {
-        // Álbum/carrossel do Instagram: devolve todas as imagens.
-        // type=image também detecta o álbum e inclui a lista, com
-        // downloadUrl apontando para a primeira (compatibilidade).
+        // Foto e álbum do Instagram são tipos distintos: carrossel
+        // pedido como imagem (e foto única pedida como álbum) é erro
+        // simples de tipo incompatível, não entrega trocada.
         if (platform === 'instagram' && (type === 'image' || type === 'album')) {
-          return this.downloadInstagramAlbum(url || '', baseUrl);
+          return this.downloadInstagramAlbum(url || '', baseUrl, type);
         }
         let resolved: ResolvedMedia | undefined | null;
         if (platform === 'facebook' && type === 'image') {
@@ -992,16 +992,22 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   /**
-   * Álbum/carrossel do Instagram: todas as imagens na ordem da
-   * publicação, cada uma hospedada em /storage/. Post de imagem
-   * única devolve a lista com um item. downloadUrl é a primeira
-   * imagem, para compatibilidade com quem já consome o recurso.
+   * Foto única (type=image) e álbum/carrossel (type=album) do
+   * Instagram, cada imagem hospedada em /storage/ e downloadUrl na
+   * primeira. Tipo pedido diferente do que a publicação é responde
+   * o erro simples de tipo incompatível (422). Título e autor são
+   * os reais da publicação, buscados em paralelo com a resolução.
    */
-  private async downloadInstagramAlbum(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
-    // Link de reel/vídeo não é álbum de fotos: erro direto de tipo.
+  private async downloadInstagramAlbum(
+    url: string,
+    baseUrl: string,
+    type: 'image' | 'album'
+  ): Promise<DownloadResponseDTO> {
+    // Link de reel/vídeo não é foto nem álbum: erro direto de tipo.
     if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
     let imageUrls: string[] = [];
-    let metadata: MediaMetadata = { title: 'Instagram Media', duration: 0, author: 'Instagram' };
+    let metadata: MediaMetadata = { duration: 0 };
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
 
     if (cobaltService.isConfigured()) {
       try {
@@ -1011,9 +1017,12 @@ class BaseDownloaderService implements IDownloaderService {
             .filter(item => item.type === 'photo' || item.type === 'gif')
             .map(item => item.url);
           if (imageUrls.length === 0) throw mediaTypeMismatch('video');
+          if (type === 'image' && result.picker.length > 1) throw mediaTypeMismatch('album');
+          if (type === 'album' && result.picker.length === 1) throw mediaTypeMismatch('image');
           metadata.thumbnail = result.picker.find(item => item.thumb)?.thumb;
         } else if (result.status === 'redirect' || result.status === 'tunnel') {
           if (/\.mp4(?:[?#]|$)/i.test(result.filename || result.url)) throw mediaTypeMismatch('video');
+          if (type === 'album') throw mediaTypeMismatch('image');
           imageUrls = [result.url];
         }
       } catch (error) {
@@ -1023,7 +1032,7 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     if (imageUrls.length === 0) {
-      const shortcode = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]{1,30})/i)?.[1];
+      const shortcode = url.match(/instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{1,30})/i)?.[1];
       // Detecção de álbum e foto única em paralelo: antes a foto só
       // começava depois da extração do álbum terminar, mesmo quando
       // a publicação tinha uma imagem só (o caso comum).
@@ -1035,9 +1044,13 @@ class BaseDownloaderService implements IDownloaderService {
         })
       ]);
       if (codes.length > 1) {
+        // Carrossel confirmado: pedido como imagem, o erro de tipo
+        // responde na hora, sem baixar o álbum inteiro à toa.
+        if (type === 'image') throw mediaTypeMismatch('album');
         imageUrls = await instagramPhotoService.resolveAlbumPhotos(codes);
       }
       if (imageUrls.length === 0 && single) {
+        if (type === 'album') throw mediaTypeMismatch('image');
         imageUrls = [single.directUrl];
         metadata = single.metadata;
       }
@@ -1046,6 +1059,13 @@ class BaseDownloaderService implements IDownloaderService {
       }
     }
 
+    const realMetadata = await postMetadata;
+    metadata = {
+      title: metadata.title || realMetadata.title,
+      duration: 0,
+      author: metadata.author || realMetadata.author,
+      thumbnail: metadata.thumbnail || realMetadata.thumbnail
+    };
     const storedImages = await Promise.all(
       imageUrls.slice(0, 20).map(imageUrl => storageService.registerRemote(imageUrl, 'image', 'jpg'))
     );
@@ -1058,12 +1078,12 @@ class BaseDownloaderService implements IDownloaderService {
       downloadUrl: images[0],
       images,
       total: images.length,
-      thumbnail: metadata.thumbnail,
+      thumbnail: metadata.thumbnail ?? images[0],
       metadata: {
-        title: metadata.title || 'Instagram Media',
+        title: metadata.title,
         duration: 0,
-        author: metadata.author || 'Instagram',
-        thumbnail: metadata.thumbnail
+        author: metadata.author,
+        thumbnail: metadata.thumbnail ?? images[0]
       }
     };
   }
@@ -1145,17 +1165,32 @@ class BaseDownloaderService implements IDownloaderService {
     throw new WarningError('Não foi possível obter a imagem desta publicação do Facebook.', 502);
   }
 
+  /** Título/autor/capa reais da publicação; sem dado real, vazio. */
+  private async instagramMetadata(
+    postMetadata: Promise<MediaMetadata>,
+    thumbnail?: string
+  ): Promise<MediaMetadata> {
+    const real = await postMetadata;
+    return {
+      title: real.title,
+      duration: 0,
+      author: real.author,
+      thumbnail: thumbnail || real.thumbnail
+    };
+  }
+
   private async resolveInstagramVideo(url: string): Promise<ResolvedMedia> {
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
         if (result.status === 'redirect' || result.status === 'tunnel') {
-          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: await this.instagramMetadata(postMetadata) };
         }
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'video');
           if (item) {
-            return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+            return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: await this.instagramMetadata(postMetadata, item.thumb) };
           }
           // Reel cuja lista só traz a capa: não é publicação de
           // imagem. Cai para o extrator local em vez de responder
@@ -1187,17 +1222,18 @@ class BaseDownloaderService implements IDownloaderService {
 
   private async resolveInstagramImage(url: string): Promise<ResolvedMedia> {
     if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
         if (result.status === 'redirect' || result.status === 'tunnel') {
           if (/\.mp4(?:[?#]|$)/i.test(result.filename || result.url)) throw mediaTypeMismatch('video');
-          return { mediaType: 'image', directUrl: result.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+          return { mediaType: 'image', directUrl: result.url, metadata: await this.instagramMetadata(postMetadata) };
         }
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'photo');
           if (item) {
-            return { mediaType: 'image', directUrl: item.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+            return { mediaType: 'image', directUrl: item.url, metadata: await this.instagramMetadata(postMetadata, item.thumb) };
           }
           throw mediaTypeMismatch('video');
         }
@@ -1216,7 +1252,7 @@ class BaseDownloaderService implements IDownloaderService {
     const urls = await ytDlpService.galleryDlUrls(url);
     const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
     if (imageUrl) {
-      return { mediaType: 'image', directUrl: imageUrl, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+      return { mediaType: 'image', directUrl: imageUrl, metadata: await this.instagramMetadata(postMetadata) };
     }
     throw new WarningError('Não foi possível obter a foto deste post do Instagram.', 502);
   }

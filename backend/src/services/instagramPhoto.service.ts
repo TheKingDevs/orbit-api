@@ -51,8 +51,16 @@ async function fetchFixedUrl(url: string, headers: Record<string, string>): Prom
 }
 
 export function extractShortcode(url: string): string | undefined {
-  const match = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]{1,30})/i);
+  // O link copiado do aplicativo pode trazer o usuário antes do tipo
+  // (instagram.com/usuario/p/codigo).
+  const match = url.match(/instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{1,30})/i);
   return match?.[1];
+}
+
+export interface InstagramPostMetadata {
+  title?: string;
+  author?: string;
+  thumbnail?: string;
 }
 
 function unescapeHtmlEntities(value: string): string {
@@ -95,6 +103,10 @@ export function pickPhotoUrl(embedHtml: string, mediaId?: string): string | unde
  * Foto de post do Instagram sem login: o extrator de vídeo não cobre
  * fotos, então a página de incorporação + oEmbed público resolvem.
  */
+/** Metadados recentes por código: a mesma publicação é consultada
+ * mais de uma vez no mesmo pedido (foto, álbum e título). */
+const metadataCache = new Map<string, { expiresAt: number; value: Promise<InstagramPostMetadata> }>();
+
 class InstagramPhotoService {
   async resolvePhoto(url: string): Promise<ResolvedMedia> {
     const shortcode = extractShortcode(url);
@@ -102,10 +114,14 @@ class InstagramPhotoService {
       throw new WarningError('Informe o link de uma publicação do Instagram.', 400);
     }
 
-    // oEmbed (metadados) e página de incorporação (foto em tamanho
-    // real) são independentes: buscar em paralelo corta uma ida e
-    // volta da resposta, em vez de esperar uma para começar a outra.
-    const [oembed, embedHtml] = await Promise.all([
+    // oEmbed (metadados), página de incorporação (foto em tamanho
+    // real) e a rota pública da foto grande são independentes:
+    // buscar em paralelo corta idas e voltas, em vez de esperar uma
+    // para começar a outra. A página de incorporação nem sempre traz
+    // a foto (às vezes vem só a casca de login) e a miniatura do
+    // oEmbed é recortada em 640×640; a rota da foto grande entrega
+    // a imagem em 1080 no formato da publicação.
+    const [oembed, embedHtml, largeUrl] = await Promise.all([
       this.fetchOEmbed(shortcode),
       fetchFixedUrl(
         `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
@@ -113,12 +129,13 @@ class InstagramPhotoService {
       ).catch(() => {
         Logger.warning('Página de incorporação do Instagram falhou.', 'InstagramPhoto');
         return undefined;
-      })
+      }),
+      this.fetchLargePhotoUrl(shortcode)
     ]);
     const mediaId = oembed.mediaId ? Buffer.from(oembed.mediaId, 'utf8').toString('base64') : undefined;
     const photoUrl = embedHtml ? pickPhotoUrl(embedHtml, mediaId) : undefined;
 
-    const directUrl = photoUrl ?? oembed.thumbnailUrl;
+    const directUrl = photoUrl ?? largeUrl ?? oembed.thumbnailUrl;
     if (!directUrl) {
       throw new WarningError('Não foi possível obter a foto deste post do Instagram.', 502);
     }
@@ -128,12 +145,63 @@ class InstagramPhotoService {
       directUrl,
       suggestedExt: 'jpg',
       metadata: {
-        title: oembed.title || 'Instagram Media',
+        title: oembed.title,
         duration: 0,
-        author: oembed.author || 'Instagram',
-        thumbnail: oembed.thumbnailUrl
+        author: oembed.author,
+        thumbnail: oembed.thumbnailUrl ?? directUrl
       }
     };
+  }
+
+  /**
+   * Título, autor e capa reais da publicação, sem resolver a mídia.
+   * Usado também quando outra resolução entrega o arquivo, para a
+   * resposta não sair com título genérico.
+   */
+  async getPostMetadata(url: string): Promise<InstagramPostMetadata> {
+    const shortcode = extractShortcode(url);
+    if (!shortcode) return {};
+    const cached = metadataCache.get(shortcode);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    const value = this.fetchOEmbed(shortcode).then(oembed => ({
+      title: oembed.title,
+      author: oembed.author,
+      thumbnail: oembed.thumbnailUrl
+    }));
+    if (metadataCache.size >= 200) metadataCache.clear();
+    metadataCache.set(shortcode, { expiresAt: Date.now() + 5 * 60 * 1000, value });
+    return value;
+  }
+
+  /**
+   * Foto grande pela rota pública da publicação: responde com um
+   * redirecionamento para a imagem na rede de mídia. Só o destino
+   * validado dessa rede é aceito; qualquer outra resposta (login,
+   * bloqueio) devolve undefined e os demais caminhos assumem.
+   */
+  private async fetchLargePhotoUrl(shortcode: string): Promise<string | undefined> {
+    try {
+      const response = await fetchSafeUrl(
+        `https://www.instagram.com/p/${shortcode}/media/?size=l`,
+        {
+          headers: { 'User-Agent': EMBED_HEADERS['User-Agent'], Accept: 'image/*' },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+        },
+        { platform: 'instagram', maxRedirects: 0 }
+      );
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => undefined);
+      if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return undefined;
+      const parsed = new URL(location);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== 'https:' || !(host === 'cdninstagram.com' || host.endsWith('.cdninstagram.com'))) {
+        return undefined;
+      }
+      if (!/\.jpe?g$/i.test(parsed.pathname)) return undefined;
+      return parsed.toString();
+    } catch {
+      return undefined;
+    }
   }
 
   /**

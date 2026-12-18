@@ -1,12 +1,13 @@
 import { WarningError } from '@errors/index';
 
-export type ActualMediaKind = 'image' | 'video' | 'gif' | 'audio';
+export type ActualMediaKind = 'image' | 'video' | 'gif' | 'audio' | 'album';
 
 const KIND_LABEL: Record<ActualMediaKind, string> = {
   image: 'uma imagem',
   video: 'um vídeo',
   gif: 'um gif',
-  audio: 'um áudio'
+  audio: 'um áudio',
+  album: 'um álbum'
 };
 
 /**
@@ -23,7 +24,9 @@ export function mediaTypeMismatch(actual: ActualMediaKind, hint?: string): Warni
 
 /** Link de reel/vídeo do Instagram: a publicação é vídeo, mesmo que só a capa responda. */
 export function isInstagramVideoUrl(url: string): boolean {
-  return /instagram\.com\/(?:reel|reels|tv)\//i.test(url);
+  // O link copiado do aplicativo pode trazer o usuário antes do tipo
+  // (instagram.com/usuario/reel/codigo).
+  return /instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:reel|reels|tv)\//i.test(url);
 }
 
 /** Verdadeiro quando o erro já é o de tipo incompatível (não tentar fallback). */
