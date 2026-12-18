@@ -9,7 +9,6 @@ import { devWorldBRService } from '@services/devworldbr.service';
 import { cobaltService } from '@services/cobalt.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { invidiousService } from '@services/invidious.service';
-import { youtubeService } from '@services/youtube.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
@@ -197,17 +196,15 @@ class BaseDownloaderService implements IDownloaderService {
 
       if (type === 'video' || type === 'audio') {
         if (platform === 'youtube' && name?.trim()) {
-          // Busca de vídeo interna primeiro (a mesma do recurso de busca,
-          // ~1s medido): sem disputar o limite de chamadas do provedor
-          // externo. Ele só entra se a busca interna não achar nada.
+          // Play usa a mesma função de busca do recurso de pesquisa:
+          // mesma consulta e mesmo cache (buscar antes aquece o play
+          // e o play aquece a busca), sem caminho duplicado que
+          // esperava uma fonte falhar para tentar a outra — e
+          // repetia a primeira dentro da segunda. Da lista, só o
+          // vídeo escolhido segue para a extração; a resposta final
+          // continua só com o arquivo e os dados necessários.
           const term = name.trim().slice(0, 500);
-          let search: any;
-          try {
-            search = await youtubeService.search(term);
-            if (!search?.data?.length) throw new Error('busca interna sem resultados');
-          } catch {
-            search = await devWorldBRService.ytSearch(term);
-          }
+          const search: any = await devWorldBRService.ytSearch(term);
           const entries = Array.isArray(search.data) ? search.data : Array.isArray(search.results) ? search.results : [];
           const item = entries.find((entry: any) => entry?.tipo !== 'live' && (entry?.link || entry?.url));
           const rawVideoUrl = item?.link || item?.url;
