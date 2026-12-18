@@ -118,10 +118,10 @@ class BaseDownloaderService implements IDownloaderService {
         ? 'álbum baixado com sucesso!'
         : this.successMessage(cached.mediaType),
       mediaType: cached.mediaType,
-      downloadUrl: `${baseUrl}/storage/${cached.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, cached.filename),
       ...(cached.imageFilenames
         ? {
-            images: cached.imageFilenames.map(name => `${baseUrl}/storage/${name}`),
+            images: cached.imageFilenames.map(name => storageService.signedUrl(baseUrl, name)),
             total: cached.imageFilenames.length
           }
         : {}),
@@ -139,10 +139,13 @@ class BaseDownloaderService implements IDownloaderService {
     const result = await this.processDownloadInner(dto, context);
     result.metadata = cleanMetadata(result.metadata);
     result.thumbnail = result.thumbnail ?? result.metadata.thumbnail;
-    const filename = result.downloadUrl?.split('/storage/')[1];
+    // A URL devolvida é assinada (?exp=&sig=): o cache guarda só o
+    // nome do arquivo e cada resposta assina de novo, com validade
+    // fresca, em vez de reaproveitar uma assinatura envelhecida.
+    const filename = result.downloadUrl?.split('/storage/')[1]?.split('?')[0];
     if (result.success && filename && result.mediaType && result.metadata) {
       const imageFilenames = result.images
-        ?.map(image => image.split('/storage/')[1])
+        ?.map(image => image.split('/storage/')[1]?.split('?')[0])
         .filter((name): name is string => Boolean(name));
       resolvedDownloadCache.set(cacheKey, {
         filename,
@@ -219,7 +222,7 @@ class BaseDownloaderService implements IDownloaderService {
             success: true,
             message: this.successMessage(stored.mediaType),
             mediaType: stored.mediaType,
-            downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+            downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
             thumbnail: metadata.thumbnail,
             metadata: {
               title: metadata.title || 'TikTok Media',
@@ -262,7 +265,7 @@ class BaseDownloaderService implements IDownloaderService {
           success: true,
           message: this.successMessage(resolved.mediaType),
           mediaType: resolved.mediaType,
-          downloadUrl: `${baseUrl}/storage/${storedMedia.filename}`,
+          downloadUrl: storageService.signedUrl(baseUrl, storedMedia.filename),
           thumbnail: resolved.metadata.thumbnail,
           metadata: {
             title: resolved.metadata.title || `${platform} Media`,
@@ -296,7 +299,7 @@ class BaseDownloaderService implements IDownloaderService {
           const storedImages = await Promise.all(
             resolved.imageUrls.slice(0, 20).map(imageUrl => storageService.registerRemote(imageUrl, 'image', 'jpg'))
           );
-          const images = storedImages.map(item => `${baseUrl}/storage/${item.filename}`);
+          const images = storedImages.map(item => storageService.signedUrl(baseUrl, item.filename));
           return {
             success: true,
             message: 'álbum baixado com sucesso!',
@@ -331,7 +334,7 @@ class BaseDownloaderService implements IDownloaderService {
         success: true,
         message: this.successMessage(stored.mediaType),
         mediaType: stored.mediaType,
-        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
         thumbnail: metadata.thumbnail,
         metadata: {
           title: metadata.title || `${platform} Media`,
@@ -474,7 +477,7 @@ class BaseDownloaderService implements IDownloaderService {
             success: true,
             message: this.successMessage('video'),
             mediaType: 'video',
-            downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+            downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
             thumbnail: meta.thumbnail,
             metadata: {
               title: meta.title || 'YouTube Video',
@@ -563,7 +566,7 @@ class BaseDownloaderService implements IDownloaderService {
       success: true,
       message: this.successMessage('audio'),
       mediaType: 'audio',
-      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
       thumbnail: meta.thumbnail,
       metadata: {
         title: meta.title || 'YouTube Audio',
@@ -660,7 +663,7 @@ class BaseDownloaderService implements IDownloaderService {
           success: true,
           message: this.successMessage('audio'),
           mediaType: 'audio',
-          downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+          downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
           thumbnail: meta.thumbnail,
           metadata: {
             title: meta.title || 'YouTube Audio',
@@ -689,7 +692,7 @@ class BaseDownloaderService implements IDownloaderService {
         success: true,
         message: this.successMessage('video'),
         mediaType: 'video',
-        downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+        downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
         thumbnail: meta.thumbnail,
         metadata: {
           title: meta.title || 'YouTube Video',
@@ -828,7 +831,7 @@ class BaseDownloaderService implements IDownloaderService {
       success: true,
       message: this.successMessage(stored.mediaType),
       mediaType: stored.mediaType,
-      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
       thumbnail: resolved.metadata.thumbnail,
       metadata: {
         title: resolved.metadata.title || 'Media',
@@ -951,7 +954,7 @@ class BaseDownloaderService implements IDownloaderService {
       success: true,
       message: this.successMessage('video'),
       mediaType: 'video',
-      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
       thumbnail: metadata.thumbnail,
       metadata: {
         title: metadata.title || 'Media',
@@ -1020,7 +1023,7 @@ class BaseDownloaderService implements IDownloaderService {
     const storedImages = await Promise.all(
       imageUrls.slice(0, 20).map(imageUrl => storageService.registerRemote(imageUrl, 'image', 'jpg'))
     );
-    const images = storedImages.map(stored => `${baseUrl}/storage/${stored.filename}`);
+    const images = storedImages.map(stored => storageService.signedUrl(baseUrl, stored.filename));
 
     return {
       success: true,
@@ -1243,7 +1246,7 @@ class BaseDownloaderService implements IDownloaderService {
       success: true,
       message: this.successMessage('audio'),
       mediaType: 'audio',
-      downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
       thumbnail: metadata.thumbnail,
       metadata: {
         title: metadata.title,

@@ -6,7 +6,7 @@ export async function publicWelcomeRoute(): Promise<Response> {
     status: 'online',
     version: APP_VERSION,
     authentication: 'Envie sua chave de API no header x-apikey ou x-api-key.',
-    storage_authentication: 'URLs em /storage/ exigem o mesmo header.',
+    storage_authentication: 'Os links de mídia devolvidos já vêm prontos para tocar, mostrar e baixar por tempo curto; depois disso, peça a mídia de novo.',
     endpoints: {
       balance: 'GET /api/user/balance — plano, uso e saldo de requisições',
       key_rotate: 'POST /api/user/key/rotate — nova chave de API (sessão, JSON { confirm: true })',

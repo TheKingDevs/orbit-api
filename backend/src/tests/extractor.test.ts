@@ -120,7 +120,7 @@ describe('Rotas dos novos extratores (serviços mockados)', () => {
     const body = await res.json() as { success: boolean; downloadUrl: string; mediaType: string };
     expect(body.success).toBe(true);
     expect(body.mediaType).toBe('video');
-    expect(body.downloadUrl).toBe('http://localhost:3000/storage/capcut-test.mp4');
+    expect(body.downloadUrl).toMatch(/^http:\/\/localhost:3000\/storage\/capcut-test\.mp4\?exp=\d+&sig=[a-f0-9]{64}$/);
   });
 
   test('Spotify responde DownloadResponseDTO com /storage/', async () => {
@@ -136,7 +136,7 @@ describe('Rotas dos novos extratores (serviços mockados)', () => {
     const body = await res.json() as { success: boolean; downloadUrl: string; mediaType: string };
     expect(body.success).toBe(true);
     expect(body.mediaType).toBe('audio');
-    expect(body.downloadUrl).toBe('http://localhost:3000/storage/spotify-test.mp3');
+    expect(body.downloadUrl).toMatch(/^http:\/\/localhost:3000\/storage\/spotify-test\.mp3\?exp=\d+&sig=[a-f0-9]{64}$/);
   });
 });
 describe('Correspondência de faixa do Spotify', () => {
@@ -187,6 +187,6 @@ describe('Spotify por nome da música', () => {
     expect(res.status).toBe(200);
     expect(receivedName).toBe('shape of you');
     const body = await res.json() as { downloadUrl: string };
-    expect(body.downloadUrl).toBe('http://localhost:3000/storage/spotify-nome.mp3');
+    expect(body.downloadUrl).toMatch(/^http:\/\/localhost:3000\/storage\/spotify-nome\.mp3\?exp=\d+&sig=[a-f0-9]{64}$/);
   });
 });

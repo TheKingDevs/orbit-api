@@ -786,7 +786,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
         item.type,
         item.type === 'video' ? 'mp4' : item.type === 'gif' ? 'gif' : 'jpg'
       );
-      return { ...item, url: `${baseUrl}/storage/${stored.filename}` };
+      return { ...item, url: storageService.signedUrl(baseUrl, stored.filename) };
     }));
     const first = storedItems[0];
     const images = storedItems.filter(item => item.type !== 'video').map(item => item.url);

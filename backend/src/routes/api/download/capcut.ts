@@ -46,7 +46,7 @@ export async function downloadCapCut(rawUrl: string, baseUrl: string): Promise<R
     success: true,
     message: 'link do vídeo pronto para baixar!',
     mediaType: 'video',
-    downloadUrl: `${baseUrl}/storage/${stored.filename}`,
+    downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
     ...(resolved.cached ? { cached: true } : {}),
     thumbnail: metadata.thumbnail,
     metadata

@@ -1,4 +1,5 @@
 import { spotifyService } from '@services/spotify.service';
+import { storageService } from '@services/storage.service';
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { assertReadMethod, readRequestParam } from '@utils/request.util';
 import { InvalidParameterError } from '@errors/index';
@@ -26,7 +27,7 @@ export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Resp
     success: true,
     message: 'link do áudio pronto para baixar!',
     mediaType: 'audio',
-    downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
+    downloadUrl: storageService.signedUrl(baseUrl, result.stored.filename),
     ...(result.cached ? { cached: true } : {}),
     thumbnail: result.metadata.thumbnail ?? null,
     metadata: cleanMetadata(result.metadata)

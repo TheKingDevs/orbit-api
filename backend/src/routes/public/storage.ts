@@ -98,6 +98,33 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
   );
   if (!signed) authMiddleware(req, undefined, false);
 
+  // Padrão é tocar/mostrar no navegador (player e imagem); o botão
+  // de baixar pede download=1 e recebe o arquivo como anexo, mesmo
+  // entre origens, onde o atributo download do link é ignorado.
+  const disposition = url.searchParams.get('download') === '1' ? 'attachment' : 'inline';
+  // Nome amigável do anexo (ex.: título da mídia): só letras,
+  // números, espaço, ponto, hífen e sublinhado sobrevivem, sem
+  // caminho nem quebra de cabeçalho, e a extensão é sempre a do
+  // arquivo real — o nome pedido nunca muda o tipo entregue.
+  const extension = filename.split('.').pop() ?? '';
+  const friendly = (url.searchParams.get('name') ?? '')
+    .replace(/[^\p{L}\p{N} ._-]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 80)
+    .trim();
+  const downloadName = disposition === 'attachment' && friendly
+    ? `${friendly.replace(/\.[a-z0-9]+$/i, '')}.${extension}`
+    : filename;
+  // Cabeçalho em ASCII com a versão UTF-8 ao lado: título com
+  // acento chega certo e nenhum caractere quebra o cabeçalho.
+  const asciiName = downloadName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/"/g, '');
+  const downloadDisposition = `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
+
   const filePath = storageService.resolveFile(filename);
 
   if (!filePath) {
@@ -162,7 +189,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
       // Tipo forçado pela extensão validada: a origem não decide o
       // Content-Type, senão mídia remota viraria HTML na nossa origem.
       'Content-Type': storageService.getContentType(filename),
-      'Content-Disposition': `inline; filename="${filename}"`,
+      'Content-Disposition': downloadDisposition,
       'Cache-Control': 'private, no-store',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes'
     });
@@ -214,7 +241,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, no-store',
     'ETag': etag,
-    'Content-Disposition': `inline; filename="${filename}"`
+    'Content-Disposition': downloadDisposition
   };
 
   const rangeHeader = req.headers.get('range');

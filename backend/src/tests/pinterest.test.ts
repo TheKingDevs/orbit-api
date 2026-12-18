@@ -39,6 +39,6 @@ describe('Endpoint /api/download/pinterest', () => {
     const body = await res.json() as { success: boolean; downloadUrl: string; mediaType: string };
     expect(body.success).toBe(true);
     expect(body.mediaType).toBe('image');
-    expect(body.downloadUrl).toBe('http://localhost:3000/storage/pinterest-test.jpg');
+    expect(body.downloadUrl).toMatch(/^http:\/\/localhost:3000\/storage\/pinterest-test\.jpg\?exp=\d+&sig=[a-f0-9]{64}$/);
   });
 });

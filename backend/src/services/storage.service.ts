@@ -180,7 +180,15 @@ class StorageService {
     }
   }
 
-  /** URL utilizável direto (sem header) por tempo curto, assinada. */
+  /**
+   * URL utilizável direto (sem header) por tempo curto, assinada.
+   * É o formato de todo link de mídia devolvido pela API: o player
+   * do navegador (vídeo, áudio, imagem) e o botão de baixar não
+   * mandam header de autenticação, então a autorização viaja na
+   * própria URL, vinculada a este arquivo e válida só até expirar
+   * junto com ele. Sem assinatura, /storage/ continua exigindo
+   * sessão ou chave no header, como sempre.
+   */
   signedUrl(baseUrl: string, filename: string, ttlMs: number = STORAGE_TTL_MS): string {
     // Janela fixa de 5 min: mesmo arquivo gera a mesma URL assinada
     // dentro da janela (cache e comparação de clientes funcionam).
@@ -191,7 +199,10 @@ class StorageService {
 
   verifySigned(filename: string, expRaw: string | null, sigRaw: string | null): boolean {
     const exp = Number(expRaw);
-    if (!Number.isFinite(exp) || exp < Date.now() || !sigRaw) return false;
+    // Expirada, ausente ou com validade além da vida do arquivo
+    // (mais a janela de arredondamento da assinatura): recusada
+    // antes mesmo de conferir a assinatura.
+    if (!Number.isFinite(exp) || exp < Date.now() || exp > Date.now() + STORAGE_TTL_MS + 300_000 || !sigRaw) return false;
     const expected = createHmac('sha256', SIGNING_KEY).update(`${filename}.${exp}`).digest('hex');
     const given = Buffer.from(sigRaw);
     const wanted = Buffer.from(expected);

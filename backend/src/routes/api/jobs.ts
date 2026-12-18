@@ -7,6 +7,7 @@ import { hashOwnerKey, jobQueue, type JobType } from '@services/jobQueue.service
 import { generateImage } from '@services/imageGeneration.service';
 import { DownloaderService } from '@services/downloader.service';
 import { spotifyService } from '@services/spotify.service';
+import { storageService } from '@services/storage.service';
 import { btchDownloaderService } from '@services/btchDownloader.service';
 import { devWorldBRService } from '@services/devworldbr.service';
 import { downloadCapCut } from '@routes/api/download/capcut';
@@ -212,7 +213,7 @@ async function runDownloadJob(parsed: ParsedDownloadJob, baseUrl: string, signal
       success: true,
       message: 'link do áudio pronto para baixar!',
       mediaType: 'audio',
-      downloadUrl: `${baseUrl}/storage/${result.stored.filename}`,
+      downloadUrl: storageService.signedUrl(baseUrl, result.stored.filename),
       ...(result.cached ? { cached: true } : {}),
       thumbnail: result.metadata.thumbnail ?? null,
       metadata: cleanMetadata(result.metadata)

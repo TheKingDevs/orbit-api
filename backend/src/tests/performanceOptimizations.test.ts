@@ -298,7 +298,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
-    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'c'.repeat(32)}.mp3`);
+    expect(result.downloadUrl).toMatch(new RegExp(`^http://localhost:3000/storage/${'c'.repeat(32)}\\.mp3\\?exp=\\d+&sig=[a-f0-9]{64}$`));
   });
 
   test('áudio do YouTube por link direto usa o caminho rápido do play', async () => {
@@ -326,7 +326,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
 
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
-    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'d'.repeat(32)}.mp3`);
+    expect(result.downloadUrl).toMatch(new RegExp(`^http://localhost:3000/storage/${'d'.repeat(32)}\\.mp3\\?exp=\\d+&sig=[a-f0-9]{64}$`));
   });
 
   test('SoundCloud HLS não usa referência: baixa o arquivo sem reconversão', async () => {
@@ -359,7 +359,7 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
     expect(result.success).toBe(true);
     expect(result.mediaType).toBe('audio');
     expect(downloaded).toBe(1);
-    expect(result.downloadUrl).toBe(`http://localhost:3000/storage/${'e'.repeat(32)}.m4a`);
+    expect(result.downloadUrl).toMatch(new RegExp(`^http://localhost:3000/storage/${'e'.repeat(32)}\\.m4a\\?exp=\\d+&sig=[a-f0-9]{64}$`));
   });
 
   test('repetir o mesmo download devolve o arquivo em cache sem baixar de novo', async () => {
