@@ -11,11 +11,13 @@ export async function downloadYtdlVideoRoute(req: Request, url: URL): Promise<Re
   authMiddleware(req);
 
   const mediaUrl = await readRequestParam(req, url, ['url', 'link', 'URL']);
+  const quality = await readRequestParam(req, url, ['quality']);
 
   const dto = ValidatorUtil.validateDownloadPayload({
     url: mediaUrl,
     platform: 'youtube',
-    type: 'video'
+    type: 'video',
+    quality
   });
 
   const result = await downloaderService.processDownload(dto, {

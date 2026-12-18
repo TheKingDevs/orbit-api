@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { VIDEO_720_SELECTOR } from '@services/ytdlp.service';
+import { VIDEO_720_SELECTOR, videoSelector } from '@services/ytdlp.service';
+import { ValidatorUtil } from '@utils/validator.util';
+import { downloadCacheKey } from '@services/downloader.service';
 import { pickTikTokVideoUrl } from '@services/downloader.service';
 import {
   pickTwitterVideoVariant,
@@ -83,5 +85,46 @@ describe('equilíbrio velocidade/qualidade', () => {
         { bitrate: 9999999, url: 'https://example.com/fora.mp4' }
       ]
     })).toBeUndefined();
+  });
+});
+
+
+describe('quality do YTDL/Play', () => {
+  test('vídeo aceita teto de altura e áudio aceita bitrate, fora disso é erro simples', () => {
+    const video = ValidatorUtil.validateDownloadPayload({
+      url: 'https://www.youtube.com/watch?v=kJQP7kiw5Fk', platform: 'youtube', type: 'video', quality: '480'
+    });
+    expect(video.quality).toBe('480');
+    const audio = ValidatorUtil.validateDownloadPayload({
+      url: 'https://www.youtube.com/watch?v=kJQP7kiw5Fk', platform: 'youtube', type: 'audio', quality: 320
+    });
+    expect(audio.quality).toBe('320');
+    for (const payload of [
+      { type: 'video' as const, quality: '999' },
+      { type: 'audio' as const, quality: '720' }
+    ]) {
+      try {
+        ValidatorUtil.validateDownloadPayload({
+          url: 'https://www.youtube.com/watch?v=kJQP7kiw5Fk', platform: 'youtube', ...payload
+        });
+        throw new Error('deveria ter rejeitado');
+      } catch (error: any) {
+        expect(JSON.stringify(error.details)).toContain('quality');
+      }
+    }
+  });
+
+  test('seletor respeita o teto pedido em todas as reservas', () => {
+    const selector = videoSelector(480);
+    expect(selector).toContain('height<=480');
+    expect(selector).not.toContain('height<=720');
+    expect(selector.split('/').every(part => part.includes('height<=480'))).toBe(true);
+    expect(videoSelector(720)).toBe(VIDEO_720_SELECTOR);
+  });
+
+  test('qualidade diferente não reaproveita o cache da anterior', () => {
+    const base = { url: 'https://youtu.be/kJQP7kiw5Fk', platform: 'youtube' as const, type: 'video' as const };
+    expect(downloadCacheKey({ ...base, quality: '360' }))
+      .not.toBe(downloadCacheKey({ ...base, quality: '1080' }));
   });
 });

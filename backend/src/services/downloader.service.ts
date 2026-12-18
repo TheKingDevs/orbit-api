@@ -55,9 +55,11 @@ const pinterestPinCache = new TtlCache<PinterestPinMedia>(10 * 60 * 1000, 200, 4
 
 export function downloadCacheKey(dto: DownloadRequestDTO): string {
   const url = dto.url?.trim();
-  if (url) return hashParams(['url', dto.platform, dto.type, canonicalMediaUrl(url)]);
+  // Qualidade diferente é arquivo diferente: entra na chave, senão o
+  // cache devolveria a qualidade anterior sem aviso.
+  if (url) return hashParams(['url', dto.platform, dto.type, dto.quality ?? '', canonicalMediaUrl(url)]);
   const name = dto.name?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
-  return hashParams(['name', dto.platform, dto.type, name]);
+  return hashParams(['name', dto.platform, dto.type, dto.quality ?? '', name]);
 }
 
 /** Invalida o cache de downloads (ex.: testes ou mudança de comportamento). */
@@ -188,7 +190,7 @@ class BaseDownloaderService implements IDownloaderService {
   private async processDownloadInner(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     try {
       const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-      const { url, name, platform, type } = dto;
+      const { url, name, platform, type, quality } = dto;
 
       if (url) validateSafeUrl(url, { platform: platform as TrustedPlatform, fieldName: 'url' });
 
@@ -220,7 +222,7 @@ class BaseDownloaderService implements IDownloaderService {
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal);
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal, quality);
         }
 
         if (platform === 'youtube' && url) {
@@ -229,7 +231,7 @@ class BaseDownloaderService implements IDownloaderService {
           // (clientes em sequência, falha rápida): o caminho antigo
           // empilhava tentativas longas e devolvia 502 genérico
           // depois de mais de um minuto.
-          return this.downloadYouTube(url, mediaType, baseUrl, {}, mediaType === 'audio', context?.signal);
+          return this.downloadYouTube(url, mediaType, baseUrl, {}, mediaType === 'audio', context?.signal, quality);
         }
 
         if (platform === 'tiktok') {
@@ -433,7 +435,8 @@ class BaseDownloaderService implements IDownloaderService {
     baseUrl: string,
     fallbackMeta: MediaMetadata,
     mp3Only = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    quality?: string
   ): Promise<DownloadResponseDTO> {
     const label = mediaType === 'audio' ? 'este áudio' : 'este vídeo';
     const isJob = Boolean(signal);
@@ -467,7 +470,7 @@ class BaseDownloaderService implements IDownloaderService {
         // Origem recusando este servidor: pula direto para a
         // alternativa curta em vez de repetir a recusa.
         return await this.downloadYouTubeViaMirror(
-          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob
+          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob, quality
         ).catch(error => {
           if (signal?.aborted) throw error;
           if (budgetTimedOut) throw timeoutError();
@@ -478,9 +481,15 @@ class BaseDownloaderService implements IDownloaderService {
       try {
         const tmpBase = join(getTempDir(), `youtube-${randomUUID()}`);
         let result: DownloadResponseDTO;
-        if (mediaType === 'audio' && mp3Only) {
+        if (mediaType === 'audio' && (mp3Only || quality)) {
+          // Bitrate pedido exige recodificar para MP3 naquele bitrate:
+          // o caminho sem reconversão entregaria outro arquivo.
           const [produced, oembedMeta] = await Promise.all([
-            ytDlpService.downloadAudioMp3(videoUrl, tmpBase, { signal: controller.signal, deadlineMs: primaryBudgetMs }),
+            ytDlpService.downloadAudioMp3(videoUrl, tmpBase, {
+              signal: controller.signal,
+              deadlineMs: primaryBudgetMs,
+              audioBitrateKbps: quality ? Number(quality) : undefined
+            }),
             fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
           ]);
           const stored = await storageService.registerLocalFile(produced, 'audio', 'mp3');
@@ -494,7 +503,11 @@ class BaseDownloaderService implements IDownloaderService {
           result = await this.audioResponse(baseUrl, stored, this.mergeMeta(oembedMeta, fallbackMeta));
         } else {
           const [produced, oembedMeta] = await Promise.all([
-            ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase, { signal: controller.signal, deadlineMs: primaryBudgetMs }),
+            ytDlpService.downloadVideoWithAudio(videoUrl, tmpBase, {
+              signal: controller.signal,
+              deadlineMs: primaryBudgetMs,
+              maxHeight: quality ? Number(quality) : undefined
+            }),
             fallbackMeta.title ? Promise.resolve<MediaMetadata>({}) : this.fetchYouTubeOembed(videoUrl)
           ]);
           let meta = this.mergeMeta(oembedMeta, fallbackMeta);
@@ -533,7 +546,7 @@ class BaseDownloaderService implements IDownloaderService {
         );
         if (budgetTimedOut || remainingMs() < 5_000) throw timeoutError();
         return await this.downloadYouTubeViaMirror(
-          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob
+          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob, quality
         ).catch(mirrorError => {
           if (signal?.aborted) throw mirrorError;
           if (budgetTimedOut) throw timeoutError();
@@ -611,7 +624,8 @@ class BaseDownloaderService implements IDownloaderService {
     fallbackMeta: MediaMetadata,
     signal: AbortSignal,
     budgetMs: number,
-    isJob: boolean
+    isJob: boolean,
+    quality?: string
   ): Promise<DownloadResponseDTO> {
     const label = mediaType === 'audio' ? 'este áudio' : 'este vídeo';
     if (!youtubeMirrorCircuit.allow()) {
@@ -633,7 +647,7 @@ class BaseDownloaderService implements IDownloaderService {
     const elapsed = () => `${Date.now() - startedAt}ms`;
     try {
       const result = await this.downloadYouTubeViaMirrorInner(
-        videoUrl, mediaType, baseUrl, fallbackMeta, elapsed, controller.signal
+        videoUrl, mediaType, baseUrl, fallbackMeta, elapsed, controller.signal, quality
       );
       youtubeMirrorCircuit.recordSuccess();
       return result;
@@ -663,13 +677,16 @@ class BaseDownloaderService implements IDownloaderService {
     baseUrl: string,
     fallbackMeta: MediaMetadata,
     elapsed: () => string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    quality?: string
   ): Promise<DownloadResponseDTO> {
     const videoId = this.extractYouTubeVideoId(videoUrl);
     if (!videoId) {
       throw new WarningError('Não foi possível obter esta mídia agora.', 502);
     }
-    const streams = await invidiousService.getStreams(videoId, signal);
+    const streams = await invidiousService.getStreams(videoId, signal, {
+      maxHeight: mediaType === 'video' && quality ? Number(quality) : undefined
+    });
     Logger.info(`Alternativa resolveu os fluxos em ${elapsed()}.`, 'YouTubeDownloader');
     const meta = this.mergeMeta(fallbackMeta, {
       title: streams.title,
@@ -684,7 +701,7 @@ class BaseDownloaderService implements IDownloaderService {
       const outputPath = join(getTempDir(), `yt-mirror-${tag}.mp3`);
       try {
         await this.downloadToTemp(streams.audioUrl, inputPath, 100 * 1024 * 1024, 25_000, signal);
-        await this.runFfmpeg(['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-compression_level', '9', outputPath], 30_000, signal);
+        await this.runFfmpeg(['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', `${quality ?? '192'}k`, '-compression_level', '9', outputPath], 30_000, signal);
         const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
         return {
           success: true,

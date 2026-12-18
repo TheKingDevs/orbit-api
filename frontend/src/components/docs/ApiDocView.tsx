@@ -164,8 +164,25 @@ function buildExample(
   doc: ApiDoc,
   origin: string,
   token: string,
-  values?: PlaygroundValues
+  values?: PlaygroundValues,
+  // Estado atual dos campos do playground: o exemplo acompanha o que
+  // a pessoa preencheu, em todos os recursos, não só no catálogo.
+  previewValues?: Record<string, string> | null
 ): string {
+  const fieldValue = (param: DocParam): string | null => {
+    if (previewValues && param.name in previewValues) {
+      const current = previewValues[param.name]?.trim() ?? "";
+      return current || (param.required ? sampleValue(param) : null);
+    }
+    const example = doc.example?.[param.name];
+    return example ?? (param.required ? sampleValue(param) : null);
+  };
+  const jsonField = (name: string, value: string): string => {
+    const param = doc.params.find((entry) => entry.name === name);
+    return param?.type === "number" && value.trim() !== "" && Number.isFinite(Number(value))
+      ? `      ${name}: ${Number(value)}`
+      : `      ${name}: ${JSON.stringify(value)}`;
+  };
   const base = (origin || "https://sua-api.com").replace(/\/+$/, "");
   const method = doc.params.some((param) => param.type === "file")
     ? "POST"
@@ -195,36 +212,75 @@ function buildExample(
   } else {
     for (const param of doc.params) {
       if (param.type === "header" || param.name === "apikey" || param.name === "token" || param.type === "file") continue;
-
-      const example = doc.example?.[param.name];
-      const value = example ?? (param.required ? sampleValue(param) : null);
-
+      const value = fieldValue(param);
       if (value) query.set(param.name, value);
     }
   }
 
   const queryString = query.toString();
-  const url = `${base}${doc.path}${doc.preview !== "image-generation" && doc.preview !== "jobs" && queryString ? `?${queryString}` : ""}`;
+  // POST leva os campos no corpo: repetir na URL duplicava o parâmetro.
+  const url = `${base}${doc.path}${doc.method.includes("GET") && queryString ? `?${queryString}` : ""}`;
   const responseType = isBinaryResponse(doc.path) ? "blob" : "json";
 
   if (doc.preview === "jobs") {
+    const current = previewValues ?? {};
+    const kind = current.kind || "download";
+    const creation: string[] =
+      kind === "transcription" || kind === "audio-summary"
+        ? [
+            "const body = new FormData();",
+            `body.append("type", ${JSON.stringify(kind)});`,
+            'body.append("file", fileInput.files[0]);',
+            ...(current.language ? [`body.append("language", ${JSON.stringify(current.language)});`] : []),
+            ...(kind === "audio-summary" && current.style
+              ? [`body.append("style", ${JSON.stringify(current.style)});`]
+              : []),
+            ...(kind === "audio-summary" && current.length
+              ? [`body.append("length", ${JSON.stringify(current.length)});`]
+              : []),
+            "const created = await fetch(",
+            `  "${url}",`,
+            "  {",
+            '    method: "POST",',
+            `    headers: { "x-apikey": \`${token}\` },`,
+            "    body",
+            "  }",
+            ");"
+          ]
+        : [
+            "const created = await fetch(",
+            `  "${url}",`,
+            "  {",
+            '    method: "POST",',
+            "    headers: {",
+            '      "Content-Type": "application/json",',
+            `      "x-apikey": \`${token}\``,
+            "    },",
+            "    body: JSON.stringify({",
+            ...(kind === "image"
+              ? [
+                  '      type: "image",',
+                  `      prompt: ${JSON.stringify(current.prompt || "Uma cidade futurista ao pôr do sol, arte digital")},`,
+                  ...(current.width ? [`      width: ${Number(current.width) || 1024},`] : []),
+                  ...(current.height ? [`      height: ${Number(current.height) || 1024},`] : []),
+                  ...(current.seed ? [`      seed: ${Number(current.seed) || 0},`] : []),
+                  ...(current.model ? [`      model: ${JSON.stringify(current.model)},`] : [])
+                ]
+              : [
+                  '      type: "download",',
+                  `      platform: ${JSON.stringify(current.platform || "play_audio")},`,
+                  ...(current.url ? [`      url: ${JSON.stringify(current.url)},`] : []),
+                  ...(current.name && (!current.url || current.platform === "spotify") ? [`      name: ${JSON.stringify(current.name)},`] : []),
+                  ...(current.mediaType ? [`      mediaType: ${JSON.stringify(current.mediaType)},`] : []),
+                  ...(current.quality ? [`      quality: ${JSON.stringify(current.quality)},`] : [])
+                ]),
+            "    }),",
+            "  }",
+            ");"
+          ];
     return [
       "// Criar o trabalho (só esta chamada consome request):",
-      "const created = await fetch(",
-      `  "${url}",`,
-      "  {",
-      '    method: "POST",',
-      "    headers: {",
-      '      "Content-Type": "application/json",',
-      `      "x-apikey": \`${token}\``,
-      "    },",
-      "    body: JSON.stringify({",
-      '      type: "download",',
-      '      platform: "play_audio",',
-      '      name: "Shape of You"',
-      "    }),",
-      "  }",
-      ");",
+      ...creation,
       "const { job } = await created.json(); // 202, estado real na fila",
       "",
       "// Consultar o andamento (não consome request):",
@@ -247,7 +303,14 @@ function buildExample(
   }
 
   if (doc.preview === "image-generation") {
-    const prompt = doc.example?.prompt ?? "Uma cidade futurista ao pôr do sol, arte digital";
+    const prompt =
+      previewValues?.prompt?.trim() ||
+      doc.example?.prompt ||
+      "Uma cidade futurista ao pôr do sol, arte digital";
+    const width = Number(previewValues?.width) || 1024;
+    const height = Number(previewValues?.height) || 1024;
+    const seed = previewValues?.seed?.trim();
+    const model = previewValues?.model?.trim();
     return [
       "const response = await fetch(",
       `  "${url}",`,
@@ -259,8 +322,10 @@ function buildExample(
       "    },",
       "    body: JSON.stringify({",
       `      prompt: ${JSON.stringify(prompt)},`,
-      "      width: 1024,",
-      "      height: 1024,",
+      `      width: ${width},`,
+      `      height: ${height}${seed || model ? "," : ""}`,
+      ...(seed ? [`      seed: ${Number(seed) || 0}${model ? "," : ""}`] : []),
+      ...(model ? [`      model: ${JSON.stringify(model)}`] : []),
       "    }),",
       "  }",
       ");",
@@ -279,12 +344,11 @@ function buildExample(
       const bodyFields: Record<string, string> = {};
       for (const param of doc.params) {
         if (param.type === "header" || param.name === "apikey" || param.name === "token" || param.type === "file") continue;
-        const example = doc.example?.[param.name];
-        const value = example ?? (param.required ? sampleValue(param) : null);
+        const value = fieldValue(param);
         if (value) bodyFields[param.name] = value;
       }
       const bodyLines = Object.entries(bodyFields)
-        .map(([name, value]) => `      ${name}: ${JSON.stringify(value)}`)
+        .map(([name, value]) => jsonField(name, value))
         .join(",\n");
       return [
         "const response = await fetch(",
@@ -306,9 +370,14 @@ function buildExample(
       ].join("\n");
     }
 
-    const extraFields = Object.entries(doc.example ?? {}).map(
-      ([name, value]) => `body.append(${JSON.stringify(name)}, ${JSON.stringify(value)});`
-    );
+    const extraFields = doc.params
+      .filter((param) => param.type !== "header" && param.type !== "file" && param.name !== "apikey" && param.name !== "token")
+      .flatMap((param) => {
+        const value = fieldValue(param);
+        return value
+          ? [`body.append(${JSON.stringify(param.name)}, ${JSON.stringify(value)});`]
+          : [];
+      });
     return [
       "const body = new FormData();",
       'body.append("file", fileInput.files[0]);',
@@ -450,6 +519,8 @@ export default function ApiDocView({
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(Boolean(doc.playground));
   const [previewError, setPreviewError] = useState(false);
+  const [previewValues, setPreviewValues] = useState<Record<string, string> | null>(null);
+  const [playgroundError, setPlaygroundError] = useState<string | null>(null);
   const autoPreview = useRef(false);
 
   const defaultUsername = user?.name?.trim() || user?.email?.split("@")[0] || "Orbit";
@@ -480,8 +551,8 @@ export default function ApiDocView({
   const token = apiKey ?? "SUA_API_KEY";
   const tokenForDisplay = revealedToken || !apiKey ? token : maskToken(token);
   const exampleValues = doc.playground ? values : undefined;
-  const code = buildExample(doc, origin, tokenForDisplay, exampleValues);
-  const copyCode = buildExample(doc, origin, token, exampleValues);
+  const code = buildExample(doc, origin, tokenForDisplay, exampleValues, previewValues);
+  const copyCode = buildExample(doc, origin, token, exampleValues, previewValues);
   const fullPath = `${origin.replace(/\/+$/, "")}${doc.path}` || doc.path;
 
   function changeVariant(nextVariantId: string) {
@@ -492,6 +563,8 @@ export default function ApiDocView({
     url.searchParams.set("tipo", nextVariantId);
     window.history.replaceState(null, "", url);
 
+    setPreviewValues(null);
+    setPlaygroundError(null);
     const nextDoc = effectiveDoc(baseDoc, nextVariantId);
     if (nextDoc.playground) {
       const defaults = playgroundDefaults(nextDoc.playground, defaultUsername);
@@ -506,12 +579,39 @@ export default function ApiDocView({
     field: K,
     value: PlaygroundValues[K]
   ) {
+    setPlaygroundError(null);
     setValues((current) => ({ ...current, [field]: value }));
   }
 
   function generatePreview() {
     if (!doc.playground || !canGenerate) return;
 
+    // Fora da faixa é aviso simples com o valor digitado mantido na
+    // tela: nada de trocar o número em silêncio nem gerar outra coisa.
+    const animated = doc.playground === "attp" || doc.playground === "abrat";
+    const numericChecks: { value: string; label: string; min: number; max: number; integer?: boolean }[] =
+      isStickerPlayground(doc.playground)
+        ? [
+            { value: values.fontSize, label: "O tamanho da fonte", min: 16, max: 110, integer: true },
+            ...(animated
+              ? [
+                  { value: values.duration, label: "A duração", min: 1, max: 8 },
+                  { value: values.fps, label: "Os quadros por segundo", min: 5, max: 20, integer: true }
+                ]
+              : [])
+          ]
+        : [];
+    for (const check of numericChecks) {
+      const raw = check.value.trim();
+      if (!raw) continue;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || (check.integer && !Number.isInteger(parsed)) || parsed < check.min || parsed > check.max) {
+        setPlaygroundError(`${check.label} deve estar entre ${check.min} e ${check.max}. Confira o valor digitado.`);
+        return;
+      }
+    }
+
+    setPlaygroundError(null);
     setPreviewError(false);
     setPreviewLoading(true);
     setPreviewSrc(buildPreviewUrl(doc.playground, values));
@@ -649,7 +749,12 @@ export default function ApiDocView({
             </div>
 
             {doc.preview && (
-              <ApiPreview key={doc.variantId ?? doc.slug.join("/")} doc={doc} preview={doc.preview} />
+              <ApiPreview
+                key={doc.variantId ?? doc.slug.join("/")}
+                doc={doc}
+                preview={doc.preview}
+                onValuesChange={setPreviewValues}
+              />
             )}
 
             {doc.playground && (
@@ -659,6 +764,7 @@ export default function ApiDocView({
                 </h2>
 
                 <form
+                  noValidate
                   onSubmit={(event) => {
                     event.preventDefault();
                     generatePreview();
@@ -808,6 +914,12 @@ export default function ApiDocView({
                     </div>
                   )}
 
+                  {playgroundError && (
+                    <div role="alert" className="mt-3 rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+                      {playgroundError}
+                    </div>
+                  )}
+
                   <div className="mt-4 overflow-hidden rounded-xl border border-white/[0.07] bg-[#0c0c0e]">
                     <div className={`relative ${previewAspect}`}>
                       {previewSrc && (
@@ -856,6 +968,16 @@ export default function ApiDocView({
                     >
                       {previewLoading ? "Gerando..." : "Gerar pré-visualização"}
                     </button>
+                    {previewSrc && !previewLoading && !previewError && (
+                      <a
+                        href={previewSrc}
+                        download={`orbit-${doc.playground}.${doc.playground === "attp" || doc.playground === "abrat" ? "gif" : "png"}`}
+                        className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-5 text-sm font-semibold text-zinc-200 transition hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60"
+                      >
+                        <Icon name="download" className="h-4 w-4" />
+                        Baixar resultado
+                      </a>
+                    )}
                     <span className="text-xs text-zinc-500">
                       {doc.playground === "abrat" || doc.playground === "attp"
                         ? "GIF animado · "

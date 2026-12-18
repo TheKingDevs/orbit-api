@@ -213,7 +213,12 @@ export interface DownloadJobInput {
   url?: string;
   name?: string;
   mediaType?: string;
+  /** Qualidade do YouTube: altura do vídeo ou bitrate do MP3. */
+  quality?: string;
 }
+
+const VIDEO_JOB_QUALITIES = ["360", "480", "720", "1080"];
+const AUDIO_JOB_QUALITIES = ["128", "192", "320"];
 
 /** Monta o corpo de criação de um trabalho de download, validando antes de enviar. */
 export function buildDownloadJobPayload(input: DownloadJobInput): JobPayloadResult {
@@ -255,6 +260,24 @@ export function buildDownloadJobPayload(input: DownloadJobInput): JobPayloadResu
     payload.url = url;
   }
 
+  const quality = input.quality?.trim() ?? "";
+  if (quality) {
+    const audioPlatform = platformCode === "ytdl_audio" || platformCode === "play_audio";
+    const videoPlatform = platformCode === "ytdl_video" || platformCode === "play_video";
+    if (!audioPlatform && !videoPlatform) {
+      return { error: "A qualidade só funciona nas plataformas YTDL e Play." };
+    }
+    const allowed = audioPlatform ? AUDIO_JOB_QUALITIES : VIDEO_JOB_QUALITIES;
+    if (!allowed.includes(quality)) {
+      return {
+        error: audioPlatform
+          ? "A qualidade do áudio deve ser 128, 192 ou 320."
+          : "A qualidade do vídeo deve ser 360, 480, 720 ou 1080."
+      };
+    }
+    payload.quality = quality;
+  }
+
   if (platform.mediaTypes) {
     const mediaType = input.mediaType?.trim() || platform.mediaTypeDefault;
     if (!mediaType || !platform.mediaTypes.includes(mediaType)) {
@@ -280,15 +303,18 @@ export function jobOfferForDoc(
 ): { payload: Record<string, unknown>; label: string } | null {
   const name = values.name?.trim() ?? "";
   const url = values.url?.trim() ?? "";
+  const quality = values.quality?.trim() ?? "";
+  const withQuality = (payload: Record<string, unknown>) =>
+    quality ? { ...payload, quality } : payload;
 
   switch (path) {
     case "/api/download/play_audio":
       return name
-        ? { payload: { type: "download", platform: "play_audio", name }, label: "Play Áudio" }
+        ? { payload: withQuality({ type: "download", platform: "play_audio", name }), label: "Play Áudio" }
         : null;
     case "/api/download/play_video":
       return name
-        ? { payload: { type: "download", platform: "play_video", name }, label: "Play Vídeo" }
+        ? { payload: withQuality({ type: "download", platform: "play_video", name }), label: "Play Vídeo" }
         : null;
     case "/api/download/spotify": {
       if (!url && !name) return null;
@@ -299,11 +325,11 @@ export function jobOfferForDoc(
     }
     case "/api/download/ytdl_audio":
       return url
-        ? { payload: { type: "download", platform: "ytdl_audio", url }, label: "YTDL Áudio" }
+        ? { payload: withQuality({ type: "download", platform: "ytdl_audio", url }), label: "YTDL Áudio" }
         : null;
     case "/api/download/ytdl_video":
       return url
-        ? { payload: { type: "download", platform: "ytdl_video", url }, label: "YTDL Vídeo" }
+        ? { payload: withQuality({ type: "download", platform: "ytdl_video", url }), label: "YTDL Vídeo" }
         : null;
     default:
       return null;

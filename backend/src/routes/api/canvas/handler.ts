@@ -134,7 +134,7 @@ export async function processImageRoute(
     );
   }
 
-  const dto = ValidatorUtil.validateStickerPayload(params);
+  const dto = ValidatorUtil.validateStickerPayload(params, 'efeitos');
   if (typeof source === 'string' && !source.startsWith('data:')) {
     source = dto.url || validateSafeUrl(source, { fieldName: 'url' });
   }
@@ -151,7 +151,7 @@ export async function processImageRoute(
     headers: {
       'Content-Type': contentTypeOutput,
       'Content-Length': String(output.length),
-      'Content-Disposition': `inline; filename="orbit-sticker.${format}"`,
+      'Content-Disposition': `inline; filename="orbit-efeito.${format}"`,
       'Cache-Control': 'private, max-age=3600'
     }
   });

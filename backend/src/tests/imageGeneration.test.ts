@@ -182,6 +182,32 @@ describe('geração de imagem síncrona', () => {
     await expect(imageGenerationRoute(imageRequest({ prompt: 'x' }))).rejects.toMatchObject({ statusCode: 502 });
   });
 
+  test('limite do provedor vira mensagem em português, sem texto cru nem endereço de rede', async () => {
+    process.env.IMAGE_GEN_MIN_INTERVAL_MS = '0';
+    // O provedor responde em inglês, com endereço de rede e a espera
+    // real: só a espera pode chegar ao usuário, traduzida.
+    mockFetch(async () => new Response(
+      JSON.stringify({ error: { message: 'Rate limit exceeded for IP 203.0.113.9. Retry after 1s.' } }),
+      { status: 429, headers: { 'content-type': 'application/json' } }
+    ));
+    const error = await imageGenerationRoute(imageRequest({ prompt: 'x' })).catch((e) => e);
+    expect(error.statusCode).toBe(429);
+    expect(error.message).toContain('Aguarde 1 segundo');
+    expect(error.message).not.toContain('203.0.113.9');
+    expect(error.message).not.toContain('Rate limit');
+  });
+
+  test('erro qualquer do provedor não repassa o texto cru', async () => {
+    process.env.IMAGE_GEN_MIN_INTERVAL_MS = '0';
+    mockFetch(async () => new Response(
+      JSON.stringify({ error: { message: 'Upstream exploded at 203.0.113.9' } }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    ));
+    const error = await imageGenerationRoute(imageRequest({ prompt: 'x' })).catch((e) => e);
+    expect(error.statusCode).toBe(502);
+    expect(error.message).toBe('Não foi possível gerar a imagem agora. Tente novamente mais tarde.');
+  });
+
   test('trabalho desconhecido no endpoint único devolve 404', async () => {
     const req = new Request('http://localhost:3101/api/jobs/inexistente', {
       headers: { 'x-apikey': apiKey, 'user-agent': userAgent }

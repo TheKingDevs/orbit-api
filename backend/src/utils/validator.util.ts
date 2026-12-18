@@ -115,11 +115,21 @@ export class ValidatorUtil {
     return result.data;
   }
 
-  static validateStickerPayload(payload: any): StickerDTO {
+  static validateStickerPayload(
+    payload: any,
+    // O mesmo esquema valida os Efeitos do Canvas: a mensagem precisa
+    // citar o recurso que a pessoa chamou, nunca outro.
+    context: 'sticker' | 'efeitos' = 'sticker'
+  ): StickerDTO {
     const result = StickerSchema.safeParse(payload);
     if (!result.success) {
       const formattedErrors = formatIssues(result.error.issues);
-      throw new InvalidParameterError('Parâmetros do sticker inválidos.', formattedErrors);
+      throw new InvalidParameterError(
+        context === 'efeitos'
+          ? 'Parâmetros dos efeitos inválidos.'
+          : 'Parâmetros do sticker inválidos.',
+        formattedErrors
+      );
     }
     return result.data;
   }

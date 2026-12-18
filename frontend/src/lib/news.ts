@@ -37,7 +37,12 @@ export const NEWS: NewsEntry[] = [
       "**IA de texto equilibrada** responde de verdade, sem cair no tempo limite.",
       "**Resumo** respeita o idioma pedido e o tamanho: detalhado é maior que o equilibrado, sem cortar no meio da frase.",
       "**Transcrição** de áudio longo mais rápida, com os trechos processados ao mesmo tempo.",
-      "**OCR** lê português, inglês e espanhol com os acentos certos."
+      "**OCR** lê português, inglês e espanhol com os acentos certos.",
+      "**YTDL e Play** aceitam **quality**: altura do vídeo ou bitrate do MP3, também nos trabalhos.",
+      "**Pré-visualização** com todos os campos documentados, exemplo de código acompanhando o que você preenche e botão para baixar o resultado dos cartões e stickers.",
+      "**Trabalhos** também criam transcrição e resumo de áudio pela página, e a lista mostra o estado real.",
+      "**Saldo** do painel atualiza ao voltar para a página e depois de cada execução.",
+      "Mensagens de erro simples em português, citando o recurso certo."
     ]
   },
   {

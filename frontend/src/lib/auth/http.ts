@@ -22,6 +22,24 @@ export class ApiError extends Error {
   }
 }
 
+/** Execução que pode ter consumido cota: o saldo real é relido do servidor. */
+export const QUOTA_CHANGED_EVENT = "orbit:quota-may-have-changed";
+
+function mayConsumeQuota(path: string, method: string): boolean {
+  if (!path.startsWith("/api/")) return false;
+  // Sessão, saldo e histórico não consomem; consultar/listar/cancelar
+  // trabalho também não. Prévia gratuita idem.
+  if (path.startsWith("/api/auth/") || path.startsWith("/api/user/")) return false;
+  if (path.includes("preview=docs")) return false;
+  if (path.startsWith("/api/jobs") && method !== "POST") return false;
+  return true;
+}
+
+function notifyQuotaMayHaveChanged(path: string, method: string): void {
+  if (typeof window === "undefined" || !mayConsumeQuota(path, method)) return;
+  window.dispatchEvent(new Event(QUOTA_CHANGED_EVENT));
+}
+
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
 }
@@ -59,13 +77,21 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
   }
 
-  const response = await fetch(path, {
-    ...init,
-    method,
-    headers,
-    credentials: "same-origin",
-    cache: "no-store"
-  });
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      method,
+      headers,
+      credentials: "same-origin",
+      cache: "no-store"
+    });
+  } catch (fetchError) {
+    // Mesmo sem resposta, o servidor pode ter consumido: relê o saldo.
+    notifyQuotaMayHaveChanged(path, method);
+    throw fetchError;
+  }
+  notifyQuotaMayHaveChanged(path, method);
 
   if (response.status === 401) {
     clearSessionSnapshot();
