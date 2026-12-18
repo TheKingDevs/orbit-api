@@ -30,7 +30,10 @@ export const NEWS: NewsEntry[] = [
       "**Downloads** aceitam os parâmetros na URL ou no corpo da requisição, do mesmo jeito em todos.",
       "**Busca do YouTube** aceita **limit** de 1 a 50 para escolher quantos vídeos voltar.",
       "**Resumo** declara o idioma real do texto entregue.",
-      "**Trabalhos**: documentação completa de criar, listar, consultar e cancelar."
+      "**Trabalhos**: documentação completa de criar, listar, consultar e cancelar.",
+      "**IA de texto**: volta a responder, sem precisar de chave.",
+      "**Resumo de áudio**: resume de verdade, cobrindo começo, meio e fim.",
+      "**Play**: reaproveita a mesma busca da pesquisa e responde mais rápido."
     ]
   },
   {
