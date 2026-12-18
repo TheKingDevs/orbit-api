@@ -47,3 +47,6 @@ scripts/.tools/
 
 # arquivo local descartável (não versionar)
 yt-direct.md
+
+# artefato local de verificacao de build
+backend/~/
