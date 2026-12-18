@@ -89,7 +89,11 @@ export function isValidMirrorHost(host: unknown): host is string {
 }
 
 class InvidiousService {
-  async getStreams(videoId: string, signal?: AbortSignal): Promise<InvidiousStreams> {
+  async getStreams(
+    videoId: string,
+    signal?: AbortSignal,
+    options: { audioOnly?: boolean } = {}
+  ): Promise<InvidiousStreams> {
     const hosts = await discoverInstances(signal);
     if (hosts.length === 0) {
       throw new DangerError('Não foi possível localizar um espelho público de vídeo.', 502);
@@ -115,13 +119,15 @@ class InvidiousService {
         .map(itag => adaptive.find((f: any) => Number(f?.itag) === itag && typeof f?.url === 'string'))
         .find(Boolean);
       const audio = adaptive.find((f: any) => Number(f?.itag) === AUDIO_ITAG && typeof f?.url === 'string');
-      if (!video || !audio) throw new Error('Espelho sem fluxos de vídeo/áudio.');
+      if (!audio || (!video && !options.audioOnly)) {
+        throw new Error('Espelho sem fluxos de vídeo/áudio.');
+      }
       return {
         title: typeof data.title === 'string' ? data.title : undefined,
         author: typeof data.author === 'string' ? data.author : undefined,
         duration: typeof data.lengthSeconds === 'number' ? data.lengthSeconds : 0,
         thumbnail: pickThumbnail(data, videoId),
-        videoUrl: validateSafeUrl(String(video.url)),
+        videoUrl: video ? validateSafeUrl(String(video.url)) : '',
         audioUrl: validateSafeUrl(String(audio.url))
       };
     });

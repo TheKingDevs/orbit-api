@@ -5,13 +5,16 @@ import { DangerError, WarningError } from '@errors/index';
 import { Logger } from '@utils/logger';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { getTempDir } from '@utils/temp.util';
-import { validateSafeUrl } from '@utils/urlSecurity.util';
+import { fetchSafeUrl, validateSafeUrl } from '@utils/urlSecurity.util';
 import { TtlCache, shareInflight } from '@utils/ttlCache.util';
 import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
-import { youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { invidiousService } from '@services/invidious.service';
+import { childProcessEnv } from '@utils/subprocess.util';
+import { createWriteStream, rmSync } from 'node:fs';
 
 export interface SpotifyDownload {
   stored: StoredMedia;
@@ -31,6 +34,25 @@ export const SPOTIFY_DEADLINE_MS = 40_000;
 export const SPOTIFY_JOB_DEADLINE_MS = 60_000;
 export const SPOTIFY_CANDIDATE_CAP_MS = 18_000;
 const DURATION_TOLERANCE_SECONDS = 10;
+
+/**
+ * Mensagem de falha da origem. Dentro de um trabalho não faz sentido
+ * sugerir "envie como trabalho": o erro real é dito direto. Fora dele,
+ * a sugestão aponta o caminho assíncrono.
+ */
+export function spotifyOriginFailureMessage(
+  isJob: boolean,
+  kind: 'refused' | 'timeout' | 'failed'
+): string {
+  const base = kind === 'refused'
+    ? 'A origem do áudio está recusando pedidos deste servidor agora.'
+    : kind === 'timeout'
+      ? 'Não foi possível obter o áudio desta faixa dentro do tempo limite.'
+      : 'Não foi possível obter o áudio desta faixa agora.';
+  return isJob
+    ? `${base} Tente novamente mais tarde.`
+    : `${base} Tente novamente em instantes ou envie como trabalho em POST /api/jobs.`;
+}
 
 /**
  * Cache de faixas resolvidas (25 min, 200 entradas): repetir o mesmo
@@ -301,19 +323,22 @@ class SpotifyService {
       author: metadata.artist,
       thumbnail: metadata.thumbnail
     };
-    if (!youtubeOriginCircuit.allow()) {
-      throw new WarningError(
-        'A origem do áudio está recusando pedidos deste servidor agora. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
-        502
-      );
-    }
+    const isJob = Boolean(signal);
     const remainingMs = () => deadlineMs - (Date.now() - startedAt);
+    if (!youtubeOriginCircuit.allow()) {
+      // Origem recusando este servidor: o trabalho (e o pedido direto
+      // com tempo de sobra) tenta a alternativa de rede antes de
+      // falhar — sem ela, enviar como trabalho repetia a mesma recusa
+      // pelo mesmo caminho. Sem promessa: se a alternativa também
+      // recusar, o erro real volta.
+      const mirrored = await this.tryMirrorDownload(ranked, meta, remainingMs(), signal);
+      if (mirrored) return mirrored;
+      if (signal?.aborted) throw new Error('Operação cancelada.');
+      throw new WarningError(spotifyOriginFailureMessage(isJob, 'refused'), 502);
+    }
     if (remainingMs() < 8_000) {
       youtubeOriginCircuit.releaseProbe();
-      throw new WarningError(
-        'Não foi possível obter o áudio desta faixa dentro do tempo limite. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
-        504
-      );
+      throw new WarningError(spotifyOriginFailureMessage(isJob, 'timeout'), 504);
     }
     // Dois melhores candidatos em paralelo, cada um com teto próprio
     // e cancelamento real do perdedor: em série, três candidatos sem
@@ -390,13 +415,149 @@ class SpotifyService {
         }
       }
       youtubeOriginCircuit.recordFailure();
-      throw new WarningError(
-        'Não foi possível obter o áudio desta faixa agora. Tente novamente em instantes ou envie como trabalho em POST /api/jobs.',
-        502
-      );
+      // Última tentativa pela alternativa de rede, se ainda há tempo:
+      // é ela que dá ao trabalho uma chance real quando a origem
+      // recusa o IP deste servidor.
+      if (remainingMs() >= 12_000) {
+        const mirrored = await this.tryMirrorDownload(ranked, meta, remainingMs(), signal);
+        if (mirrored) return mirrored;
+        if (signal?.aborted) throw new Error('Operação cancelada.');
+      }
+      throw new WarningError(spotifyOriginFailureMessage(isJob, 'failed'), 502);
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  /**
+   * Alternativa de rede para o áudio da faixa: resolve o fluxo pelo
+   * espelho público de vídeos (saída de rede diferente da deste
+   * servidor) e converte para MP3. Devolve null quando a alternativa
+   * também não entrega, para quem chama mostrar o erro real.
+   */
+  private async tryMirrorDownload(
+    ranked: SpotifyCandidate[],
+    meta: MediaMetadata,
+    budgetMs: number,
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload | null> {
+    if (budgetMs < 8_000 || !youtubeMirrorCircuit.allow()) return null;
+    const deadline = Date.now() + budgetMs;
+    for (const candidate of ranked.slice(0, 2)) {
+      if (signal?.aborted) return null;
+      const remaining = deadline - Date.now();
+      if (remaining < 8_000) break;
+      try {
+        const produced = await this.downloadCandidateViaMirror(
+          candidate.videoId,
+          remaining,
+          signal
+        );
+        youtubeMirrorCircuit.recordSuccess();
+        const stored = await storageService.registerLocalFile(
+          produced.path,
+          'audio',
+          produced.extension
+        );
+        return { stored, metadata: meta };
+      } catch (error) {
+        if (signal?.aborted) return null;
+        Logger.warning(
+          `Alternativa de áudio falhou (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}).`,
+          'Spotify'
+        );
+      }
+    }
+    youtubeMirrorCircuit.recordFailure();
+    return null;
+  }
+
+  private async downloadCandidateViaMirror(
+    videoId: string,
+    budgetMs: number,
+    signal?: AbortSignal
+  ): Promise<{ path: string; extension: 'mp3' }> {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), Math.max(3_000, budgetMs));
+    timer.unref?.();
+    const tag = randomUUID();
+    const inputPath = join(getTempDir(), `spotify-mirror-${tag}.m4a`);
+    const outputPath = join(getTempDir(), `spotify-mirror-${tag}.mp3`);
+    try {
+      const streams = await invidiousService.getStreams(videoId, controller.signal, {
+        audioOnly: true
+      });
+      const response = await fetchSafeUrl(streams.audioUrl, {
+        headers: { Accept: '*/*' },
+        signal: controller.signal
+      });
+      if (!response.ok || !response.body) {
+        throw new WarningError(`Falha ao baixar o áudio (HTTP ${response.status}).`, 502);
+      }
+      const maxBytes = 100 * 1024 * 1024;
+      const declared = Number(response.headers.get('content-length') || 0);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await response.body.cancel().catch(() => undefined);
+        throw new WarningError('O áudio excede o limite permitido.', 400);
+      }
+      const reader = response.body.getReader();
+      const stream = createWriteStream(inputPath);
+      let written = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          written += value.byteLength;
+          if (written > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new WarningError('O áudio excede o limite permitido.', 400);
+          }
+          if (!stream.write(value)) {
+            await new Promise<void>(resolve => stream.once('drain', resolve));
+          }
+        }
+      } finally {
+        stream.end();
+      }
+      if (written === 0) throw new WarningError('O áudio baixado veio vazio.', 502);
+      await this.convertToMp3(inputPath, outputPath, controller.signal);
+      return { path: outputPath, extension: 'mp3' };
+    } catch (error) {
+      try { rmSync(outputPath, { force: true }); } catch { /* temporário */ }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      try { rmSync(inputPath, { force: true }); } catch { /* temporário */ }
+    }
+  }
+
+  private async convertToMp3(
+    inputPath: string,
+    outputPath: string,
+    signal: AbortSignal
+  ): Promise<void> {
+    const ffmpeg = Bun.which('ffmpeg');
+    if (!ffmpeg) throw new DangerError('Conversor de áudio indisponível.', 502);
+    const proc = Bun.spawn(
+      [
+        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-protocol_whitelist', 'file',
+        '-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k',
+        '-compression_level', '9', outputPath
+      ],
+      { stdout: 'ignore', stderr: 'ignore', env: childProcessEnv() }
+    );
+    const onAbort = () => { try { proc.kill(); } catch { /* já encerrado */ } };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    const exitCode = await proc.exited;
+    signal.removeEventListener('abort', onAbort);
+    if (signal.aborted) throw new Error('Operação cancelada.');
+    if (exitCode !== 0) throw new WarningError('Não foi possível converter o áudio.', 502);
   }
 
   private async downloadCandidate(
