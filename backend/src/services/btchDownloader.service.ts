@@ -167,7 +167,7 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
         name: nameMatch?.[1]
           ? decodeURIComponent(nameMatch[1].replace(/"/g, ''))
           : `documento.${native.extension}`,
-        size: probe.headers.get('content-length')
+        size: Number(probe.headers.get('content-length')) > 0
           ? Number(probe.headers.get('content-length'))
           : undefined,
         download: native.exportUrl,
@@ -218,7 +218,13 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
         }
       }
       if (!confirmedUrl) {
-        throw new DangerError('Não foi possível resolver o arquivo do Google Drive.', 502);
+        // Sem formulário de confirmação, a página é a de acesso/login:
+        // o arquivo não está compartilhado publicamente. Erro simples
+        // dizendo o que fazer, em vez de falha genérica de serviço.
+        throw new WarningError(
+          'Este arquivo não está público. Compartilhe como "qualquer pessoa com o link" e tente novamente.',
+          422
+        );
       }
       response = await fetchSafeUrl(confirmedUrl, {
         method: 'HEAD',
@@ -235,7 +241,7 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
       return {
         status: true,
         name: fileId,
-        size: response.headers.get('content-length')
+        size: Number(response.headers.get('content-length')) > 0
           ? Number(response.headers.get('content-length'))
           : undefined,
         download: confirmedUrl,
@@ -251,7 +257,7 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
     return {
       status: true,
       name: nameMatch?.[1] ? decodeURIComponent(nameMatch[1].replace(/"/g, '')) : fileId,
-      size: response.headers.get('content-length')
+      size: Number(response.headers.get('content-length')) > 0
         ? Number(response.headers.get('content-length'))
         : undefined,
       download: directUrl,
@@ -925,7 +931,12 @@ class BtchDownloaderService implements IBtchDownloaderService {
       }
 
       if (providerFailure(response)) {
-        throw new DangerError(`Não foi possível obter a mídia de ${downloader.label}.`, 502);
+        throw new DangerError(
+          platform === 'google-drive'
+            ? 'Não foi possível obter o arquivo. Confira se ele está compartilhado como "qualquer pessoa com o link".'
+            : `Não foi possível obter a mídia de ${downloader.label}. Confira se a publicação é pública e contém mídia.`,
+          502
+        );
       }
 
       const clean = sanitizeResponse(response);
@@ -950,6 +961,11 @@ class BtchDownloaderService implements IBtchDownloaderService {
           Logger.info('Provedor do Google Drive falhou; tentando resolução direta do arquivo público.', 'Provedor');
           return normalizeDriveResponse(await resolveDriveFileDirect(url), url);
         } catch (fallbackError) {
+          // Arquivo não público é resposta definitiva e acionável:
+          // ela vale mais que o erro genérico do provedor.
+          if (fallbackError instanceof WarningError && fallbackError.statusCode === 422) {
+            throw fallbackError;
+          }
           Logger.error(
             `Falha na resolução direta do Google Drive: ${fallbackError instanceof Error ? fallbackError.message : 'erro desconhecido'}`,
             'Provedor'

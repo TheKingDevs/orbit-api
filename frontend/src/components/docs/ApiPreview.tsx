@@ -9,6 +9,12 @@ import type { ApiDoc, DocPreview } from "@lib/docs";
 const SHAZAM_SAMPLE =
   "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/57/a5/85/57a585aa-f1bc-7619-881b-f8a04a5541d5/mzaf_6906185026678279401.plus.aac.p.m4a";
 const SOUNDCLOUD_SAMPLE = "https://soundcloud.com/forss/flickermood";
+// Fala real de exemplo (25s, inglês): transcrever/resumir sem arquivo
+// usa este áudio, nunca a prévia musical do reconhecimento.
+const SPEECH_SAMPLE =
+  "https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e5/Dr_John_Hall_voice.ogg/Dr_John_Hall_voice.ogg.mp3";
+// Imagem de exemplo do OCR, servida pelo próprio site.
+const OCR_SAMPLE = "/ocr-exemplo.png";
 
 type JsonObject = Record<string, unknown>;
 
@@ -150,7 +156,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
       ];
     case "image-generation":
       return [
-        { name: "prompt", label: "Descrição da imagem", placeholder: "Uma cidade futurista ao pôr do sol, arte digital" },
+        { name: "prompt", label: "Descrição da imagem", placeholder: "An orange cat wearing a blue hat, detailed digital illustration", hint: "Descrições em inglês costumam ser seguidas com mais fidelidade." },
         { name: "width", label: "Largura", placeholder: "1024" },
         { name: "height", label: "Altura", placeholder: "1024" },
         { name: "seed", label: "Semente (opcional)", placeholder: "42" },
@@ -374,15 +380,29 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
     case "ocr":
       return { language: "auto" };
     case "image-generation":
-      return { prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital", width: "1024", height: "1024" };
+      return {
+        prompt: "An orange cat wearing a blue hat, sitting on a red chair next to a window, detailed digital illustration",
+        width: "1024",
+        height: "1024",
+        model: "flux"
+      };
     case "youtube":
       return { query: "gatos fofos" };
     case "pinterest":
       return { url: "https://br.pinterest.com/pin/769834130090232508/", type: "image" };
     case "shazam":
       return { audioUrl: SHAZAM_SAMPLE };
-    case "download":
-      return {};
+    case "download": {
+      // Exemplos públicos reais, conferidos: cada um retorna mídia.
+      const examples: Record<string, Record<string, string>> = {
+        threads: { url: "https://www.threads.com/@nasa/post/DdmUzAeFFDu", type: "auto" },
+        "google-drive": {
+          url: "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit"
+        },
+        twitter: { url: "https://x.com/TheEllenShow/status/440322224407314432", type: "auto" }
+      };
+      return examples[doc.slug[1]] ?? {};
+    }
     case "media":
       if (doc.slug.includes("play-audio")) {
         return { name: "Shape of You" };
@@ -413,7 +433,9 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
       }
       return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" };
     case "tiktok-images":
-      return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };
+      // Post de fotos de verdade (o exemplo antigo era um vídeo e
+      // gerava erro de tipo incompatível).
+      return { url: "https://www.tiktok.com/@pazeamores/photo/7641950797319703815" };
     case "effects":
       return {
         url: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400",
@@ -1300,7 +1322,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     preview === "to-gif" ||
     preview === "transcribe" ||
     preview === "audio-summarize" ||
-    (preview === "ocr" && Boolean(selectedFile)) ||
+    preview === "ocr" ||
     (preview === "shazam" && Boolean(selectedFile)) ||
     fields.length === 0 ||
     fields.some((field) => Boolean(values[field.name]?.trim()));
@@ -1410,18 +1432,19 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     }
 
     if (preview === "ocr") {
-      if (!selectedFile) {
-        setError("Selecione uma imagem para executar o OCR.");
-        return;
-      }
-
       setLoading(true);
       setError(null);
       setResult(null);
 
       try {
         const formData = new FormData();
-        formData.append("file", selectedFile);
+        if (selectedFile) {
+          formData.append("file", selectedFile);
+        } else {
+          const sampleRes = await fetch(OCR_SAMPLE);
+          if (!sampleRes.ok) throw new Error("Não foi possível carregar a imagem de exemplo.");
+          formData.append("file", await sampleRes.blob(), "ocr-exemplo.png");
+        }
         if (values.language?.trim()) formData.append("language", values.language.trim());
         const data = await apiFetch<unknown>(doc.path, { method: "POST", body: formData });
         setResult(data);
@@ -1443,9 +1466,10 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         if (selectedFile) {
           formData.append("file", selectedFile);
         } else {
-          const sampleRes = await fetch(SHAZAM_SAMPLE);
+          const sampleRes = await fetch(SPEECH_SAMPLE);
+          if (!sampleRes.ok) throw new Error("Não foi possível carregar o áudio de exemplo.");
           const sampleBlob = await sampleRes.blob();
-          formData.append("file", sampleBlob, "sample.m4a");
+          formData.append("file", sampleBlob, "sample.mp3");
         }
         for (const name of ["language", "style", "length"]) {
           const value = values[name]?.trim();
@@ -1471,9 +1495,10 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         if (selectedFile) {
           formData.append("file", selectedFile);
         } else {
-          const sampleRes = await fetch(SHAZAM_SAMPLE);
+          const sampleRes = await fetch(SPEECH_SAMPLE);
+          if (!sampleRes.ok) throw new Error("Não foi possível carregar o áudio de exemplo.");
           const sampleBlob = await sampleRes.blob();
-          formData.append("file", sampleBlob, "sample.m4a");
+          formData.append("file", sampleBlob, "sample.mp3");
         }
         if (values.language?.trim()) {
           formData.append("language", values.language.trim());
@@ -1668,7 +1693,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-zinc-400">Arquivo de áudio (máx. 50 MB)</span>
               <span className="text-[11px] text-zinc-500 truncate max-w-[200px]">
-                {selectedFile ? selectedFile.name : "Nenhum selecionado (usará áudio de exemplo)"}
+                {selectedFile ? selectedFile.name : preview === "shazam" ? "Nenhum selecionado (usará áudio de exemplo)" : "Nenhum selecionado (usará fala de exemplo)"}
               </span>
             </div>
             <input
@@ -1685,7 +1710,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-zinc-400">Imagem para OCR</span>
               <span className="text-[11px] text-zinc-500 truncate max-w-[200px]">
-                {selectedFile ? selectedFile.name : "Selecione uma imagem (máx. 15 MB)"}
+                {selectedFile ? selectedFile.name : "Nenhuma selecionada (usará imagem de exemplo)"}
               </span>
             </div>
             <input

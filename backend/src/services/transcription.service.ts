@@ -226,8 +226,19 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       const part = await this.engine.transcribe(chunk, sampleRate, language);
       if (!detected && part.language) detected = part.language;
       const text = part.text.trim();
-      // Trecho degenerado é descartado, não contamina o todo.
-      if (text && !isDegenerateTranscript(text)) parts.push(text);
+      if (text && !isDegenerateTranscript(text)) {
+        parts.push(text);
+      } else if (chunkSeconds > 12) {
+        // Trecho degenerado (ex.: detecção automática de idioma
+        // errada num trecho longo) é refeito em pedaços menores,
+        // que reiniciam o contexto, antes de ser descartado —
+        // descartar direto perdia a fala inteira do trecho.
+        const retry = await this.transcribeInChunks(chunk, sampleRate, language, 12);
+        if (!detected && retry.language) detected = retry.language;
+        if (retry.text && !isDegenerateTranscript(retry.text)) parts.push(retry.text);
+      }
+      // Sem recuperação, o trecho degenerado é descartado e não
+      // contamina o todo.
     }
     return { text: parts.join(' ').trim(), language: detected };
   }

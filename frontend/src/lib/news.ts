@@ -45,7 +45,12 @@ export const NEWS: NewsEntry[] = [
       "GIF do Pinterest mais leve e rápido, e o mesmo pin reaproveitado entre imagem, gif e vídeo.",
       "Busca de vídeos com success nas duas versões (v1 em português, v2 em inglês), saldo com tipos estáveis, metadados sempre com os mesmos campos e imagem gerada com link que abre direto por tempo curto.",
       "Repetir o mesmo pedido já respondido do cache não consome cota de novo.",
-      "Preview dos downloads tocando de verdade: Instagram, TikTok (vídeo e áudio), Facebook, SoundCloud e CapCut reproduzem no player e a imagem do Pinterest aparece, porque o link da mídia agora abre direto no navegador por tempo curto, sem baixar o arquivo inteiro antes. O botão Baixar entrega o arquivo com o título da mídia como nome, e o álbum continua em carrossel."
+      "Preview dos downloads tocando de verdade: Instagram, TikTok (vídeo e áudio), Facebook, SoundCloud e CapCut reproduzem no player e a imagem do Pinterest aparece, porque o link da mídia agora abre direto no navegador por tempo curto, sem baixar o arquivo inteiro antes. O botão Baixar entrega o arquivo com o título da mídia como nome, e o álbum continua em carrossel.",
+      "Playgrounds com exemplos que funcionam: Threads, Google Drive e Twitter/X já vêm preenchidos com publicações e arquivo públicos reais, e a mídia do Threads aparece na prévia.",
+      "Documento, planilha e apresentação públicos do Drive aceitos pelo link copiado do editor; arquivo não compartilhado explica como liberar o acesso.",
+      "OCR sem arquivo usa uma imagem de exemplo do próprio site; transcrever e resumir sem arquivo usam uma fala real de exemplo, com transcrição e resumo de verdade.",
+      "TikTok Imagens vem com um post de fotos de verdade, em vez de um vídeo que gerava erro de tipo.",
+      "Geração de imagem segue melhor a descrição: exemplo em inglês com todos os elementos, modelo de qualidade já selecionado e descrição em português traduzida antes de gerar quando possível."
     ]
   },
   {
