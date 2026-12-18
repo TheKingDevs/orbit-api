@@ -190,8 +190,8 @@ export default function DashboardHome({
                   {currentPlan === "basic"
                     ? "Saldo de requests"
                     : limitPeriod === "month"
-                      ? "Requests"
-                      : "Requests hoje"}
+                      ? "Restantes"
+                      : "Restantes hoje"}
                 </dt>
                 <dd className="text-sm font-semibold text-white">{requestsLabel}</dd>
               </div>
@@ -212,9 +212,13 @@ export default function DashboardHome({
                 </p>
               ) : (
                 <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-                  {(dailyRequests ?? 0).toLocaleString("pt-BR")} requests hoje
+                  {(dailyRequests ?? 0).toLocaleString("pt-BR")} usados hoje
                   {dailyQuotaUsed !== undefined
-                    ? `; ${dailyQuotaUsed} da cota diária`
+                    ? `; ${dailyQuotaUsed} consumiram a cota diária${
+                        (dailyRequests ?? 0) > dailyQuotaUsed
+                          ? " (repetição em cache não consome cota)"
+                          : ""
+                      }`
                     : ""}
                   {credits > 0
                     ? `. Inclui ${credits.toLocaleString("pt-BR")} de saldo pago preservado${

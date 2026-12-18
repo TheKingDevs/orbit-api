@@ -474,7 +474,7 @@ function AccountContent() {
         />
         <SummaryCard
           icon="key"
-          label={plan === 'basic' ? 'Saldo de requests' : 'Requests hoje'}
+          label={plan === 'basic' ? 'Saldo de requests' : 'Restantes hoje'}
           value={requestsLabel}
           detail={
             limit === null
@@ -483,7 +483,7 @@ function AccountContent() {
                 : 'Sem limite mensal'
               : plan === 'basic'
                 ? `Saldo acumulativo${creditExpiresAt ? ` válido até ${new Date(creditExpiresAt).toLocaleDateString('pt-BR')}` : ''}; ${used} requests no mês`
-                : `${used} requests hoje${dailyQuotaUsed !== undefined ? `; ${dailyQuotaUsed} da cota de ${limit}` : ` de ${limit}`}${credits > 0 ? `; inclui ${credits.toLocaleString('pt-BR')} de saldo pago` : ''}`
+                : `${used} usados hoje${dailyQuotaUsed !== undefined ? `; ${dailyQuotaUsed} consumiram a cota de ${limit}${used > dailyQuotaUsed ? ' (repetição em cache não consome cota)' : ''}` : ` de ${limit}`}${credits > 0 ? `; inclui ${credits.toLocaleString('pt-BR')} de saldo pago` : ''}`
           }
         />
         <SummaryCard
