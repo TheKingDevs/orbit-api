@@ -1,7 +1,8 @@
 import { router } from '@routes/index';
 import { handleRouteError } from '@middlewares/errorHandler';
 import { Logger } from '@utils/logger';
-import { finalizeAuthenticatedRequest, tracedUser } from '@services/requestTrace.service';
+import { finalizeAuthenticatedRequest } from '@services/requestTrace.service';
+import { failureStatusOf, settleRequestCharge } from '@services/chargeRefund.service';
 import { runWithCacheHitTracking } from '@utils/cacheHit.util';
 import { AppError } from '@errors/index';
 import { normalizeBaseUrl } from '@utils/url.util';
@@ -94,15 +95,19 @@ async function start(): Promise<void> {
       try {
         enforceAuthRateLimit(req, server.requestIP(req)?.address);
         const { result: response, cacheHit } = await runWithCacheHitTracking(() => router(req));
-        if (cacheHit && response.status < 400) {
-          const user = tracedUser(req);
-          if (user) db.refundRequest(user, db.takeChargeReceipt(req));
-        }
+        // Liquida a cobrança pelo desfecho: cache integral e falha
+        // do servidor/origem estornam a cota; sucesso e erro do
+        // usuário mantêm. O contador do dia nunca cai no estorno.
+        settleRequestCharge(req, response.status, cacheHit);
         finalizeAuthenticatedRequest(req, response.status);
         const corsResponse = applyCorsHeaders(req, response);
         return applySecurityHeaders(req, corsResponse);
       } catch (error: any) {
         const statusCode = error instanceof AppError ? error.statusCode : 500;
+        // Falha do servidor/origem depois da cobrança estorna a
+        // cota, inclusive no caminho de redirecionamento do
+        // navegador; erro do usuário (4xx) mantém a cobrança.
+        settleRequestCharge(req, failureStatusOf(error));
         const redirect = redirectToError(req, statusCode);
         if (redirect) return applyCorsHeaders(req, redirect);
 

@@ -86,10 +86,10 @@ export function sanitizeDailyQuotaUsed(value: number | undefined, dailyRequests:
 }
 
 /**
- * Recibo do que uma requisição cobrada consumiu, para o estorno de
- * cache devolver exatamente aquilo — cota do dia ou crédito pago —
- * sem inferir pelo estado atual da conta e sem fazer o contador do
- * dia cair.
+ * Recibo do que uma requisição cobrada consumiu, para o estorno
+ * (cache integral ou falha do servidor/origem) devolver exatamente
+ * aquilo — cota do dia ou crédito pago — sem inferir pelo estado
+ * atual da conta e sem fazer o contador do dia cair.
  */
 export interface ChargeReceipt {
   kind: 'free-quota' | 'credits' | 'none';
@@ -98,6 +98,8 @@ export interface ChargeReceipt {
 }
 
 const chargeReceipts = new WeakMap<Request, ChargeReceipt>();
+/** Recibos já estornados: cada cobrança volta no máximo uma vez. */
+const refundedReceipts = new WeakSet<ChargeReceipt>();
 export const BASIC_MONTHLY_LIMIT = 1500;
 /** Créditos somados ao saldo a cada ciclo Basic pago/concedido. */
 export const BASIC_CREDITS_PER_CYCLE = BASIC_MONTHLY_LIMIT;
@@ -1646,8 +1648,9 @@ class UserDatabase implements IUserService {
     // (monthlyRequests é só estatística). Free usa primeiro a cota
     // diária gratuita e, esgotada ela, o saldo pago ainda válido.
     // dailyRequests/monthlyRequests contam as requests feitas e só
-    // sobem até a virada da janela; quem estorna em cache é a cota
-    // (dailyQuotaUsed) ou o crédito, nunca o contador exibido.
+    // sobem até a virada da janela; quem estorna (cache ou falha do
+    // servidor/origem) é a cota (dailyQuotaUsed) ou o crédito, nunca
+    // o contador exibido.
     const credits = sanitizeCredits(user.requestCredits);
     const quotaUsed = sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests);
     let receiptKind: ChargeReceipt['kind'] = 'none';
@@ -1708,7 +1711,8 @@ class UserDatabase implements IUserService {
   /**
    * Recibo da cobrança feita nesta requisição, consumido uma vez.
    * Quem cria trabalho guarda o recibo e estorna com ele quando o
-   * trabalho termina em cache, mesmo minutos depois.
+   * trabalho termina em cache ou falha por culpa do
+   * servidor/origem, mesmo minutos depois.
    */
   public takeChargeReceipt(req: Request): ChargeReceipt | undefined {
     const receipt = chargeReceipts.get(req);
@@ -1717,27 +1721,33 @@ class UserDatabase implements IUserService {
   }
 
   /**
-   * Estorna o que a requisição consumiu quando a resposta veio
-   * integral do cache: repetir o mesmo pedido não consome cota de
-   * novo. Só a cota do dia ou o crédito pago voltam — o contador de
-   * requests do dia e do mês é estatística do que foi feito e nunca
-   * cai, então painel, saldo e uso contam a mesma história.
+   * Estorna exatamente o que o recibo diz que a requisição consumiu:
+   * resposta integral do cache e falha do servidor/origem não
+   * consomem cota. Só a cota do dia ou o crédito pago voltam — o
+   * contador de requests do dia e do mês é estatística do que foi
+   * feito e nunca cai, então painel, saldo, uso e admin contam a
+   * mesma história. Sem recibo não há prova do que foi cobrado (o
+   * recibo pode já estar guardado por um trabalho), então nada é
+   * inferido pelo plano atual; e o mesmo recibo nunca estorna duas
+   * vezes, mesmo se cache e falha disputarem o mesmo desfecho.
    */
   public refundRequest(user: User, receipt?: ChargeReceipt): void {
-    const kind = receipt?.kind
-      ?? (user.plan === 'basic' ? 'credits' : user.plan === 'free' ? 'free-quota' : 'none');
-    if (kind === 'credits') {
+    if (!receipt || refundedReceipts.has(receipt)) return;
+    refundedReceipts.add(receipt);
+    if (receipt.kind === 'credits') {
       user.requestCredits = Math.min(
         MAX_REQUEST_CREDITS,
         sanitizeCredits(user.requestCredits) + 1
       );
-    } else if (kind === 'free-quota') {
+    } else if (receipt.kind === 'free-quota') {
       // Cobrança de uma janela anterior não devolve cota do dia atual:
       // a virada já zerou a cota e o estorno tardio não cria folga nova.
-      if (!receipt || receipt.date === user.lastResetDate) {
+      if (receipt.date === user.lastResetDate) {
         const quotaUsed = sanitizeDailyQuotaUsed(user.dailyQuotaUsed, user.dailyRequests);
         user.dailyQuotaUsed = Math.max(0, quotaUsed - 1);
       }
+    } else {
+      return;
     }
     this.scheduleUserSave(user);
   }

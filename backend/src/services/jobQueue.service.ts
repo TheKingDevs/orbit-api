@@ -27,6 +27,21 @@ export interface JobExecutorContext {
 
 export type JobExecutor = (context: JobExecutorContext) => Promise<unknown>;
 
+/**
+ * Desfecho terminal de um trabalho, avisado uma única vez a quem
+ * enviou — inclusive quando o prazo vence com o executor ainda
+ * preso ou o cancelamento publica o estado antes de ele sair. É
+ * por aqui que a cota cobrada na criação é estornada quando a
+ * falha é do servidor/origem, sem depender de o executor terminar.
+ */
+export interface JobOutcome {
+  status: 'succeeded' | 'failed' | 'cancelled';
+  /** Status HTTP da falha, quando ela tem um (504 no prazo, por exemplo). */
+  errorStatus?: number;
+}
+
+export type JobSettledCallback = (outcome: JobOutcome) => void;
+
 export interface JobQueueConfig {
   concurrency: number;
   maxQueue: number;
@@ -69,6 +84,8 @@ interface JobRecord {
   executor: JobExecutor;
   /** Limpeza quando o trabalho é descartado sem executar (cancelado na fila). */
   onDiscard?: () => void;
+  onSettled?: JobSettledCallback;
+  settledNotified: boolean;
   cancelRequested: boolean;
   abortController: AbortController;
 }
@@ -181,7 +198,13 @@ export class JobQueue {
   }
 
   /** Enfileira um trabalho. 429 real quando a fila está cheia ou o dono já tem o máximo ativo. */
-  submit(type: JobType, ownerKeyHash: string, executor: JobExecutor, onDiscard?: () => void): JobPublicView {
+  submit(
+    type: JobType,
+    ownerKeyHash: string,
+    executor: JobExecutor,
+    onDiscard?: () => void,
+    onSettled?: JobSettledCallback
+  ): JobPublicView {
     this.assertCanSubmit(type, ownerKeyHash);
     const now = Date.now();
 
@@ -195,6 +218,8 @@ export class JobQueue {
       finishedAt: null,
       executor,
       onDiscard,
+      onSettled,
+      settledNotified: false,
       cancelRequested: false,
       abortController: new AbortController()
     };
@@ -238,6 +263,7 @@ export class JobQueue {
       record.status = 'cancelled';
       record.finishedAt = Date.now();
       record.onDiscard?.();
+      this.notifySettled(record);
       return this.toPublicView(record);
     }
     if (record.status === 'running') {
@@ -250,6 +276,7 @@ export class JobQueue {
       record.abortController.abort();
       record.status = 'cancelled';
       record.finishedAt = Date.now();
+      this.notifySettled(record);
       // O slot de execução só é liberado quando o executor termina de
       // fato (runRecord): liberar já permitia empilhar trabalhos além
       // do teto de concorrência enquanto o cancelado ainda rodava.
@@ -344,6 +371,7 @@ export class JobQueue {
       record.status = 'failed';
       record.error = { message: 'O trabalho excedeu o tempo limite.', status: 504 };
       record.finishedAt = Date.now();
+      this.notifySettled(record);
       // Idem ao cancelamento: o slot fica ocupado até o executor sair.
     }
     const finished = record.status === 'succeeded' || record.status === 'failed' || record.status === 'cancelled';
@@ -415,9 +443,39 @@ export class JobQueue {
     } finally {
       if (timeout) clearTimeout(timeout);
       if (record.finishedAt === null) record.finishedAt = Date.now();
+      this.notifySettled(record);
       const wasRunning = this.running[record.type].includes(record);
       this.running[record.type] = this.running[record.type].filter(job => job !== record);
       if (wasRunning) this.pump(record.type);
+    }
+  }
+
+  /**
+   * Avisa o desfecho terminal uma única vez, no primeiro estado
+   * final publicado: sucesso, falha (com o status dela) ou
+   * cancelamento. Resultado tardio do executor, expiração do TTL e
+   * consultas seguintes não avisam de novo. O aviso não pode
+   * derrubar a fila, então falha dele é contida aqui.
+   */
+  private notifySettled(record: JobRecord): void {
+    if (record.settledNotified) return;
+    if (
+      record.status !== 'succeeded'
+      && record.status !== 'failed'
+      && record.status !== 'cancelled'
+    ) {
+      return;
+    }
+    record.settledNotified = true;
+    try {
+      record.onSettled?.({
+        status: record.status,
+        ...(record.status === 'failed' && record.error?.status !== undefined
+          ? { errorStatus: record.error.status }
+          : {})
+      });
+    } catch {
+      // O estado do trabalho já é o real e continua publicado.
     }
   }
 }

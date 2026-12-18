@@ -874,7 +874,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento. Criar: POST /api/jobs. Listar os seus: GET /api/jobs (aceita ?limit= de 1 a 50, padrão 20). Consultar um: GET /api/jobs/:id. Cancelar: DELETE /api/jobs/:id. Só criar consome requisição.",
+      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento. Criar: POST /api/jobs. Listar os seus: GET /api/jobs (aceita ?limit= de 1 a 50, padrão 20). Consultar um: GET /api/jobs/:id. Cancelar: DELETE /api/jobs/:id. Só criar consome requisição; se o trabalho falhar por indisponibilidade ou prazo, a requisição volta para a sua cota.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request ao criar",

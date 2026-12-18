@@ -22,6 +22,7 @@ export const NEWS: NewsEntry[] = [
     summary:
       "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
+      "**Cota**: download ou trabalho que falha por indisponibilidade, recusa da origem ou prazo não consome sua requisição; ela volta para a cota.",
       "**Trabalhos**: o acompanhamento fica visível ao trocar de página, até você dispensar.",
       "**Contador**: o número grande é o que resta hoje; usados e cota vêm explicados embaixo.",
       "**Play Áudio**, **Play Vídeo**, **Spotify** e **download direto**: outra rota de entrega quando a origem recusa este servidor.",

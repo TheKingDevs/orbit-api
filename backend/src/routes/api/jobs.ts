@@ -22,6 +22,7 @@ import { join } from 'path';
 import { getTempDir } from '@utils/temp.util';
 import { isDegenerateTranscript } from '@utils/transcriptionQuality.util';
 import { runWithCacheHitTracking } from '@utils/cacheHit.util';
+import { refundChargeOnFailure } from '@services/chargeRefund.service';
 import { db, type ChargeReceipt } from '@utils/db.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { SPOTIFY_JOB_DEADLINE_MS } from '@services/spotify.service';
@@ -58,6 +59,11 @@ import { SPOTIFY_JOB_DEADLINE_MS } from '@services/spotify.service';
  * corpo é validado e a fila confirma que cabe — parâmetro inválido
  * (422) e fila cheia (429) não consomem cota. GET (lista e status) e
  * DELETE usam autenticação sem consumo, então o polling não cobra nada.
+ * Trabalho que termina em cache ou falha por culpa do
+ * servidor/origem (5xx, ocupação 429, prazo) estorna a cota ou o
+ * crédito cobrado na criação, sem fazer o contador do dia cair;
+ * erro do usuário na execução (4xx, tipo incompatível) e
+ * cancelamento mantêm a cobrança.
  *
  * As rotas antigas por recurso (/api/ai/image/jobs e
  * /api/download/jobs, inclusive /:id) foram removidas e respondem
@@ -386,10 +392,45 @@ async function runTracked(
   receipt: ChargeReceipt | undefined
 ): Promise<unknown> {
   const { result, cacheHit } = await runWithCacheHitTracking(() => parsed.run(signal));
-  // O estorno devolve exatamente o que a criação consumiu, com o
-  // recibo guardado no envio — o contador do dia não cai ao terminar.
+  // Cache integral estorna exatamente o que a criação consumiu, com
+  // o recibo guardado no envio — o contador do dia não cai ao
+  // terminar. Falha do servidor/origem estorna pelo desfecho
+  // terminal da fila (submitChargedJob), que também cobre o prazo
+  // vencido com o executor ainda preso; o recibo só volta uma vez.
   if (cacheHit) db.refundRequest(user, receipt);
   return result;
+}
+
+/**
+ * Enfileira o trabalho já cobrado. Se o enfileiramento falhar depois
+ * da cobrança, a régua de estorno vale para esse erro também. No
+ * desfecho terminal, falha do servidor/origem (5xx, ocupação 429,
+ * prazo; erro sem status é falha interna) devolve a cota ou o
+ * crédito da criação; erro do usuário (4xx) e cancelamento mantêm.
+ */
+function submitChargedJob(
+  parsed: ParsedJob,
+  owner: string,
+  user: User,
+  receipt: ChargeReceipt | undefined
+) {
+  try {
+    return jobQueue.submit(
+      parsed.jobType,
+      owner,
+      ({ signal }) => runTracked(parsed, signal, user, receipt),
+      parsed.onDiscard,
+      (outcome) => {
+        if (outcome.status === 'failed') {
+          refundChargeOnFailure(user, receipt, outcome.errorStatus ?? 500);
+        }
+      }
+    );
+  } catch (error) {
+    parsed.onDiscard?.();
+    refundChargeOnFailure(user, receipt, error);
+    throw error;
+  }
 }
 
 export async function submitJobRoute(req: Request): Promise<Response> {
@@ -411,12 +452,7 @@ export async function submitJobRoute(req: Request): Promise<Response> {
     }
     authMiddleware(req);
     const receipt = db.takeChargeReceipt(req);
-    const job = jobQueue.submit(
-      parsed.jobType,
-      owner,
-      ({ signal }) => runTracked(parsed, signal, user, receipt),
-      parsed.onDiscard
-    );
+    const job = submitChargedJob(parsed, owner, user, receipt);
     return jsonResponse({ success: true, job }, 202);
   }
 
@@ -440,11 +476,7 @@ export async function submitJobRoute(req: Request): Promise<Response> {
   // enfileiramento: nenhum outro envio ocupa a vaga no meio do caminho.
   authMiddleware(req);
   const receipt = db.takeChargeReceipt(req);
-  const job = jobQueue.submit(
-    parsed.jobType,
-    owner,
-    ({ signal }) => runTracked(parsed, signal, user, receipt)
-  );
+  const job = submitChargedJob(parsed, owner, user, receipt);
   return jsonResponse({ success: true, job }, 202);
 }
 
