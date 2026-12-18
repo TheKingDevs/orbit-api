@@ -34,7 +34,7 @@ export class CobaltService {
     options: { downloadMode?: CobaltDownloadMode; audioFormat?: string } = {}
   ): Promise<CobaltResult> {
     if (!this.isConfigured()) {
-      throw new DangerError('Resolução de mídia externa não configurada.', 502);
+      throw new DangerError('Não foi possível obter a mídia deste link agora. Tente novamente mais tarde.', 502);
     }
 
     const body = {
@@ -62,7 +62,7 @@ export class CobaltService {
       });
     } catch (error: any) {
       if (error instanceof Error && error.name === 'TimeoutError') {
-        throw new DangerError('O serviço de resolução excedeu o tempo limite.', 504);
+        throw new DangerError('O download demorou demais. Tente novamente.', 504);
       }
       Logger.warning('Falha ao consultar o serviço de resolução de mídia.', 'Cobalt');
       throw new DangerError('Não foi possível resolver a mídia agora.', 502);
@@ -73,12 +73,12 @@ export class CobaltService {
     try { data = JSON.parse(text); } catch { /* corpo inválido abaixo */ }
 
     if (!response.ok || !data || typeof data !== 'object') {
-      throw new DangerError('O serviço de resolução devolveu uma resposta inválida.', 502);
+      throw new DangerError('Não foi possível obter a mídia deste link agora. Tente novamente.', 502);
     }
 
     if (data.status === 'redirect' || data.status === 'tunnel') {
       if (typeof data.url !== 'string' || !/^https:\/\//i.test(data.url)) {
-        throw new DangerError('O serviço de resolução não devolveu um link válido.', 502);
+        throw new DangerError('Não foi possível obter a mídia deste link. Confira se ele é público.', 502);
       }
       return { status: data.status, url: data.url, filename: data.filename, audio: data.audio };
     }
@@ -88,7 +88,7 @@ export class CobaltService {
         .filter((item: any) => item && typeof item.url === 'string' && /^https:\/\//i.test(item.url))
         .map((item: any) => ({ type: item.type, url: item.url, thumb: item.thumb }));
       if (picker.length === 0) {
-        throw new DangerError('O serviço de resolução não devolveu itens de mídia.', 502);
+        throw new DangerError('Esta publicação não contém mídia para baixar.', 502);
       }
       return { status: 'picker', picker };
     }
@@ -99,7 +99,7 @@ export class CobaltService {
       throw new WarningError('Não foi possível obter a mídia deste link.', 502);
     }
 
-    throw new DangerError('O serviço de resolução devolveu uma resposta inválida.', 502);
+    throw new DangerError('Não foi possível obter a mídia deste link agora. Tente novamente.', 502);
   }
 
   /**

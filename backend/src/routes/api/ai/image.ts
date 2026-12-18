@@ -73,7 +73,7 @@ export function parseImageGenerationBody(body: Record<string, unknown>): ParsedI
   for (const field of REMOVED_FIELDS) {
     if (body[field] !== undefined) {
       throw new InvalidParameterError(
-        `O campo "${field}" não é mais suportado: a geração de imagem agora é síncrona ou por trabalhos e não aceita esse ajuste.`
+        `O campo "${field}" não é mais aceito.`
       );
     }
   }
@@ -94,7 +94,7 @@ export function parseImageGenerationBody(body: Record<string, unknown>): ParsedI
     for (const field of REMOVED_FIELDS) {
       if (params[field] !== undefined) {
         throw new InvalidParameterError(
-          `O campo "params.${field}" não é mais suportado: a geração de imagem agora é síncrona ou por trabalhos e não aceita esse ajuste.`
+          `O campo "params.${field}" não é mais aceito.`
         );
       }
     }

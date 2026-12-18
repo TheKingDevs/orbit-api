@@ -345,7 +345,7 @@ class BaseDownloaderService implements IDownloaderService {
       };
     } catch (error: any) {
       if (error instanceof AppError) throw error;
-      throw new DangerError(`Falha ao obter mídia: ${error.message}`, 500);
+      throw new DangerError('Não foi possível obter esta mídia agora. Tente novamente ou use outro link público.', 500);
     }
   }
 
@@ -373,7 +373,7 @@ class BaseDownloaderService implements IDownloaderService {
       };
     } catch (error: any) {
       if (error instanceof AppError) throw error;
-      throw new DangerError(`Falha ao resolver mídia: ${error.message}`, 500);
+      throw new DangerError('Não foi possível obter esta mídia agora. Tente novamente ou use outro link público.', 500);
     }
   }
 
@@ -589,7 +589,7 @@ class BaseDownloaderService implements IDownloaderService {
     const label = mediaType === 'audio' ? 'este áudio' : 'este vídeo';
     if (!youtubeMirrorCircuit.allow()) {
       throw new WarningError(
-        `Não foi possível obter ${label} agora. A origem está recusando pedidos deste servidor.${isJob ? '' : ' Tente novamente em instantes ou envie como trabalho em POST /api/jobs.'}`,
+        `Não foi possível obter ${label} agora.${isJob ? ' Tente novamente mais tarde.' : ' Tente novamente em instantes ou envie como trabalho em POST /api/jobs.'}`,
         502
       );
     }
@@ -745,7 +745,7 @@ class BaseDownloaderService implements IDownloaderService {
       throw new WarningError('Não foi possível baixar a mídia agora. Tente novamente em instantes.', 502);
     }
     if (!response.ok || !response.body) {
-      throw new WarningError(`Falha ao baixar a mídia (HTTP ${response.status}).`, 502);
+      throw new WarningError('Não foi possível baixar esta mídia agora. Tente novamente.', 502);
     }
     const declared = Number(response.headers.get('content-length') || 0);
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -782,7 +782,7 @@ class BaseDownloaderService implements IDownloaderService {
 
   private async runFfmpeg(args: string[], timeoutMs = 120_000, signal?: AbortSignal): Promise<void> {
     const ffmpeg = Bun.which('ffmpeg');
-    if (!ffmpeg) throw new DangerError('ffmpeg não encontrado para montar a mídia.', 502);
+    if (!ffmpeg) throw new DangerError('Não foi possível preparar esta mídia agora. Tente novamente mais tarde.', 502);
     const remoteInput = args.some(arg => /^https:\/\//i.test(arg));
     const proc = Bun.spawn([ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
       '-protocol_whitelist', remoteInput ? 'https,tcp,tls,crypto' : 'file', ...args], {
@@ -1675,7 +1675,7 @@ class BaseDownloaderService implements IDownloaderService {
       const metadata = await this.fetchYouTubeMetadata(url);
       return { mediaType, directUrl, suggestedExt: mediaType === 'audio' ? 'mp3' : 'mp4', metadata };
     }
-    throw new WarningError('Esta mídia não está disponível pelo serviço de download.', 502);
+    throw new WarningError('Esta mídia não está disponível para download.', 502);
   }
 
 }

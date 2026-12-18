@@ -215,17 +215,17 @@ function requestPinned(url: URL, init: RequestInit, addresses: LookupAddress[]):
 
 async function fetchPinnedPublicUrl(rawUrl: string, init: RequestInit): Promise<Response> {
   const url = new URL(rawUrl);
-  if (url.username || url.password) throw new InvalidParameterError('Credenciais embutidas em URL não são permitidas.');
+  if (url.username || url.password) throw new InvalidParameterError('O link não pode conter usuário e senha.');
 
   let addresses: LookupAddress[];
   try {
     const resolved = await lookup(url.hostname, { all: true, verbatim: true });
     addresses = Array.isArray(resolved) ? resolved : [resolved];
   } catch {
-    throw new InvalidParameterError('Não foi possível resolver o domínio da URL remota.');
+    throw new InvalidParameterError('Não foi possível acessar este link. Confira o endereço e tente novamente.');
   }
   if (addresses.length === 0 || addresses.some(entry => !isPublicIp(entry.address))) {
-    throw new InvalidParameterError('A URL remota resolve para um endereço IP não público.');
+    throw new InvalidParameterError('Use um link público válido.');
   }
 
   return requestPinned(url, init, addresses);
@@ -305,44 +305,44 @@ export function validateSafeUrl(
   }
 
   if (options.requireHttps && protocol !== 'https:') {
-    throw new InvalidParameterError(`O parâmetro '${field}' deve utilizar HTTPS seguro.`);
+    throw new InvalidParameterError(`O parâmetro '${field}' deve ser um link https.`);
   }
 
   // Porta explícita não padrão é recusada: mídia pública vive em
   // 80/443; outras portas viram varredura/SSRF contra serviços do host.
   if (parsed.port) {
-    throw new InvalidParameterError(`Porta não permitida em '${field}'. Use a porta padrão do protocolo.`);
+    throw new InvalidParameterError(`Use o link sem porta personalizada em '${field}'.`);
   }
 
   if (parsed.username || parsed.password) {
-    throw new InvalidParameterError(`Credenciais embutidas em URL não são permitidas em '${field}'.`);
+    throw new InvalidParameterError(`O link em '${field}' não pode conter usuário e senha.`);
   }
 
   const rawHost = parsed.hostname;
   const host = rawHost.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
 
   if (!host) {
-    throw new InvalidParameterError(`URL inválida no parâmetro '${field}': hostname ausente.`);
+    throw new InvalidParameterError(`O parâmetro '${field}' deve ser um link válido.`);
   }
 
   // 1. Bloqueia localhost e domínios de rede interna / privada
   if (BLOCKED_HOST_EXACT.has(host) || BLOCKED_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))) {
     throw new InvalidParameterError(
-      `Acesso não permitido: endereços locais ou internos (localhost, .local, .internal) são estritamente proibidos.`
+      'Use um link público válido.'
     );
   }
 
   // 2. Bloqueia qualquer endereço IP literal (IPv4 ou IPv6 ou representações decimais/hex)
   if (isIP(host) !== 0) {
     throw new InvalidParameterError(
-      `Acesso direto por endereço IP não é permitido (ex: http://${rawHost}). Utilize apenas domínios públicos confiáveis.`
+      'Use um link público válido, com o nome do site.'
     );
   }
 
   // 3. Exige pelo menos um ponto (domínio + TLD) para impedir nomes de contêineres/serviços internos
   if (!host.includes('.')) {
     throw new InvalidParameterError(
-      `Domínio inválido em '${field}'. Nomes de rede interna ou serviços sem extensão pública não são permitidos.`
+      `O parâmetro '${field}' deve ser um link público válido.`
     );
   }
 
@@ -376,7 +376,7 @@ export async function fetchSafeUrl(
 ): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
-    throw new InvalidParameterError('A busca segura aceita somente GET ou HEAD.');
+    throw new InvalidParameterError('Método não permitido.');
   }
 
   const { maxRedirects = 5, ...validateOptions } = options;

@@ -11,7 +11,7 @@ import { Logger } from '@utils/logger';
  * "erro temporário", sem o usuário saber se adianta tentar de novo.
  */
 const INTERNAL_DETAIL_PATTERN =
-  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|provedor|extrator|espelho|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|\/(?:home|tmp|var|opt|usr)\//i;
+  /devworld|tikwm|cobalt|yt-?dlp|gallery-?dl|ffmpeg|ffprobe|tesseract|whisper|python|provedor|extrator|espelho|fallback|csrf|multipart|content-type|limite gratuito|servi[çc]o externo|deste servidor|checkout|OWNER_[A-Z]+|[A-Z][A-Z0-9]+_[A-Z0-9_]+|autentica[çc][ãa]o configurada|api[ _-]?key\s*[:=]|stack trace|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|HTTP \d{3}|\/(?:home|tmp|var|opt|usr)\//i;
 
 /** Detalhes de validação também passam pelo mesmo filtro da mensagem. */
 function sanitizeDetails(details: unknown): unknown {

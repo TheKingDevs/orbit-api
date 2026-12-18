@@ -79,7 +79,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (!contentType.includes("application/json")) {
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
-      throw new ApiError(errorText || "Falha na requisição.", response.status);
+      throw new ApiError(errorText || "Não foi possível concluir. Tente novamente.", response.status);
     }
 
     const blob = await response.blob();
@@ -91,7 +91,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
   if (!response.ok) {
     const error = new ApiError(
-      payload?.message ?? "Falha na requisição.",
+      payload?.message ?? "Não foi possível concluir. Tente novamente.",
       response.status,
       payload?.code
     );

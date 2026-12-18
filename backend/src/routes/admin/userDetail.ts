@@ -104,7 +104,7 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
   }
 
   if (body.role !== undefined) {
-    if (actor.role !== 'owner' || !roles.has(body.role)) throw new ForbiddenError('Somente o owner pode alterar cargos para Admin ou Usuário.');
+    if (actor.role !== 'owner' || !roles.has(body.role)) throw new ForbiddenError('Somente a conta proprietária pode alterar cargos.');
     target.role = body.role;
   }
   if (typeof body.isSuspended === 'boolean') {
@@ -140,7 +140,7 @@ export async function adminUserDetailRoute(req: Request, url: URL): Promise<Resp
 
   if (body.requestCredits !== undefined) {
     const value = Number(body.requestCredits);
-    if (!Number.isSafeInteger(value) || value < 0) throw new InvalidParameterError('Valor inválido para requestCredits.');
+    if (!Number.isSafeInteger(value) || value < 0) throw new InvalidParameterError('Valor inválido para os créditos.');
     target.requestCredits = value;
     if (value > 0 && !target.creditExpiresAt) {
       target.creditExpiresAt = target.planExpiresAt && Date.parse(target.planExpiresAt) > Date.now()

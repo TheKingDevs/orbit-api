@@ -165,7 +165,7 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
     if (error instanceof InvalidParameterError) throw error;
     if (error === deadlineError || error?.message === 'provider deadline') {
       Logger.warning(`Tempo limite excedido em ${label}.`, 'Provedor');
-      throw new DangerError('O serviço externo excedeu o tempo limite.', 504);
+      throw new DangerError('A busca demorou demais. Tente novamente.', 504);
     }
 
     const status = typeof error?.status === 'number' ? error.status : undefined;
@@ -183,7 +183,7 @@ async function execute(label: string, operation: () => Promise<unknown>): Promis
     }
 
     Logger.error(`Falha em ${label} (HTTP ${status ?? '?'}${code ? `, ${code}` : ''}).`, 'Provedor');
-    throw new DangerError(`Falha ao executar ${label}: Ocorreu uma falha no serviço.`, 502);
+    throw new DangerError('Não foi possível concluir agora. Tente novamente.', 502);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -322,7 +322,7 @@ class DevWorldBRService implements IDevWorldBRService {
           // alternativa responder (ou confirmar o tipo incompatível).
           const imagens = (normalized as { imagens?: unknown }).imagens;
           if (!Array.isArray(imagens) || imagens.length === 0) {
-            throw new DangerError('O provedor de imagens do TikTok não retornou mídia.', 502);
+            throw new DangerError('Não foi possível obter as imagens deste post agora. Tente novamente.', 502);
           }
           return normalized;
         },
@@ -348,7 +348,7 @@ class DevWorldBRService implements IDevWorldBRService {
         async () => {
           try {
             const fallback = await this.tiktokImagesFromTikWM(link);
-            if (!fallback) throw new DangerError('O fallback de imagens do TikTok não retornou mídia.', 502);
+            if (!fallback) throw new DangerError('Não foi possível obter as imagens deste post agora. Tente novamente.', 502);
             return fallback;
           } catch (error) {
             // Tipo incompatível confirmado não vira erro genérico.

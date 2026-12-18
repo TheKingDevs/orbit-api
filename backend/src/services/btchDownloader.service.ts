@@ -236,7 +236,7 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
       });
       const confirmedType = response.headers.get('content-type') ?? '';
       if (!response.ok || confirmedType.includes('text/html')) {
-        throw new DangerError('Não foi possível resolver o arquivo do Google Drive.', 502);
+        throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
       }
       return {
         status: true,
@@ -250,7 +250,7 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
     }
 
     if (!response.ok) {
-      throw new DangerError('Não foi possível resolver o arquivo do Google Drive.', 502);
+      throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
     }
     const disposition = response.headers.get('content-disposition') ?? '';
     const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
@@ -923,7 +923,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
         ]);
       } catch (error) {
         if (error === timeoutError) {
-          throw new DangerError('O serviço externo excedeu o tempo limite.', 504);
+          throw new DangerError('O download demorou demais. Tente novamente.', 504);
         }
         throw error;
       } finally {
@@ -976,7 +976,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
       if (error instanceof DangerError || error instanceof WarningError) throw error;
 
       Logger.error(`Falha em ${downloader.label}: ${error instanceof Error ? error.message : 'erro desconhecido'}`, 'Provedor');
-      throw new DangerError(`Falha ao consultar o serviço de ${downloader.label}.`, 502);
+      throw new DangerError('Não foi possível baixar esta mídia agora. Tente novamente ou use outro link público.', 502);
     }
   }
 }

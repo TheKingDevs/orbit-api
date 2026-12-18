@@ -495,7 +495,7 @@ class SpotifyService {
         signal: controller.signal
       });
       if (!response.ok || !response.body) {
-        throw new WarningError(`Falha ao baixar o áudio (HTTP ${response.status}).`, 502);
+        throw new WarningError('Não foi possível baixar este áudio agora. Tente novamente.', 502);
       }
       const maxBytes = 100 * 1024 * 1024;
       const declared = Number(response.headers.get('content-length') || 0);
@@ -541,7 +541,7 @@ class SpotifyService {
     signal: AbortSignal
   ): Promise<void> {
     const ffmpeg = Bun.which('ffmpeg');
-    if (!ffmpeg) throw new DangerError('Conversor de áudio indisponível.', 502);
+    if (!ffmpeg) throw new DangerError('Não foi possível baixar este áudio agora. Tente novamente mais tarde.', 502);
     const proc = Bun.spawn(
       [
         ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',

@@ -25,8 +25,8 @@ export async function ocrRoute(req: Request, url: URL): Promise<Response> {
       form = await req.formData();
     } catch {
       throw new InvalidParameterError(
-        'Não foi possível ler o formulário multipart.',
-        [{ field: 'file', message: 'Envie um multipart/form-data válido.' }]
+        'Não foi possível ler o arquivo enviado. Tente novamente.',
+        [{ field: 'file', message: 'Envie o arquivo no campo "file".' }]
       );
     }
 
@@ -34,7 +34,7 @@ export async function ocrRoute(req: Request, url: URL): Promise<Response> {
     if (!(file instanceof Blob)) {
       throw new InvalidParameterError(
         'Envie a imagem no campo "file".',
-        [{ field: 'file', message: 'Arquivo ausente no formulário.' }]
+        [{ field: 'file', message: 'Envie o arquivo no campo "file".' }]
       );
     }
     if (file.size > MAX_IMAGE_BYTES) {
@@ -49,7 +49,7 @@ export async function ocrRoute(req: Request, url: URL): Promise<Response> {
   } else {
     if (!contentType.startsWith('image/')) {
       throw new InvalidParameterError(
-        'Envie multipart/form-data com o campo "file" ou uma imagem bruta com Content-Type image/*.'
+        'Envie a imagem no campo "file".'
       );
     }
 

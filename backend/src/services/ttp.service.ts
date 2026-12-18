@@ -68,7 +68,7 @@ class TtpServiceImpl implements ITtpService {
     const ffmpeg = Bun.which('ffmpeg');
 
     if (!ffmpeg) {
-      throw new DangerError('ffmpeg não encontrado. Instale o ffmpeg para gerar ATTP animado.');
+      throw new DangerError('Não foi possível gerar o sticker agora. Tente novamente mais tarde.');
     }
 
     const frameCount = Math.max(2, Math.round(dto.duration * dto.fps));
@@ -469,7 +469,7 @@ class TtpServiceImpl implements ITtpService {
     }
 
     if (exitCode !== 0) {
-      throw new DangerError('Falha ao gerar o GIF animado.');
+      throw new DangerError('Não foi possível gerar o sticker animado. Tente novamente.');
     }
 
     return Buffer.from(await Bun.file(output).arrayBuffer());

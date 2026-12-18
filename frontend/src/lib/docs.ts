@@ -44,7 +44,7 @@ const APIKEY_PARAM: DocParam = {
   type: "header",
   required: true,
   description:
-    "Sua chave de API, no header x-apikey."
+    "Sua chave de API."
 };
 
 const TOKEN_PARAM: DocParam = APIKEY_PARAM;
@@ -69,20 +69,20 @@ function canvasCardDoc(
         name: "username",
         type: "text",
         required: true,
-        description: "Nome de usuário usado no cartão (1 a 100 caracteres)."
+        description: "Nome no cartão (1 a 100 caracteres)."
       },
       {
         name: "title",
         type: "text",
         required: false,
         description:
-          "Título do cartão, em maiúsculas (máx. 200 caracteres)."
+          "Título do cartão (máx. 200 caracteres)."
       },
       {
         name: "titulo",
         type: "text",
         required: false,
-        description: "Alias em português de title."
+        description: "Mesmo que title."
       },
       {
         name: "subtitle",
@@ -95,21 +95,21 @@ function canvasCardDoc(
         name: "subtitulo",
         type: "text",
         required: false,
-        description: "Alias em português de subtitle."
+        description: "Mesmo que subtitle."
       },
       {
         name: "avatarUrl",
         type: "link",
         required: false,
         description:
-          "URL pública do avatar; sem ela, usa a inicial do nome."
+          "URL pública do avatar. Sem ela, usa a inicial do nome."
       },
       {
         name: "bgUrl",
         type: "link",
         required: false,
         description:
-          "URL pública da imagem de fundo."
+          "URL pública do fundo."
       }
     ]
   };
@@ -121,7 +121,7 @@ const TTP_PARAMS: DocParam[] = [
     name: "text",
     type: "text",
     required: true,
-    description: "Texto que será renderizado."
+    description: "Texto do sticker."
   },
   {
     name: "textColor",
@@ -175,7 +175,7 @@ const BRAT_PARAMS: DocParam[] = [
     name: "text",
     type: "text",
     required: true,
-    description: "Texto que será renderizado."
+    description: "Texto do sticker."
   },
   {
     name: "textColor",
@@ -317,19 +317,19 @@ export const DOCS: ApiDoc[] = [
   canvasCardDoc(
     "welcome",
     "Bem-vindo",
-    "Cria um cartão de boas-vindas para recepção em grupos."
+    "Cria um cartão de boas-vindas para grupos."
   ),
   canvasCardDoc(
     "goodbye",
     "Adeus",
-    "Cria um cartão de despedida para membros que saem do grupo."
+    "Cria um cartão de despedida para grupos."
   ),
   {
     slug: ["canvas", "effects"],
     section: "Canvas",
     title: "Efeitos",
     description:
-      "Aplica efeitos em uma imagem por URL ou upload.",
+      "Aplica efeitos em uma imagem.",
     method: "GET/POST",
     path: "/api/canvas/effects",
     cost: "1 request",
@@ -345,14 +345,14 @@ export const DOCS: ApiDoc[] = [
         type: "link",
         required: false,
         description:
-          "URL da imagem (ou envie por upload)."
+          "URL da imagem."
       },
       {
         name: "file",
         type: "file",
         required: false,
         description:
-          "Imagem por upload (ou informe a URL)."
+          "Imagem por upload."
       },
       {
         name: "effect",
@@ -422,7 +422,7 @@ export const DOCS: ApiDoc[] = [
         type: "file",
         required: true,
         description:
-          "Áudio ou vídeo enviado por upload (até 50 MB e 10 minutos)."
+          "Áudio ou vídeo por upload (até 50 MB e 10 minutos)."
       }
     ]
   },
@@ -438,7 +438,7 @@ export const DOCS: ApiDoc[] = [
     preview: "audio-summarize",
     params: [
       TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Áudio ou vídeo enviado por upload (até 50 MB e 10 minutos)." },
+      { name: "file", type: "file", required: true, description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)." },
       { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
       { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
@@ -470,7 +470,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "Pinterest",
     description:
-      "Baixa imagem, GIF ou vídeo de um pin público do Pinterest.",
+      "Baixa imagem, GIF ou vídeo de um pin do Pinterest.",
     method: "GET",
     path: "/api/download/pinterest",
     cost: "1 request",
@@ -496,7 +496,7 @@ export const DOCS: ApiDoc[] = [
     "play-audio",
     "play_audio",
     "Play Audio",
-    "Pesquisa uma música pelo nome e baixa só o áudio em MP3.",
+    "Pesquisa uma música pelo nome e baixa o MP3.",
     [
       {
         name: "name",
@@ -515,7 +515,7 @@ export const DOCS: ApiDoc[] = [
     "play-video",
     "play_video",
     "Play Video",
-    "Pesquisa um vídeo pelo nome e baixa em MP4 720p.",
+    "Pesquisa um vídeo pelo nome e baixa o MP4.",
     [
       {
         name: "name",
@@ -535,7 +535,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Áudio",
     description:
-      "Baixa só o áudio de um vídeo do YouTube.",
+      "Baixa o áudio de um vídeo do YouTube.",
     method: "GET",
     path: "/api/download/ytdl_audio",
     cost: "1 request",
@@ -556,7 +556,7 @@ export const DOCS: ApiDoc[] = [
     section: "Downloads",
     title: "YTDL Vídeo",
     description:
-      "Baixa um vídeo do YouTube em MP4 720p.",
+      "Baixa um vídeo do YouTube em MP4.",
     method: "GET",
     path: "/api/download/ytdl_video",
     cost: "1 request",
@@ -576,7 +576,7 @@ export const DOCS: ApiDoc[] = [
     "tiktok-audio",
     "tiktok_audio",
     "TikTok Audio",
-    "Extrai o áudio de um vídeo público do TikTok.",
+    "Baixa o áudio de um vídeo do TikTok.",
     [],
     {
       preview: "media",
@@ -587,7 +587,7 @@ export const DOCS: ApiDoc[] = [
     "tiktok-video",
     "tiktok_video",
     "TikTok Video",
-    "Baixa um vídeo público do TikTok em HD, sem marca d'água.",
+    "Baixa um vídeo do TikTok sem marca d'água.",
     [],
     {
       preview: "media",
@@ -610,7 +610,7 @@ export const DOCS: ApiDoc[] = [
     "facebook",
     "facebook",
     "Facebook",
-    "Baixa vídeo ou imagem de uma publicação pública do Facebook.",
+    "Baixa vídeo ou imagem pública do Facebook.",
     [
       {
         name: "type",
@@ -629,7 +629,7 @@ export const DOCS: ApiDoc[] = [
     "soundcloud",
     "soundcloud",
     "SoundCloud",
-    "Baixa o áudio de uma faixa pública do SoundCloud.",
+    "Baixa o áudio de uma faixa do SoundCloud.",
     [],
     {
       preview: "media",
@@ -641,13 +641,13 @@ export const DOCS: ApiDoc[] = [
     "spotify",
     "spotify",
     "Spotify",
-    "Baixa o áudio de uma faixa do Spotify pelo link ou nome.",
+    "Baixa o áudio de uma música do Spotify, pelo link ou pelo nome.",
     [
       {
         name: "name",
         type: "text",
         required: false,
-        description: "Nome da música (alternativa à URL)."
+        description: "Nome da música, se não tiver o link."
       }
     ],
     {
@@ -660,7 +660,7 @@ export const DOCS: ApiDoc[] = [
     "threads",
     "threads",
     "Threads",
-    "Baixa o vídeo ou as imagens de uma publicação pública do Threads.",
+    "Baixa vídeo ou imagens públicas do Threads.",
     [
       {
         name: "type",
@@ -691,7 +691,7 @@ export const DOCS: ApiDoc[] = [
     "capcut",
     "capcut",
     "CapCut",
-    "Baixa o vídeo de um template público do CapCut.",
+    "Baixa o vídeo de um template do CapCut.",
     [],
     {
       preview: "media",
@@ -703,7 +703,7 @@ export const DOCS: ApiDoc[] = [
     "twitter",
     "twitter",
     "Twitter / X",
-    "Baixa imagens e vídeos de uma publicação pública do Twitter/X.",
+    "Baixa imagens e vídeos públicos do Twitter/X.",
     [
       {
         name: "type",
@@ -738,7 +738,7 @@ export const DOCS: ApiDoc[] = [
     "Stickers",
     "brat",
     "Brat",
-    "Gera um sticker de texto com fundo personalizável.",
+    "Gera um sticker de texto no estilo brat.",
     "/api/sticker/brat",
     "brat"
   ),
@@ -754,7 +754,7 @@ export const DOCS: ApiDoc[] = [
     slug: ["utilitarios", "to-gif"],
     section: "Utilitários",
     title: "Converter para GIF",
-    description: "Converte uma imagem em GIF animado (até 20 MB).",
+    description: "Converte uma imagem em GIF animado.",
     method: "POST",
     path: "/api/utility/to-gif",
     cost: "1 request",
@@ -765,7 +765,7 @@ export const DOCS: ApiDoc[] = [
         name: "file",
         type: "file",
         required: true,
-        description: "Imagem enviada por upload."
+        description: "Imagem por upload."
       }
     ]
   },
@@ -787,7 +787,7 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "prompt", type: "text", required: true, description: "Descrição da imagem que deseja gerar (máx. 2000 caracteres). Em inglês, o resultado costuma seguir a descrição com mais fidelidade." },
+      { name: "prompt", type: "text", required: true, description: "Descrição da imagem (máx. 2000 caracteres). Em inglês funciona melhor." },
       { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
       { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
       { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem." },
@@ -800,7 +800,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Trabalhos (Jobs)",
     description:
-      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento. Só criar consome request; consultar, listar e cancelar não consomem.",
+      "Cria um trabalho de imagem, download, transcrição ou resumo de áudio e acompanha o andamento.",
     method: "POST",
     path: "/api/jobs",
     cost: "1 request ao criar",
@@ -811,19 +811,19 @@ export const DOCS: ApiDoc[] = [
     },
     params: [
       TOKEN_PARAM,
-      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image, download, transcription ou audio-summary (os dois últimos com arquivo em multipart)." },
-      { name: "file", type: "file", required: false, description: "Arquivo de áudio/vídeo (máx. 50 MB), para transcription e audio-summary." },
+      { name: "type", type: "text", required: true, description: "Tipo do trabalho: image, download, transcription ou audio-summary." },
+      { name: "file", type: "file", required: false, description: "Áudio ou vídeo (máx. 50 MB), para transcription e audio-summary." },
       { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
       { name: "prompt", type: "text", required: false, description: "Descrição da imagem (type image)." },
-      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048), para type image." },
-      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048), para type image." },
-      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem, para type image." },
-      { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo, para type image." },
-      { name: "platform", type: "text", required: false, description: "Plataforma do download: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive." },
-      { name: "url", type: "text", required: false, description: "Link da mídia, para as plataformas de link." },
-      { name: "mediaType", type: "text", required: false, description: "Tipo da mídia quando a plataforma tem mais de um: image, video, gif, album ou auto." },
-      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo (play_audio, play_video e spotify)." },
-      { name: "limit", type: "number", required: false, description: "Quantidade na lista de trabalhos (1 a 50). Padrão: 20." }
+      { name: "width", type: "number", required: false, description: "Largura em pixels (64 a 2048)." },
+      { name: "height", type: "number", required: false, description: "Altura em pixels (64 a 2048)." },
+      { name: "seed", type: "number", required: false, description: "Semente para reproduzir a mesma imagem." },
+      { name: "model", type: "text", required: false, description: "Modelo: flux ou turbo." },
+      { name: "platform", type: "text", required: false, description: "Plataforma: spotify, soundcloud, play_audio, play_video, ytdl_audio, ytdl_video, instagram, pinterest, facebook, tiktok_video, tiktok_audio, tiktok_images, threads, twitter, capcut ou google-drive." },
+      { name: "url", type: "text", required: false, description: "Link da mídia." },
+      { name: "mediaType", type: "text", required: false, description: "Tipo da mídia: image, video, gif, album ou auto." },
+      { name: "name", type: "text", required: false, description: "Nome da música ou vídeo." },
+      { name: "limit", type: "number", required: false, description: "Quantos trabalhos listar (1 a 50). Padrão: 20." }
     ]
   },
   {
@@ -831,7 +831,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Saldo e plano",
     description:
-      "Mostra seu plano, uso e saldo. Plano ilimitado vem com limit e remainingRequests nulos e unlimited verdadeiro.",
+      "Mostra seu plano, uso e saldo.",
     method: "GET",
     path: "/api/user/balance",
     cost: "0 requests",
@@ -842,7 +842,7 @@ export const DOCS: ApiDoc[] = [
     section: "Conta",
     title: "Rotacionar chave de API",
     description:
-      "Gera uma chave nova e revoga a anterior. Exige login no painel; a chave de API não autentica esta rota.",
+      "Gera uma chave nova e revoga a anterior.",
     method: "POST",
     path: "/api/user/key/rotate",
     cost: "0 requests",
@@ -852,7 +852,7 @@ export const DOCS: ApiDoc[] = [
         name: "confirm",
         type: "boolean",
         required: true,
-        description: "Confirmação obrigatória: { \"confirm\": true }."
+        description: "Envie { \"confirm\": true } para confirmar."
       }
     ]
   },
@@ -861,14 +861,14 @@ export const DOCS: ApiDoc[] = [
     section: "Image AI",
     title: "OCR de imagem",
     description:
-      "Extrai o texto de uma imagem (até 15 MB).",
+      "Extrai o texto de uma imagem.",
     method: "POST",
     path: "/api/ai/ocr",
     cost: "1 request",
     preview: "ocr",
     params: [
       TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Imagem enviada por upload (máx. 15 MB). No playground, sem arquivo usa a imagem de exemplo." },
+      { name: "file", type: "file", required: true, description: "Imagem por upload (máx. 15 MB)." },
       { name: "language", type: "text", required: false, description: "Idioma do texto: auto, pt ou en. Padrão: auto." }
     ]
   },
@@ -888,7 +888,7 @@ export const DOCS: ApiDoc[] = [
         name: "query",
         type: "text",
         required: true,
-        description: "Pergunta ou instrução para a IA (máx. 8.000 caracteres)."
+        description: "Pergunta ou instrução (máx. 8.000 caracteres)."
       },
       {
         name: "model",
@@ -903,7 +903,7 @@ export const DOCS: ApiDoc[] = [
     section: "Text AI",
     title: "Resumir texto",
     description:
-      "Resume um texto longo em poucos parágrafos ou tópicos.",
+      "Resume um texto em parágrafos ou tópicos.",
     method: "POST",
     path: "/api/ai/summarize",
     cost: "1 request",
@@ -927,7 +927,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search",
     description:
-      "Pesquisa vídeos no YouTube. Resposta com success, total e data em português: id, url, titulo, duracao, segundos, views, canal e thumbnail.",
+      "Pesquisa vídeos no YouTube.",
     method: "GET/POST",
     path: "/api/search/youtube",
     cost: "1 request",
@@ -947,7 +947,7 @@ export const DOCS: ApiDoc[] = [
     section: "Pesquisa",
     title: "YouTube Search v2",
     description:
-      "Pesquisa vídeos no YouTube, com success, total e data em inglês: id, url, title, duration, seconds, views, channel e thumbnail.",
+      "Pesquisa vídeos no YouTube, com os campos em inglês.",
     method: "GET/POST",
     path: "/api/search/youtube/v2",
     cost: "1 request",
@@ -968,7 +968,7 @@ export const DOCS: ApiDoc[] = [
     section: "Ferramentas",
     title: "Shazam",
     description:
-      "Identifica uma música a partir de um link ou arquivo de áudio.",
+      "Identifica uma música pelo link ou arquivo de áudio.",
     method: "GET/POST",
     path: "/api/ai/shazam",
     cost: "1 request",
@@ -985,7 +985,7 @@ export const DOCS: ApiDoc[] = [
         name: "file",
         type: "file",
         required: false,
-        description: "Arquivo de áudio por upload (até 50 MB)."
+        description: "Áudio por upload (até 50 MB)."
       }
     ]
   },

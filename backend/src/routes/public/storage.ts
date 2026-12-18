@@ -168,7 +168,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
       return null;
     }).finally(() => clearTimeout(headersTimer));
 
-    if (!upstream) throw new DangerError('Não foi possível acessar a origem da mídia. Tente novamente.', 502);
+    if (!upstream) throw new DangerError('Não foi possível acessar a mídia. Tente novamente.', 502);
 
     // Teto de bytes da entrega por referência: sem ele, uma origem
     // remota gigante (ou um Range abusivo) vira consumo de banda sem
@@ -182,7 +182,7 @@ export async function storageRoute(req: Request, url: URL): Promise<Response> {
       throw new DangerError('A mídia excede o limite permitido para entrega.', 502);
     }
     if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
-      throw new DangerError(`A origem da mídia respondeu com HTTP ${upstream.status}.`, 502);
+      throw new DangerError('Não foi possível acessar a mídia. Tente novamente.', 502);
     }
 
     const headers = new Headers({

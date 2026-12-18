@@ -96,7 +96,7 @@ class InvidiousService {
   ): Promise<InvidiousStreams> {
     const hosts = await discoverInstances(signal);
     if (hosts.length === 0) {
-      throw new DangerError('Não foi possível localizar um espelho público de vídeo.', 502);
+      throw new DangerError('Não foi possível obter esta mídia agora. Tente novamente mais tarde.', 502);
     }
 
     // Espelhos em paralelo: em sequência, cada um lento somava o

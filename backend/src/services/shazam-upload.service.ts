@@ -82,7 +82,7 @@ class ShazamUploadServiceImpl {
     const python = configuredPython
       ? (Bun.which(configuredPython) ?? configuredPython)
       : Bun.which('python3');
-    if (!python) throw new DangerError('Python 3 não está disponível para identificar o áudio.', 503);
+    if (!python) throw new DangerError('Não foi possível identificar o áudio agora. Tente novamente mais tarde.', 503);
 
     activeJobs += 1;
     let child: Bun.PipedSubprocess | undefined;
@@ -132,14 +132,14 @@ class ShazamUploadServiceImpl {
       clearTimeout(timeout);
 
       if (timedOut) throw new DangerError('O reconhecimento excedeu o tempo máximo de processamento.', 504);
-      if (exitCode !== 0) throw new DangerError('O serviço de reconhecimento não conseguiu processar este áudio.', 422);
+      if (exitCode !== 0) throw new DangerError('Não foi possível identificar este áudio. Tente com outro arquivo.', 422);
 
       try {
         const parsed: unknown = JSON.parse(new TextDecoder().decode(output));
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid-result');
         return parsed as Record<string, unknown>;
       } catch {
-        throw new DangerError('O serviço de reconhecimento retornou uma resposta inválida.', 502);
+        throw new DangerError('Não foi possível identificar este áudio agora. Tente novamente.', 502);
       }
     } catch (error) {
       if (child && !child.killed) child.kill();
@@ -148,7 +148,7 @@ class ShazamUploadServiceImpl {
       if (error instanceof Error && error.message === 'output-limit') {
         throw new DangerError('A resposta do reconhecimento excedeu o limite permitido.', 502);
       }
-      throw new DangerError('Não foi possível iniciar o reconhecimento de áudio.', 503);
+      throw new DangerError('Não foi possível identificar o áudio agora. Tente novamente mais tarde.', 503);
     } finally {
       if (timeout) clearTimeout(timeout);
       activeJobs -= 1;

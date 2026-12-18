@@ -34,7 +34,7 @@ export async function shazamRoute(req: Request, url: URL): Promise<Response> {
     try {
       form = await req.formData();
     } catch {
-      throw new InvalidParameterError('Não foi possível ler o formulário multipart.');
+      throw new InvalidParameterError('Não foi possível ler o arquivo enviado. Tente novamente.');
     }
 
     const file = form.get('file') ?? form.get('audio');

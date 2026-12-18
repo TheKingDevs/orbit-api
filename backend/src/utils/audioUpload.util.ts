@@ -23,8 +23,8 @@ export async function readAudioUpload(req: Request, url: URL): Promise<AudioUplo
       form = await req.formData();
     } catch {
       throw new InvalidParameterError(
-        'Não foi possível ler o formulário multipart.',
-        [{ field: 'file', message: 'Envie um multipart/form-data válido.' }]
+        'Não foi possível ler o arquivo enviado. Tente novamente.',
+        [{ field: 'file', message: 'Envie o arquivo no campo "file".' }]
       );
     }
 
@@ -33,7 +33,7 @@ export async function readAudioUpload(req: Request, url: URL): Promise<AudioUplo
     if (!(file instanceof Blob)) {
       throw new InvalidParameterError(
         'Envie o arquivo no campo "file".',
-        [{ field: 'file', message: 'Arquivo ausente no formulário.' }]
+        [{ field: 'file', message: 'Envie o arquivo no campo "file".' }]
       );
     }
 
@@ -59,7 +59,7 @@ export async function readAudioUpload(req: Request, url: URL): Promise<AudioUplo
 
     if (!isAllowedContentType) {
       throw new InvalidParameterError(
-        'Envie multipart/form-data com o campo "file" ou o áudio bruto com Content-Type audio/* ou video/*.'
+        'Envie o arquivo no campo "file".'
       );
     }
 
