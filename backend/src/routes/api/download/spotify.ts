@@ -1,7 +1,7 @@
 import { spotifyService } from '@services/spotify.service';
 import { storageService } from '@services/storage.service';
 import { authMiddleware } from '@middlewares/authMiddleware';
-import { assertReadMethod, readRequestParam } from '@utils/request.util';
+import { assertReadMethod, assertSearchNameLength, readRequestParam } from '@utils/request.util';
 import { InvalidParameterError } from '@errors/index';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import { cleanMetadata } from '@utils/metadata.util';
@@ -19,7 +19,7 @@ export async function downloadSpotifyRoute(req: Request, url: URL): Promise<Resp
   }
   const result = rawUrl
     ? await spotifyService.downloadTrack(rawUrl)
-    : await spotifyService.downloadByName(name ?? '');
+    : await spotifyService.downloadByName(assertSearchNameLength(name ?? ''));
 
   const baseUrl = resolvePublicBaseUrl(req, url);
 

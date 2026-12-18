@@ -1,11 +1,13 @@
 import { CanvasService } from '@services/canvas.service';
 import { ValidatorUtil } from '@utils/validator.util';
 import { authMiddleware } from '@middlewares/authMiddleware';
+import { assertReadMethod, readRequestParams } from '@utils/request.util';
 
 export async function canvasGoodbyeRoute(req: Request, url: URL): Promise<Response> {
+  assertReadMethod(req);
   authMiddleware(req);
 
-  const queryObj = Object.fromEntries(url.searchParams.entries());
+  const queryObj = await readRequestParams(req, url);
   const dto = ValidatorUtil.validateCanvasPayload(queryObj);
 
   const imageBuffer = await CanvasService.generateGoodbyeCard(dto);

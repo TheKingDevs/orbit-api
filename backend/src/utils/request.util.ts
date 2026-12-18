@@ -51,6 +51,37 @@ function readBodyParams(req: Request): Promise<Record<string, unknown>> {
   return parsed;
 }
 
+/** Nome de busca (play/Spotify): acima do limite é erro, não corte silencioso. */
+export function assertSearchNameLength(name: string, max = 500): string {
+  const trimmed = name.trim();
+  if (trimmed.length > max) {
+    throw new InvalidParameterError(`O parâmetro "name" deve ter no máximo ${max} caracteres.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Parâmetros da query mesclados com o corpo POST (JSON ou form):
+ * recurso de leitura aceita os dois jeitos, com a query tendo
+ * prioridade quando o mesmo campo vem nos dois.
+ */
+export async function readRequestParams(
+  req: Request,
+  url: URL
+): Promise<Record<string, unknown>> {
+  const params: Record<string, unknown> = {};
+  if (req.method.toUpperCase() === 'POST') {
+    const body = await readBodyParams(req);
+    for (const [key, value] of Object.entries(body)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        params[key] = value;
+      }
+    }
+  }
+  for (const [key, value] of url.searchParams.entries()) params[key] = value;
+  return params;
+}
+
 export async function readRequestParam(
   req: Request,
   url: URL,

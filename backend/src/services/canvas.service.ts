@@ -11,9 +11,10 @@ import { Semaphore } from '@utils/semaphore.util';
 import { InFlightDedupe, TtlCache, hashParams } from '@utils/ttlCache.util';
 import { readBodyWithLimit } from '@utils/responseLimit.util';
 import { createHash } from 'crypto';
+import { WarningError } from '@errors/index';
 
 type FontWeight = 'normal' | 'bold';
-const REMOTE_IMAGE_TIMEOUT_MS = 1_200;
+const REMOTE_IMAGE_TIMEOUT_MS = 3_000;
 const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
 const canvasSemaphore = new Semaphore(4);
 // Teto de bytes além do de entradas: imagem grande em cache não pode
@@ -22,6 +23,23 @@ const canvasCache = new TtlCache<Buffer>(10 * 60 * 1000, 100, 24 * 1024 * 1024, 
 const canvasInFlight = new InFlightDedupe<Buffer>();
 
 export class CanvasService implements ICanvasService {
+
+  /**
+   * Imagem pedida que não carrega é erro simples nomeando o campo:
+   * cair para o padrão em silêncio entregava um cartão diferente do
+   * pedido sem o usuário saber. Sem o campo, o padrão continua.
+   */
+  private static async loadRequestedImage(url: string | undefined, field: 'avatarUrl' | 'bgUrl') {
+    if (!url) return null;
+    try {
+      return await this.loadRemoteImage(url);
+    } catch {
+      throw new WarningError(
+        `Não foi possível carregar a imagem de "${field}". Confira se o link é público e tente novamente.`,
+        422
+      );
+    }
+  }
 
   static async generateWelcomeCard(dto: CanvasDTO): Promise<Buffer> {
     const cacheKey = `welcome:${hashParams(dto)}`;
@@ -42,12 +60,8 @@ export class CanvasService implements ICanvasService {
     const ctx = canvas.getContext('2d');
 
     // Fundo e avatar são buscados em paralelo; cada falha usa o padrão local.
-    const bgPromise = dto.bgUrl
-      ? this.loadRemoteImage(dto.bgUrl).catch(() => null)
-      : Promise.resolve(null);
-    const avatarPromise = dto.avatarUrl
-      ? this.loadRemoteImage(dto.avatarUrl).catch(() => null)
-      : Promise.resolve(null);
+    const bgPromise = this.loadRequestedImage(dto.bgUrl, 'bgUrl');
+    const avatarPromise = this.loadRequestedImage(dto.avatarUrl, 'avatarUrl');
     const [bgImg, avatarImage] = await Promise.all([bgPromise, avatarPromise]);
 
     if (bgImg) {
@@ -55,7 +69,6 @@ export class CanvasService implements ICanvasService {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
       ctx.fillRect(0, 0, width, height);
     } else {
-      if (dto.bgUrl) Logger.warning('Falha ao carregar bgUrl. Usando padrão.', 'CanvasService');
       this.renderDefaultBackground(ctx, width, height, '#0f172a', '#1e1b4b', '#311042');
     }
 
@@ -93,12 +106,8 @@ export class CanvasService implements ICanvasService {
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
-    const bgPromise = dto.bgUrl
-      ? this.loadRemoteImage(dto.bgUrl).catch(() => null)
-      : Promise.resolve(null);
-    const avatarPromise = dto.avatarUrl
-      ? this.loadRemoteImage(dto.avatarUrl).catch(() => null)
-      : Promise.resolve(null);
+    const bgPromise = this.loadRequestedImage(dto.bgUrl, 'bgUrl');
+    const avatarPromise = this.loadRequestedImage(dto.avatarUrl, 'avatarUrl');
     const [bgImg, avatarImage] = await Promise.all([bgPromise, avatarPromise]);
 
     if (bgImg) {
@@ -106,7 +115,6 @@ export class CanvasService implements ICanvasService {
       ctx.fillStyle = 'rgba(24, 24, 27, 0.75)';
       ctx.fillRect(0, 0, width, height);
     } else {
-      if (dto.bgUrl) Logger.warning('Falha ao carregar bgUrl no Goodbye.', 'CanvasService');
       this.renderDefaultBackground(ctx, width, height, '#18181b', '#27272a', '#3f3f46');
     }
 

@@ -207,13 +207,13 @@ export function clearTikTokImagesCache(): void {
  * total/data sempre presentes. A v1 mantém os campos em português e
  * a v2 os mesmos campos em inglês — documentado no catálogo.
  */
-export function normalizeYoutubeSearch(raw: unknown, query: string, language: 'pt' | 'en'): SdkResponse {
+export function normalizeYoutubeSearch(raw: unknown, query: string, language: 'pt' | 'en', limit = 20): SdkResponse {
   const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   const list = Array.isArray(data.data) ? data.data
     : Array.isArray(data.results) ? data.results
     : Array.isArray(data.resultados) ? data.resultados
     : [];
-  const items = list.slice(0, 50).map((entry: any) => {
+  const items = list.slice(0, Math.max(1, Math.min(limit, 50))).map((entry: any) => {
     const id = String(entry?.id ?? entry?.videoId ?? '');
     const url = String(entry?.url ?? entry?.link ?? (id ? `https://www.youtube.com/watch?v=${id}` : ''));
     const title = entry?.titulo ?? entry?.title ?? '';
@@ -253,35 +253,35 @@ class DevWorldBRService implements IDevWorldBRService {
     return execute('shazam', () => providerRequest('ferramentas/shazam/v1', { url }));
   }
 
-  async ytSearch(query: string | undefined | null): Promise<SdkResponse> {
+  async ytSearch(query: string | undefined | null, limit = 20): Promise<SdkResponse> {
     const text = requireText(query, 'query');
     // Busca direta e alternativa rodam em paralelo; vence a primeira com
     // resultados válidos, sem esperar a mais lenta.
     try {
       return await firstSuccessful<SdkResponse>([
         async () => {
-          const direct = await youtubeService.search(text);
+          const direct = await youtubeService.search(text, limit);
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },
-        async () => normalizeYoutubeSearch(await execute('ytsearch', () => providerRequest('pesquisas/youtube/v1', { query: text })), text, 'pt')
+        async () => normalizeYoutubeSearch(await execute('ytsearch', () => providerRequest('pesquisas/youtube/v1', { query: text })), text, 'pt', limit)
       ]);
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);
     }
   }
 
-  async ytSearchV2(query: string | undefined | null): Promise<SdkResponse> {
+  async ytSearchV2(query: string | undefined | null, limit = 20): Promise<SdkResponse> {
     const text = requireText(query, 'query');
     try {
       return await firstSuccessful<SdkResponse>([
         async () => {
           // v2 é a mesma busca enxuta, com os campos em inglês.
-          const direct = await youtubeService.search(text, 20, 'en');
+          const direct = await youtubeService.search(text, limit, 'en');
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },
-        async () => normalizeYoutubeSearch(await execute('ytsearch_v2', () => providerRequest('pesquisas/youtube/v2', { query: text })), text, 'en')
+        async () => normalizeYoutubeSearch(await execute('ytsearch_v2', () => providerRequest('pesquisas/youtube/v2', { query: text })), text, 'en', limit)
       ]);
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);

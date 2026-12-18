@@ -37,12 +37,14 @@ export async function summarizeRoute(req: Request): Promise<Response> {
   }
 
   const dto = ValidatorUtil.validateSummarizePayload(body);
-  const summary = await SummarizationService.summarize(dto.text, dto);
+  const { summary, language } = await SummarizationService.summarizeDetailed(dto.text, dto);
 
   return jsonResponse({
     success: true,
     message: 'Resumo gerado com sucesso.',
     summary,
-    language: dto.language
+    // Idioma real do resumo: se ele foi gerado no servidor, mantém o
+    // idioma do texto e é esse que a resposta declara.
+    language
   });
 }

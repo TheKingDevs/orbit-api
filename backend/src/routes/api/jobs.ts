@@ -1,6 +1,6 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
 import { DangerError, InvalidParameterError } from '@errors/index';
-import { jsonResponse, readJsonBodyLimited } from '@utils/request.util';
+import { assertSearchNameLength, jsonResponse, readJsonBodyLimited } from '@utils/request.util';
 import { resolvePublicBaseUrl } from '@utils/publicBaseUrl.util';
 import { ValidatorUtil } from '@utils/validator.util';
 import { hashOwnerKey, jobQueue, type JobType } from '@services/jobQueue.service';
@@ -130,7 +130,7 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
     if (!spotifyUrl && !spotifyName) {
       throw new InvalidParameterError('Informe "url" (link da faixa) ou "name" (nome da música) para a plataforma spotify.');
     }
-    return { platform: jobPlatform, dto: null, url: spotifyUrl, name: spotifyName };
+    return { platform: jobPlatform, dto: null, url: spotifyUrl, name: spotifyName ? assertSearchNameLength(spotifyName) : spotifyName };
   }
 
   if (jobPlatform === 'play_audio' || jobPlatform === 'play_video') {
@@ -138,7 +138,7 @@ function parseDownloadJobBody(body: Record<string, unknown>): ParsedDownloadJob 
       throw new InvalidParameterError('O campo "name" é obrigatório para play áudio/vídeo.');
     }
     const dto = ValidatorUtil.validateDownloadPayload({
-      name: body.name.trim().slice(0, 500),
+      name: assertSearchNameLength(body.name),
       platform: 'youtube',
       type: jobPlatform === 'play_audio' ? 'audio' : 'video'
     });

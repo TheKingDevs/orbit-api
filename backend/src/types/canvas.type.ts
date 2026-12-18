@@ -19,13 +19,13 @@ const safeCanvasUrl = (fieldName: string) =>
     });
 
 export const CanvasSchema = z.object({
-  username: z.string().min(1, { message: 'Username é obrigatório.' }).max(100, { message: 'Username deve ter no máximo 100 caracteres.' }),
+  username: z.string().trim().min(1, { message: 'Username é obrigatório.' }).max(100, { message: 'Username deve ter no máximo 100 caracteres.' }),
   avatarUrl: safeCanvasUrl('avatarUrl'),
   bgUrl: safeCanvasUrl('bgUrl'),
-  title: z.string().max(200, { message: 'Title deve ter no máximo 200 caracteres.' }).optional(),
-  subtitle: z.string().max(200, { message: 'Subtitle deve ter no máximo 200 caracteres.' }).optional(),
-  titulo: z.string().max(200, { message: 'Titulo deve ter no máximo 200 caracteres.' }).optional(),
-  subtitulo: z.string().max(200, { message: 'Subtitulo deve ter no máximo 200 caracteres.' }).optional()
+  title: z.string().trim().max(200, { message: 'Title deve ter no máximo 200 caracteres.' }).optional(),
+  subtitle: z.string().trim().max(200, { message: 'Subtitle deve ter no máximo 200 caracteres.' }).optional(),
+  titulo: z.string().trim().max(200, { message: 'Titulo deve ter no máximo 200 caracteres.' }).optional(),
+  subtitulo: z.string().trim().max(200, { message: 'Subtitulo deve ter no máximo 200 caracteres.' }).optional()
 });
 
 export type CanvasDTO = z.infer<typeof CanvasSchema>;

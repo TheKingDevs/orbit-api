@@ -202,7 +202,7 @@ class SpotifyService {
    */
   async downloadByName(rawName: string, options: { signal?: AbortSignal; deadlineMs?: number } = {}): Promise<SpotifyDownload> {
     const startedAt = Date.now();
-    const name = rawName.trim().slice(0, 200);
+    const name = rawName.trim().slice(0, 500);
     if (!name) {
       throw new WarningError('Informe o link da faixa ou o nome da música para pesquisar.', 400);
     }

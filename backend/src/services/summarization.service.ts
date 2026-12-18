@@ -2,7 +2,7 @@ import { InvalidParameterError } from '@errors/index';
 import type { ISummarizationService } from '@interface/ISummarization';
 import type { SummarizeOptions } from '@apptypes/ai.type';
 import { Semaphore } from '@utils/semaphore.util';
-import { summarizeLocally } from '@services/localSummary.service';
+import { detectSummaryLanguage, summarizeLocally } from '@services/localSummary.service';
 import { askTextAi } from '@services/textAi.service';
 import { Logger } from '@utils/logger';
 
@@ -82,12 +82,32 @@ async function ask(prompt: string): Promise<string> {
   return askTextAi(prompt, 'resumo');
 }
 
+export interface DetailedSummary {
+  summary: string;
+  /** Idioma real do resumo entregue (nunca o pedido, se não foi atendido). */
+  language: 'pt' | 'en' | 'auto';
+}
+
 class SummarizationServiceImpl implements ISummarizationService {
   async summarize(
     text: string,
     options: SummarizeOptions,
     sourceLanguage?: string
   ): Promise<string> {
+    return (await this.summarizeDetailed(text, options, sourceLanguage)).summary;
+  }
+
+  /**
+   * Resumo com o idioma real: com IA, o idioma pedido é atendido;
+   * no resumo gerado no servidor (sem IA), o texto mantém o idioma
+   * de origem — ele resume, não traduz — e a resposta diz esse
+   * idioma em vez de repetir o pedido.
+   */
+  async summarizeDetailed(
+    text: string,
+    options: SummarizeOptions,
+    sourceLanguage?: string
+  ): Promise<DetailedSummary> {
     if (text.length > MAX_SOURCE_CHARS) {
       throw new InvalidParameterError(
         'O conteúdo excede o limite de 60.000 caracteres para resumo.',
@@ -101,8 +121,13 @@ class SummarizationServiceImpl implements ISummarizationService {
     // erro: resumir nunca falha por indisponibilidade da IA.
     try {
       const chunks = splitForProvider(text);
+      const aiLanguage = options.language === 'pt' || options.language === 'en'
+        ? options.language
+        : sourceLanguage === 'pt' || sourceLanguage === 'en'
+          ? sourceLanguage
+          : detectSummaryLanguage(text);
       if (chunks.length === 1) {
-        return await ask(buildPrompt(chunks[0], options, sourceLanguage));
+        return { summary: await ask(buildPrompt(chunks[0], options, sourceLanguage)), language: aiLanguage };
       }
 
       // Chunks resumidos em paralelo (até 3 simultâneos); Promise.all
@@ -113,11 +138,16 @@ class SummarizationServiceImpl implements ISummarizationService {
         )
       );
 
-      return await ask(buildPrompt(partialSummaries.join('\n'), options, sourceLanguage));
+      return { summary: await ask(buildPrompt(partialSummaries.join('\n'), options, sourceLanguage)), language: aiLanguage };
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
       Logger.warning('Resumo pela IA indisponível; usando o resumo gerado no servidor.', 'IA');
-      return summarizeLocally(text, options);
+      return {
+        summary: summarizeLocally(text, options),
+        language: sourceLanguage === 'pt' || sourceLanguage === 'en'
+          ? sourceLanguage
+          : detectSummaryLanguage(text)
+      };
     }
   }
 }
