@@ -24,7 +24,7 @@ const AUDIO_ITAG = 140;
 
 let cachedInstances: { at: number; hosts: string[] } | null = null;
 
-async function discoverInstances(): Promise<string[]> {
+async function discoverInstances(signal?: AbortSignal): Promise<string[]> {
   if (cachedInstances && Date.now() - cachedInstances.at < INSTANCES_TTL_MS) {
     return cachedInstances.hosts;
   }
@@ -32,7 +32,7 @@ async function discoverInstances(): Promise<string[]> {
   try {
     const response = await fetch(INSTANCES_URL, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(15_000)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000)
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await readJsonWithLimit(response, 2 * 1024 * 1024);
@@ -89,18 +89,24 @@ export function isValidMirrorHost(host: unknown): host is string {
 }
 
 class InvidiousService {
-  async getStreams(videoId: string): Promise<InvidiousStreams> {
-    const hosts = await discoverInstances();
+  async getStreams(videoId: string, signal?: AbortSignal): Promise<InvidiousStreams> {
+    const hosts = await discoverInstances(signal);
     if (hosts.length === 0) {
       throw new DangerError('Não foi possível localizar um espelho público de vídeo.', 502);
     }
 
     // Espelhos em paralelo: em sequência, cada um lento somava o
     // tempo limite inteiro antes do próximo ser tentado.
-    const attempts = hosts.map(async (host): Promise<InvidiousStreams> => {
+    // Cancelamento real: quem perde a corrida é abortado na hora,
+    // sem continuar baixando em segundo plano.
+    const controllers = hosts.map(() => new AbortController());
+    const onAbort = () => controllers.forEach(c => c.abort());
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    const attempts = hosts.map(async (host, index): Promise<InvidiousStreams> => {
       const response = await fetch(`https://${host}/api/v1/videos/${encodeURIComponent(videoId)}`, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS)
+        signal: AbortSignal.any([controllers[index].signal, AbortSignal.timeout(VIDEO_TIMEOUT_MS)])
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await readJsonWithLimit(response, 2 * 1024 * 1024)) as any;
@@ -120,16 +126,21 @@ class InvidiousService {
       };
     });
     try {
-      return await Promise.any(attempts);
-    } catch {
+      const winner = await Promise.any(attempts);
+      controllers.forEach(c => c.abort());
+      return winner;
+    } catch (error) {
+      controllers.forEach(c => c.abort());
+      if (signal?.aborted) throw error;
       Logger.warning(
         `Nenhum espelho público devolveu os fluxos (${hosts.length} tentados).`,
         'YouTubeFallback'
       );
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
-
     throw new WarningError(
-      'Não foi possível obter este vídeo agora. Tente novamente mais tarde.',
+      'Não foi possível obter esta mídia agora. Tente novamente mais tarde.',
       502
     );
   }

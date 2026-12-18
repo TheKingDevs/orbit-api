@@ -11,7 +11,7 @@ export function proxy(req: NextRequest) {
   // API requests are proxied to the backend, which performs its own auth.
   // Forward the public origin so generated storage links never expose the
   // internal backend host.
-  if (pathname.startsWith("/api/")) {
+  if (pathname === "/api" || pathname.startsWith("/api/")) {
     const headers = new Headers(req.headers);
 
     // Checkout still relies on backend session and CSRF checks; Shazam relies
@@ -38,6 +38,7 @@ export function proxy(req: NextRequest) {
 
 export const config = {
   matcher: [
+    "/api",
     "/api/:path*",
     "/((?!_next|api|favicon.ico|.*\\..*).*)"
   ]

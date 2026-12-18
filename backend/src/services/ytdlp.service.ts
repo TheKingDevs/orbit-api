@@ -46,7 +46,7 @@ function isYouTubeUrl(url: string): boolean {
 }
 
 function baseArgs(url: string, playerClient: string = 'default'): string[] {
-  const args: string[] = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '25'];
+  const args: string[] = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '10'];
   if (NO_CHECK_CERTIFICATES) args.push('--no-check-certificates');
   // Um cliente por extração: combiná-los misturava os formatos dos
   // dois e o seletor escolhia o fluxo cuja URL é recusada (403) na
@@ -294,33 +294,181 @@ function clientsFor(url: string, attempts: number): string[] {
 class YtDlpService {
   private readonly semaphore = new Semaphore(MAX_CONCURRENT_EXTRACTIONS);
 
-  async resolve(url: string, kind: 'video' | 'audio'): Promise<ResolvedMedia> {
+
+  /**
+   * Tentativas em paralelo (segunda entra após um atraso curto se a
+   * primeira não respondeu) com cancelamento real: quem perde é
+   * abortado e o processo filho morre, sem vazar CPU/rede. Só falha
+   * quando todas falham; erro definitivo encerra na hora.
+   */
+  private async raceClients<T>(
+    attempts: Array<(signal: AbortSignal) => Promise<T>>,
+    signal?: AbortSignal,
+    hedgeMs = 4_000
+  ): Promise<T> {
+    const controllers = attempts.map(() => new AbortController());
+    const onExternalAbort = () => controllers.forEach(c => c.abort());
+    if (signal?.aborted) onExternalAbort();
+    else signal?.addEventListener('abort', onExternalAbort, { once: true });
+    try {
+      return await new Promise<T>((resolvePromise, rejectPromise) => {
+        let settled = false;
+        let failures = 0;
+        const launched = attempts.map(() => false);
+        let lastError: unknown = null;
+        const timers: ReturnType<typeof setTimeout>[] = [];
+        const launch = (index: number) => {
+          if (settled || launched[index]) return;
+          launched[index] = true;
+          attempts[index](controllers[index].signal).then(
+            value => {
+              if (settled) return;
+              settled = true;
+              timers.forEach(clearTimeout);
+              controllers.forEach((c, i) => { if (i !== index) c.abort(); });
+              resolvePromise(value);
+            },
+            error => {
+              if (settled) return;
+              if (signal?.aborted) {
+                settled = true;
+                timers.forEach(clearTimeout);
+                rejectPromise(error);
+                return;
+              }
+              failures += 1;
+              lastError = error;
+              if (failureKindOf(error) === 'definitive') {
+                settled = true;
+                timers.forEach(clearTimeout);
+                controllers.forEach(c => c.abort());
+                rejectPromise(error);
+                return;
+              }
+              if (failures >= launched.filter(Boolean).length && launched.every(Boolean)) {
+                settled = true;
+                timers.forEach(clearTimeout);
+                rejectPromise(lastError);
+              } else {
+                // Falha rápida libera a próxima tentativa já, sem
+                // esperar o atraso do hedge.
+                const next = launched.findIndex(done => !done);
+                if (next >= 0) launch(next);
+              }
+            }
+          );
+        };
+        launch(0);
+        for (let i = 1; i < attempts.length; i += 1) {
+          const timer = setTimeout(() => launch(i), hedgeMs * i);
+          timer.unref?.();
+          timers.push(timer);
+        }
+      });
+    } finally {
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+
+  /**
+   * Corrida de clientes gravando em arquivos separados: o vencedor é
+   * renomeado para o destino e os arquivos dos perdedores (abortados)
+   * são removidos. Fora do YouTube não há clientes alternativos, então
+   * roda uma tentativa por vez sem duplicar o download.
+   */
+  private async raceFileAttempts(
+    url: string,
+    outputPath: string,
+    options: AudioDownloadOptions,
+    once: (client: string, tryPath: string, signal: AbortSignal) => Promise<string>
+  ): Promise<string> {
+    const { renameSync, unlinkSync } = await import('node:fs');
+    const clients = isYouTubeUrl(url) ? [...YOUTUBE_PLAYER_CLIENTS] : ['default', 'default'];
+    const tryPathFor = (index: number) => outputPath.replace(/(\.[a-z0-9]+)$/i, `.try${index}$1`);
+    const cleanupTry = (index: number) => {
+      for (const suffix of ['', '.info.json', '.part']) {
+        try { unlinkSync(`${tryPathFor(index)}${suffix}`); } catch { /* já removido */ }
+      }
+      try { unlinkSync(tryPathFor(index).replace(/\.[a-z0-9]+$/i, '.info.json')); } catch { /* idem */ }
+    };
+    const finish = (produced: string, index: number): string => {
+      const ext = produced.match(/\.[a-z0-9]+$/i)?.[0] ?? '';
+      const finalPath = outputPath.toLowerCase().endsWith(ext.toLowerCase()) ? outputPath : `${outputPath}${ext}`;
+      if (produced !== finalPath) renameSync(produced, finalPath);
+      const tryInfo = tryPathFor(index).replace(/\.[a-z0-9]+$/i, '.info.json');
+      const finalInfo = finalPath.replace(/\.[a-z0-9]+$/i, '.info.json');
+      try { renameSync(tryInfo, finalInfo); } catch { /* sem metadados */ }
+      clients.forEach((_, i) => { if (i !== index) cleanupTry(i); });
+      return finalPath;
+    };
+    const wrapError = (error: unknown): unknown => {
+      if (error instanceof Error && error.name === 'AbortError') return error;
+      if (error && typeof error === 'object' && 'statusCode' in error) return error;
+      const wrapped = new WarningError('Não foi possível baixar a mídia deste link agora.', 502) as WarningError & { failureKind?: string };
+      wrapped.failureKind = 'extraction';
+      return wrapped;
+    };
+    if (!isYouTubeUrl(url)) {
+      let lastError: unknown = null;
+      for (let i = 0; i < clients.length; i += 1) {
+        try {
+          const produced = await once(clients[i], tryPathFor(i), options.signal ?? new AbortController().signal);
+          return finish(produced, i);
+        } catch (error) {
+          cleanupTry(i);
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          lastError = wrapError(error);
+          if (failureKindOf(error) === 'definitive') break;
+        }
+      }
+      throw lastError;
+    }
+    try {
+      const { produced, index } = await this.raceClients(
+        clients.map((client, index) => async (signal: AbortSignal) => ({
+          produced: await once(client, tryPathFor(index), signal),
+          index
+        })),
+        options.signal,
+        6_000
+      );
+      return finish(produced, index);
+    } catch (error) {
+      clients.forEach((_, i) => cleanupTry(i));
+      throw wrapError(error);
+    }
+  }
+
+  async resolve(url: string, kind: 'video' | 'audio', signal?: AbortSignal): Promise<ResolvedMedia> {
     return this.semaphore.run(async () => {
       // A resposta do YouTube varia por requisição a partir de IPs de
       // nuvem (às vezes sem formatos reproduzíveis): retenta a extração
       // poucas vezes antes de desistir.
-      let lastError: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          return await this.resolveOnce(url, kind);
-        } catch (error) {
-          lastError = error;
-          Logger.warning(`Extração local falhou (tentativa ${attempt + 1}/2).`, 'YtDlp');
-          // Erro definitivo (não existe/sem a mídia): repetir a
-          // mesma extração só soma segundos antes do erro de tipo.
-          if (failureKindOf(error) === 'definitive') break;
-          if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 800));
-        }
+      if (isYouTubeUrl(url)) {
+        // Clientes em paralelo com cancelamento real do perdedor:
+        // em série, cada recusa somava o tempo inteiro da extração.
+        return this.raceClients(
+          YOUTUBE_PLAYER_CLIENTS.map(client => (attemptSignal: AbortSignal) =>
+            this.resolveOnce(url, kind, client, attemptSignal)),
+          signal
+        );
       }
-      throw lastError;
+      try {
+        return await this.resolveOnce(url, kind, 'default', signal);
+      } catch (error) {
+        if (failureKindOf(error) === 'definitive') throw error;
+        Logger.warning('Extração local falhou; repetindo uma vez.', 'YtDlp');
+        return this.resolveOnce(url, kind, 'default', signal);
+      }
     });
   }
 
-  private async resolveOnce(url: string, kind: 'video' | 'audio'): Promise<ResolvedMedia> {
+  private async resolveOnce(url: string, kind: 'video' | 'audio', client = 'default', signal?: AbortSignal): Promise<ResolvedMedia> {
     {
       const result = await runCommand(
-        [YTDLP_BIN, ...baseArgs(url), '--dump-single-json', '--', url],
-        { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
+        [YTDLP_BIN, ...baseArgs(url, client), '--dump-single-json', '--', url],
+        { timeoutMs: Math.min(extractorTimeoutMs(), 12_000), maxOutputBytes: 2 * 1024 * 1024, signal }
       );
 
       if (result.timedOut) {
@@ -371,20 +519,8 @@ class YtDlpService {
   async downloadAudio(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
       const startedAt = Date.now();
-      let lastError: unknown = null;
-      const clients = clientsFor(url, 2);
-      for (let attempt = 0; attempt < clients.length; attempt += 1) {
-        try {
-          return await this.downloadAudioOnce(url, outputPath, clients[attempt], options, startedAt);
-        } catch (error) {
-          if (error instanceof Error && error.name === 'AbortError') throw error;
-          lastError = error;
-          Logger.warning(`Download de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
-          if (failureKindOf(error) === 'definitive') break;
-          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
-        }
-      }
-      throw lastError;
+      return this.raceFileAttempts(url, outputPath, options, (client, tryPath, signal) =>
+        this.downloadAudioOnce(url, tryPath, client, { ...options, signal }, startedAt));
     });
   }
 
@@ -399,20 +535,8 @@ class YtDlpService {
   async downloadAudioFast(url: string, outputPath: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
       const startedAt = Date.now();
-      let lastError: unknown = null;
-      const clients = clientsFor(url, 2);
-      for (let attempt = 0; attempt < clients.length; attempt += 1) {
-        try {
-          return await this.downloadAudioFastOnce(url, outputPath, clients[attempt], options, startedAt);
-        } catch (error) {
-          if (error instanceof Error && error.name === 'AbortError') throw error;
-          lastError = error;
-          Logger.warning(`Download rápido de áudio falhou (tentativa ${attempt + 1}/${clients.length}).`, 'YtDlp');
-          if (failureKindOf(error) === 'definitive') break;
-          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
-        }
-      }
-      throw lastError;
+      return this.raceFileAttempts(url, outputPath, options, (client, tryPath, signal) =>
+        this.downloadAudioFastOnce(url, tryPath, client, { ...options, signal }, startedAt));
     });
   }
 
@@ -431,11 +555,11 @@ class YtDlpService {
         '-x', '--audio-format', 'm4a',
         // Falha rápida (mesmo padrão do play): insistir nos mesmos
         // fragmentos recusados só empilhava minutos sem resposta.
-        '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+        '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
         ...(options.writeInfoJson ? ['--write-info-json'] : []),
         '-o', outputPath, '--max-filesize', '200M', '--', url
       ],
-      { timeoutMs: this.attemptTimeoutMs(options, startedAt, 60_000), maxOutputBytes: 512 * 1024, signal: options.signal }
+      { timeoutMs: this.attemptTimeoutMs(options, startedAt, 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
     );
 
     if (result.timedOut) {
@@ -515,10 +639,10 @@ class YtDlpService {
           // Codificador no modo rápido: mesmo bitrate, metade do tempo
           // de conversão medido numa faixa de ~4min30.
           '--postprocessor-args', 'ExtractAudio:-compression_level 9',
-          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+          '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: this.attemptTimeoutMs(options, startedAt, 60_000), maxOutputBytes: 512 * 1024, signal: options.signal }
+        { timeoutMs: this.attemptTimeoutMs(options, startedAt, 25_000), maxOutputBytes: 512 * 1024, signal: options.signal }
       );
 
       if (result.timedOut) {
@@ -542,52 +666,31 @@ class YtDlpService {
   async downloadAudioMp3(url: string, tmpBase: string, options: AudioDownloadOptions = {}): Promise<string> {
     return this.semaphore.run(async () => {
       const startedAt = Date.now();
-      let lastError: unknown = null;
-      const clients = clientsFor(url, 3);
-      for (let attempt = 0; attempt < clients.length; attempt += 1) {
-        try {
-          const result = await runCommand(
-            [
-              YTDLP_BIN, ...baseArgs(url, clients[attempt]),
-              '-N', '8',
-              '-f', AUDIO_SELECTOR,
-              '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
-              '--postprocessor-args', 'ExtractAudio:-compression_level 9',
-              // Falha rápida: o 403 da origem é por extração, então
-              // vale mais tentar de novo com URLs frescas do que
-              // insistir nos mesmos fragmentos recusados.
-              '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
-              '-o', `${tmpBase}.mp3`, '--max-filesize', '200M', '--', url
-            ],
-            // Teto por tentativa: tentativas longas deixavam a
-            // requisição pendurada além de qualquer proxy. Uma faixa
-            // comum baixa e converte em bem menos que isso.
-            { timeoutMs: this.attemptTimeoutMs(options, startedAt, 45_000), maxOutputBytes: 512 * 1024, signal: options.signal }
-          );
-          if (result.timedOut) {
-            throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
-          }
-          const produced = `${tmpBase}.mp3`;
-          if (!existsSync(produced)) {
-            Logger.warning(
-              `Download MP3 sem arquivo (cliente ${clients[attempt]}): ${extractorFailureReason(result.stderr)}`,
-              'YtDlp'
-            );
-            throw downloadFailure('Não foi possível baixar o áudio deste link.', result.stderr);
-          }
-          return produced;
-        } catch (error) {
-          if (error instanceof Error && error.name === 'AbortError') throw error;
-          lastError = error;
+      return this.raceFileAttempts(url, `${tmpBase}.mp3`, options, async (client, tryPath, signal) => {
+        const result = await runCommand(
+          [
+            YTDLP_BIN, ...baseArgs(url, client),
+            '-N', '8',
+            '-f', AUDIO_SELECTOR,
+            '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+            '--postprocessor-args', 'ExtractAudio:-compression_level 9',
+            '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
+            '-o', tryPath, '--max-filesize', '200M', '--', url
+          ],
+          { timeoutMs: this.attemptTimeoutMs(options, startedAt, 22_000), maxOutputBytes: 512 * 1024, signal }
+        );
+        if (result.timedOut) {
+          throw new DangerError('O download do áudio excedeu o tempo limite.', 504);
+        }
+        if (!existsSync(tryPath)) {
           Logger.warning(
-            `Download MP3 falhou (tentativa ${attempt + 1}/${clients.length}, cliente ${clients[attempt]}).`,
+            `Download MP3 sem arquivo (cliente ${client}): ${extractorFailureReason(result.stderr)}`,
             'YtDlp'
           );
-          if (failureKindOf(error) === 'definitive') break;
-          if (attempt < clients.length - 1) await new Promise(resolve => setTimeout(resolve, 800));
+          throw downloadFailure('Não foi possível baixar o áudio deste link.', result.stderr);
         }
-      }
-      throw lastError;
+        return tryPath;
+      });
     });
   }
 
@@ -620,7 +723,7 @@ class YtDlpService {
       const mux = await runCommand(
         [ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
           '-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath],
-        { timeoutMs: 120_000, maxOutputBytes: 512 * 1024 }
+        { timeoutMs: 60_000, maxOutputBytes: 512 * 1024, signal: options.signal }
       );
       if (mux.timedOut || mux.code !== 0 || !existsSync(outputPath)) {
         throw new WarningError('Não foi possível montar o vídeo com som.', 502);
@@ -641,9 +744,10 @@ class YtDlpService {
       // intermitente). Teto por tentativa bem menor que os antigos
       // 300s: 3 tentativas daquele tamanho deixavam a requisição
       // sem resposta por mais de 3 minutos no serviço hospedado.
+      const formatStartedAt = Date.now();
       const clients = isYouTubeUrl(url)
-        ? [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0]]
-        : ['default', 'default', 'default'];
+        ? [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1]]
+        : ['default', 'default'];
       for (let attempt = 0; attempt < clients.length; attempt += 1) {
         try {
           const result = await runCommand(
@@ -651,10 +755,10 @@ class YtDlpService {
               YTDLP_BIN, ...baseArgs(url, clients[attempt]),
               '-N', '8',
               '-f', selector,
-              '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+              '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
               '-o', outputPath, '--max-filesize', '200M', '--', url
             ],
-            { timeoutMs: 70_000, maxOutputBytes: 512 * 1024, signal: options.signal }
+            { timeoutMs: this.attemptTimeoutMs(options, formatStartedAt, 28_000), maxOutputBytes: 512 * 1024, signal: options.signal }
           );
           if (result.timedOut) {
             throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
@@ -689,7 +793,7 @@ class YtDlpService {
 
     const result = await runCommand(
       [
-        YTDLP_BIN, '--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '25',
+        YTDLP_BIN, '--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '10',
         ...(NO_CHECK_CERTIFICATES ? ['--no-check-certificates'] : []),
         '--extractor-args', 'youtube:player_client=default',
         '--get-id', '--get-title', '--get-duration', `ytsearch1:${cleaned}`
@@ -731,10 +835,10 @@ class YtDlpService {
           YTDLP_BIN, ...baseArgs(url),
           '-N', '8',
           '--merge-output-format', 'mp4',
-          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+          '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: 90_000, maxOutputBytes: 512 * 1024 }
+        { timeoutMs: 45_000, maxOutputBytes: 512 * 1024 }
       );
       if (result.timedOut) {
         throw new DangerError('O download do vídeo excedeu o tempo limite.', 504);
@@ -759,10 +863,10 @@ class YtDlpService {
           '-f', 'bv*+ba/b',
           '-S', 'res:720,vcodec:h264,acodec:aac',
           '--merge-output-format', 'mp4',
-          '--retries', '1', '--fragment-retries', '2', '--extractor-retries', '1',
+          '--retries', '1', '--fragment-retries', '1', '--extractor-retries', '0',
           '-o', outputPath, '--max-filesize', '200M', '--', url
         ],
-        { timeoutMs: 90_000, maxOutputBytes: 512 * 1024 }
+        { timeoutMs: 45_000, maxOutputBytes: 512 * 1024 }
       );
 
       if (result.timedOut) {
@@ -790,7 +894,8 @@ class YtDlpService {
       const result = await runCommand(
         [YTDLP_BIN, ...args, '--dump-single-json', '--', url],
         { timeoutMs: extractorTimeoutMs(), maxOutputBytes: 2 * 1024 * 1024 }
-      );
+      ).catch(() => null);
+      if (!result) return [];
       if (result.timedOut) return [];
       const data = parseDumpedJson(result.stdout);
       if (!data || data._type !== 'playlist' || !Array.isArray(data.entries) || data.entries.length < 2) {
@@ -816,7 +921,8 @@ class YtDlpService {
     const result = await runCommand(
       [GALLERYDL_BIN, '--ignore-config', '--get-urls', '--', url],
       { timeoutMs, maxOutputBytes: 512 * 1024 }
-    );
+    ).catch(() => null);
+    if (!result) return [];
 
      if (result.timedOut || result.code !== 0) return [];
 

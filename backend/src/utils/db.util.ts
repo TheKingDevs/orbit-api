@@ -375,7 +375,7 @@ export interface PlanBalance {
   requestCredits: number;
   creditExpiresAt: string | null;
   /** Basic: saldo pago. Free: cota diária restante + saldo pago. Gold: ilimitado. */
-  remainingRequests: number | 'Ilimitado';
+  remainingRequests: number | null;
   dailyRemaining: number;
 }
 
@@ -826,7 +826,7 @@ class UserDatabase implements IUserService {
       requestCredits,
       creditExpiresAt: user.creditExpiresAt ?? null,
       remainingRequests: user.plan === 'gold'
-        ? 'Ilimitado'
+        ? null
         : user.plan === 'basic'
           ? requestCredits
           : dailyRemaining + requestCredits,
@@ -1607,6 +1607,21 @@ class UserDatabase implements IUserService {
     user.docsPreviewCount = (user.docsPreviewCount ?? 0) + 1;
     this.scheduleUserSave(user);
     return user;
+  }
+
+  /**
+   * Estorna 1 requisição cobrada quando a resposta veio integral do
+   * cache: repetir o mesmo pedido não consome cota de novo.
+   */
+  public refundRequest(user: User): void {
+    if (user.dailyRequests > 0) user.dailyRequests -= 1;
+    if (user.monthlyRequests > 0) user.monthlyRequests -= 1;
+    if (user.plan === 'basic') {
+      user.requestCredits = sanitizeCredits(user.requestCredits) + 1;
+    } else if (user.plan === 'free' && user.dailyRequests >= FREE_DAILY_LIMIT) {
+      user.requestCredits = sanitizeCredits(user.requestCredits) + 1;
+    }
+    this.scheduleUserSave(user);
   }
 
   public validateAndIncrementApiKey(apiKey: string, req: Request, consumeToken: boolean = true): User {

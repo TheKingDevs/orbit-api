@@ -1,4 +1,5 @@
 import { authMiddleware } from '@middlewares/authMiddleware';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { DangerError } from '@errors/index';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
@@ -35,6 +36,7 @@ export async function toGifRoute(req: Request, url: URL): Promise<Response> {
 
   const cacheKey = hashBytes(input);
   const cached = gifCache.get(cacheKey);
+  if (cached) markCacheHit();
   const output = cached ?? await gifInFlight.run(cacheKey, async () => {
     const converted = await gifSemaphore.run(() => convertToGif(input));
     gifCache.set(cacheKey, converted);

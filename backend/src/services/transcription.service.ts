@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { extname, join, resolve } from 'path';
 import { DangerError, InvalidParameterError } from '@errors/index';
 import { ITranscriptionEngine, ITranscriptionService, TranscriptionInput } from '@interface/ITranscription';
@@ -10,6 +11,7 @@ import { createHash } from 'crypto';
 import { availableParallelism } from 'os';
 import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
+import { audioRms, isDegenerateTranscript, trimSilence } from '@utils/transcriptionQuality.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
 const MAX_ACTIVE_TRANSCRIPTIONS = 2;
@@ -74,7 +76,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
   async transcribe(input: TranscriptionInput, language: TranscribeLanguage): Promise<TranscriptionResult> {
     const cacheKey = this.cacheKey(input, language);
     const cached = cacheKey ? transcriptionCache.get(cacheKey) : undefined;
-    if (cached) return cached;
+    if (cached && !isDegenerateTranscript(cached.text)) { markCacheHit(); return cached; }
     if (cacheKey) {
       return transcriptionInFlight.run(cacheKey, () => this.transcribeOnce(input, language, cacheKey));
     }
@@ -177,17 +179,57 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         throw new InvalidParameterError('O arquivo enviado não contém áudio.');
       }
 
-      const result = await this.engine.transcribe(wav.samples, wav.sampleRate, language);
+      const durationSeconds = wav.samples.length / wav.sampleRate;
+      const samples = trimSilence(wav.samples, wav.sampleRate);
+      if (audioRms(samples) < 0.002) {
+        throw new DangerError('Não foi possível reconhecer fala neste áudio. Envie um áudio mais claro.', 422);
+      }
+      // Áudio longo vai em trechos: o reconhecedor tem janela curta e
+      // texto longo de uma vez entra em loop repetitivo.
+      let result = durationSeconds > 28
+        ? await this.transcribeInChunks(samples, wav.sampleRate, language)
+        : await this.engine.transcribe(samples, wav.sampleRate, language);
+      if (isDegenerateTranscript(result.text)) {
+        // Nova tentativa em trechos menores, que reinicia o contexto
+        // do reconhecedor a cada trecho.
+        result = await this.transcribeInChunks(samples, wav.sampleRate, language, 12);
+      }
+      if (!result.text.trim() || isDegenerateTranscript(result.text)) {
+        // Loop repetitivo nunca é sucesso nem entra no cache.
+        throw new DangerError('Não foi possível reconhecer a fala deste áudio. Envie um áudio mais claro.', 422);
+      }
 
       return {
         text: result.text.trim(),
         language: result.language || (language === 'auto' ? 'unknown' : language),
         requestedLanguage: language,
-        duration: Number((wav.samples.length / wav.sampleRate).toFixed(2))
+        duration: Number(durationSeconds.toFixed(2))
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  }
+
+  private async transcribeInChunks(
+    samples: Float32Array,
+    sampleRate: number,
+    language: TranscribeLanguage,
+    chunkSeconds = 25
+  ): Promise<{ text: string; language: string }> {
+    const chunkSize = Math.floor(sampleRate * chunkSeconds);
+    const parts: string[] = [];
+    let detected = '';
+    for (let start = 0; start < samples.length; start += chunkSize) {
+      const chunk = samples.subarray(start, Math.min(samples.length, start + chunkSize));
+      if (chunk.length < sampleRate * 0.5) break;
+      if (audioRms(chunk) < 0.002) continue;
+      const part = await this.engine.transcribe(chunk, sampleRate, language);
+      if (!detected && part.language) detected = part.language;
+      const text = part.text.trim();
+      // Trecho degenerado é descartado, não contamina o todo.
+      if (text && !isDegenerateTranscript(text)) parts.push(text);
+    }
+    return { text: parts.join(' ').trim(), language: detected };
   }
 
   private resolveExtension(filename?: string, mimeType?: string): string | undefined {

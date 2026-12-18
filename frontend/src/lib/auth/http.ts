@@ -93,7 +93,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     const error = new ApiError(
       payload?.message ?? "Falha na requisição.",
       response.status,
-      payload?.errorType
+      payload?.code
     );
     if (path !== "/api/auth/session" && (error.code === "AccountSuspended" || error.code === "PermanentSuspension")) suspensionHandler?.(error);
     throw error;

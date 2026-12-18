@@ -37,7 +37,8 @@ export async function userUsageRoute(req: Request, url: URL): Promise<Response> 
       planExpiresAt: user.planExpiresAt ?? null,
       requestCredits: balance.requestCredits,
       creditExpiresAt: balance.creditExpiresAt,
-      remainingRequests: balance.remainingRequests === 'Ilimitado' ? null : balance.remainingRequests,
+      remainingRequests: balance.remainingRequests,
+      unlimited: limit === null,
       isSuspended: Boolean(user.isSuspended),
       lastResetDate: user.lastResetDate
     },

@@ -45,6 +45,7 @@ export interface ResolvedMedia {
   convertToGif?: boolean;
   /** Todas as imagens de um álbum/carrossel, na ordem da publicação. */
   imageUrls?: string[];
+  cached?: boolean;
 }
 
 export interface IDownloaderService {

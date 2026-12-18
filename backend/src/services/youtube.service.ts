@@ -1,4 +1,5 @@
 import { Logger } from '@utils/logger';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { providerTimeoutMs } from '@utils/timeout.util';
 import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
 import { readTextWithLimit } from '@utils/responseLimit.util';
@@ -43,7 +44,9 @@ export interface YouTubeSearchItem {
 }
 
 export interface YouTubeSearchResponse {
+  success: true;
   status: number;
+  cached?: boolean;
   query: string;
   total: number;
   data: YouTubeSearchItem[];
@@ -268,7 +271,7 @@ function toResponse(
   const data = items
     .slice(0, Math.max(1, Math.min(limit, 50)))
     .map(item => localizeItem(item, language));
-  return { status: 200, query: q, total: data.length, data };
+  return { success: true, status: 200, query: q, total: data.length, data };
 }
 
 /**
@@ -341,12 +344,12 @@ export async function youtubeSearchDirect(
 ): Promise<YouTubeSearchResponse> {
   const q = query.trim().replace(/\s+/g, ' ').slice(0, 200);
   if (!q) {
-    return { status: 200, query: q, total: 0, data: [] };
+    return { success: true, status: 200, query: q, total: 0, data: [] };
   }
 
   const cacheKey = `${language}|${q.toLowerCase()}|${Math.max(1, Math.min(limit, 50))}`;
   const cached = searchCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) { markCacheHit(); return { ...cached, cached: true }; }
 
   return searchInFlight.run(cacheKey, async () => {
     const timeout = Math.max(1500, Math.min(providerTimeoutMs(), 8000));

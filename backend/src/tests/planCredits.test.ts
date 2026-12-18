@@ -124,7 +124,7 @@ describe('Saldo pago acumulativo', () => {
     expect(user.requestCredits).toBe(50);
     // Relógio congelado: o saldo vence depois do fim do Gold.
     expect(Date.parse(user.creditExpiresAt as string)).toBeGreaterThan(Date.parse(user.planExpiresAt as string));
-    expect(db.getPlanBalance(user).remainingRequests).toBe('Ilimitado');
+    expect(db.getPlanBalance(user).remainingRequests).toBeNull();
 
     for (let i = 0; i < 5; i++) consume(user);
     expect(user.requestCredits).toBe(50);
@@ -295,6 +295,6 @@ describe('Saldo pago acumulativo', () => {
     }));
     const goldData = await goldRes.json() as Record<string, unknown>;
     expect(goldData.requestCredits).toBe(50);
-    expect(goldData.remainingRequests).toBe('Ilimitado');
+    expect(goldData.remainingRequests).toBeNull();
   });
 });

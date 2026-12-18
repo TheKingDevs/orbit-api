@@ -198,6 +198,37 @@ export function clearTikTokImagesCache(): void {
   tiktokImagesCache.clear();
 }
 
+
+/**
+ * Contrato único da busca nas duas versões: success/status/query/
+ * total/data sempre presentes. A v1 mantém os campos em português e
+ * a v2 os mesmos campos em inglês — documentado no catálogo.
+ */
+export function normalizeYoutubeSearch(raw: unknown, query: string, language: 'pt' | 'en'): SdkResponse {
+  const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const list = Array.isArray(data.data) ? data.data
+    : Array.isArray(data.results) ? data.results
+    : Array.isArray(data.resultados) ? data.resultados
+    : [];
+  const items = list.slice(0, 50).map((entry: any) => {
+    const id = String(entry?.id ?? entry?.videoId ?? '');
+    const url = String(entry?.url ?? entry?.link ?? (id ? `https://www.youtube.com/watch?v=${id}` : ''));
+    const title = entry?.titulo ?? entry?.title ?? '';
+    const description = entry?.descricao ?? entry?.description ?? '';
+    const duration = entry?.duracao ?? entry?.duration ?? '';
+    const seconds = Number(entry?.segundos ?? entry?.seconds ?? 0) || 0;
+    const published = entry?.publicado ?? entry?.published ?? '';
+    const channel = entry?.canal ?? entry?.channel ?? entry?.autor?.nome ?? '';
+    const channelUrl = entry?.canalUrl ?? entry?.channelUrl ?? '';
+    const thumbnail = entry?.thumbnail ?? entry?.imagen ?? (id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '');
+    const views = Number(entry?.views ?? 0) || 0;
+    return language === 'pt'
+      ? { tipo: 'video', id, url, titulo: title, descricao: description, duracao: duration, segundos: seconds, views, publicado: published, canal: channel, canalUrl: channelUrl, thumbnail }
+      : { type: 'video', id, url, title, description, duration, seconds, views, published, channel, channelUrl, thumbnail };
+  }).filter(item => item.id || item.url);
+  return { success: true, status: 200, query, total: items.length, data: items } as unknown as SdkResponse;
+}
+
 class DevWorldBRService implements IDevWorldBRService {
   shazam(audioUrl: string | undefined | null): Promise<SdkResponse> {
     const url = requireUrl(audioUrl, 'audioUrl');
@@ -215,7 +246,7 @@ class DevWorldBRService implements IDevWorldBRService {
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },
-        () => execute('ytsearch', () => providerRequest('pesquisas/youtube/v1', { query: text }))
+        async () => normalizeYoutubeSearch(await execute('ytsearch', () => providerRequest('pesquisas/youtube/v1', { query: text })), text, 'pt')
       ]);
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);
@@ -232,7 +263,7 @@ class DevWorldBRService implements IDevWorldBRService {
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
           return direct as unknown as SdkResponse;
         },
-        () => execute('ytsearch_v2', () => providerRequest('pesquisas/youtube/v2', { query: text }))
+        async () => normalizeYoutubeSearch(await execute('ytsearch_v2', () => providerRequest('pesquisas/youtube/v2', { query: text })), text, 'en')
       ]);
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);

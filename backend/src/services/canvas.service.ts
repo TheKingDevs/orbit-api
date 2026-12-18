@@ -1,4 +1,5 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { markCacheHit } from '@utils/cacheHit.util';
 import { ICanvasService } from '@interface/ICanvas';
 import { FfmpegOptions, FfmpegService, ImageSource } from '@services/ffmpeg.service';
 import { CanvasDTO } from '@apptypes/canvas.type';
@@ -25,7 +26,7 @@ export class CanvasService implements ICanvasService {
   static async generateWelcomeCard(dto: CanvasDTO): Promise<Buffer> {
     const cacheKey = `welcome:${hashParams(dto)}`;
     const cached = canvasCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return cached; }
 
     return canvasInFlight.run(cacheKey, async () => {
       const result = await canvasSemaphore.run(() => this.generateWelcomeCardInternal(dto));
@@ -77,7 +78,7 @@ export class CanvasService implements ICanvasService {
   static async generateGoodbyeCard(dto: CanvasDTO): Promise<Buffer> {
     const cacheKey = `goodbye:${hashParams(dto)}`;
     const cached = canvasCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return cached; }
 
     return canvasInFlight.run(cacheKey, async () => {
       const result = await canvasSemaphore.run(() => this.generateGoodbyeCardInternal(dto));
@@ -135,7 +136,7 @@ export class CanvasService implements ICanvasService {
       : createHash('sha256').update(Buffer.from(source.buffer, source.byteOffset, source.byteLength)).digest('hex');
     const cacheKey = `effects:${hashParams({ sourceHash, effects, options })}`;
     const cached = canvasCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) { markCacheHit(); return cached; }
 
     return canvasInFlight.run(cacheKey, async () => {
       const result = await FfmpegService.process(source, effects, options);

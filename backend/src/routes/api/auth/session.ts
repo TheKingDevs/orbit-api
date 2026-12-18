@@ -96,7 +96,7 @@ export async function authSessionRoute(req: Request): Promise<Response> {
     return noStore(withCookies(
       Response.json({
         success: false,
-        errorType: 'PermanentSuspension',
+        code: 'PermanentSuspension',
         message: user.suspensionReason?.slice(0, 500) || 'Esta conta foi suspensa permanentemente.'
       }, { status: 403 }),
       clearedCookies(req)
@@ -133,9 +133,7 @@ export async function authSessionRoute(req: Request): Promise<Response> {
         planExpiresAt: user.planExpiresAt ?? null,
         requestCredits: db.getPlanBalance(user).requestCredits,
         creditExpiresAt: db.getPlanBalance(user).creditExpiresAt,
-        remainingRequests: db.getPlanBalance(user).remainingRequests === 'Ilimitado'
-          ? null
-          : db.getPlanBalance(user).remainingRequests,
+        remainingRequests: db.getPlanBalance(user).remainingRequests,
         isSuspended: Boolean(user.isSuspended),
         suspensionType: user.isSuspended ? 'temporary' : null,
         suspensionReason: user.isSuspended ? user.suspensionReason ?? '' : '',

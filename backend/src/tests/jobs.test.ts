@@ -53,7 +53,7 @@ function fixtureResponse(): Response {
 }
 
 function cleanupStoredFile(imageUrl: string): void {
-  const filename = imageUrl.split('/storage/')[1];
+  const filename = imageUrl.split('/storage/')[1].split('?')[0];
   if (!filename) return;
   const filePath = join(process.cwd(), 'storage', filename);
   if (existsSync(filePath)) unlinkSync(filePath);
