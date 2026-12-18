@@ -505,7 +505,7 @@ function summarizeLocallyInternal(
   // inteiro é a unidade, e a compressão corta pelo teto.
   const unpunctuated =
     source.length > 300 && (source.match(/[.!?…]/g) ?? []).length < 2;
-  const units = unpunctuated
+  const units: SummaryUnit[] = unpunctuated
     ? sentences.map((sentence, index) => ({
         text: sentence.replace(/[.!?…]+$/, '').trim(),
         sentence: index,
