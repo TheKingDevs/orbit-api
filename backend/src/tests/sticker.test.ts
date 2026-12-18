@@ -84,6 +84,11 @@ describe('StickerSchema', () => {
     expect(() => ValidatorUtil.validateStickerPayload({ format: 'gif' }))
       .toThrow(InvalidParameterError);
   });
+
+  test('Erro dos Efeitos cita os efeitos, nunca sticker', () => {
+    expect(() => ValidatorUtil.validateStickerPayload({ effect: 'nope' }, 'efeitos'))
+      .toThrow('Parâmetros dos efeitos inválidos.');
+  });
 });
 
 describe('FfmpegService', () => {

@@ -258,22 +258,23 @@ async function fetchGeneratedImage(
       await sleep(waitMs);
       continue;
     }
-    const retryAfterSeconds =
-      response.status === 402 || response.status === 429 ? await parseUpstreamRetryAfterSeconds(response) : undefined;
-    if (retryAfterSeconds !== undefined) {
-      throw new RateLimitError('A geração de imagem está muito pedida agora. Aguarde um pouco e tente novamente.', retryAfterSeconds);
+    // Texto cru do provedor nunca chega ao usuário: ele vem em inglês
+    // e pode trazer endereço de rede e detalhes internos. Só o tempo
+    // de espera real, quando informado, é aproveitado — traduzido
+    // para a mensagem simples em português.
+    if ((response.status === 402 || response.status === 429) && !authenticated) {
+      const retryAfterSeconds = await parseUpstreamRetryAfterSeconds(response);
+      throw new RateLimitError(
+        retryAfterSeconds !== undefined
+          ? `A geração de imagem está muito pedida agora. Aguarde ${retryAfterSeconds} ${retryAfterSeconds === 1 ? 'segundo' : 'segundos'} e tente novamente.`
+          : 'A geração de imagem está muito pedida agora. Aguarde um pouco e tente novamente.',
+        retryAfterSeconds ?? 60
+      );
     }
-    if (response.status === 401) {
-      throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente mais tarde.', 502);
-    }
-    const data = await readJsonWithLimit(response, 256 * 1024).catch(() => null);
-    const message =
-      data && typeof data === 'object' && !Array.isArray(data) && typeof (data as Record<string, unknown>).error === 'object'
-        ? (data as { error: { message?: unknown } }).error.message
-        : undefined;
+    await response.body?.cancel().catch(() => undefined);
     throw new DangerError(
-      typeof message === 'string' && message ? message : 'Falha ao gerar a imagem.',
-      response.status >= 500 ? 502 : response.status
+      'Não foi possível gerar a imagem agora. Tente novamente mais tarde.',
+      502
     );
   }
   throw new DangerError('Não foi possível gerar a imagem agora. Tente novamente.', 502);
