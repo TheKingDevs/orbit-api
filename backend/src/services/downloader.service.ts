@@ -17,7 +17,7 @@ import { TtlCache, canonicalMediaUrl, hashParams, shareInflight, estimatedByteSi
 import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parsePinterestWidgetPin, type PinterestPinMedia } from '@utils/pinterestPin.util';
 import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
-import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { ownInstanceCircuit, providerMediaCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { facebookPublicAttempts, isFacebookPhotoUrl, isFacebookVideoUrl, parseFacebookPublicPage, type FacebookPublicMedia } from '@utils/facebookPublic.util';
 import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 import { join } from 'node:path';
@@ -743,6 +743,25 @@ class BaseDownloaderService implements IDownloaderService {
   ): Promise<DownloadResponseDTO> {
     const deadline = Date.now() + Math.max(3_000, budgetMs);
     const remaining = () => deadline - Date.now();
+    // Rota do provedor já contratado primeiro: a saída de rede é
+    // dele, não a deste servidor recusado pela origem. Teto próprio
+    // com reserva para as outras alternativas tentarem de verdade.
+    if (devWorldBRService.hasProviderKey() && remaining() >= 8_000) {
+      const providerBudgetMs = remaining() >= 24_000
+        ? Math.min(remaining() - 12_000, 20_000)
+        : remaining();
+      const provided = await this.downloadYouTubeViaProvider(
+        videoUrl, mediaType, baseUrl, fallbackMeta, signal, providerBudgetMs, quality
+      ).catch(error => {
+        if (signal.aborted) throw error;
+        Logger.warning(
+          `Rota alternativa principal não entregou ${mediaType} (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}); tentando as outras.`,
+          'YouTubeDownloader'
+        );
+        return null;
+      });
+      if (provided) return provided;
+    }
     if (cobaltService.isConfigured() && remaining() >= 8_000) {
       // A instância própria não herda o orçamento inteiro: túnel
       // lento ou vazio (200 sem bytes) consumia tudo e o espelho,
@@ -769,6 +788,123 @@ class BaseDownloaderService implements IDownloaderService {
     return this.downloadYouTubeViaMirror(
       videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining(), isJob, source, isBudgetAbort, quality
     );
+  }
+
+  /**
+   * Download pela rota do provedor contratado, com o arquivo
+   * conferido antes de entregar: duração real maior que zero e,
+   * no vídeo, faixa de áudio presente. A qualidade pedida é
+   * aplicada aqui — áudio recodificado no bitrate, vídeo reduzido
+   * ao teto de altura — porque a rota não recebe esse parâmetro.
+   */
+  private async downloadYouTubeViaProvider(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata,
+    signal: AbortSignal,
+    budgetMs: number,
+    quality?: string
+  ): Promise<DownloadResponseDTO | null> {
+    if (!providerMediaCircuit.allow()) return null;
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), Math.max(3_000, budgetMs));
+    timer.unref?.();
+    const tag = randomUUID();
+    const inputPath = join(getTempDir(), `yt-provider-${tag}.${mediaType === 'audio' ? 'mp3' : 'mp4'}`);
+    const outputPath = join(getTempDir(), `yt-provider-${tag}-out.${mediaType === 'audio' ? 'mp3' : 'mp4'}`);
+    try {
+      await devWorldBRService.downloadYoutubeMediaToFile(videoUrl, mediaType, inputPath, {
+        signal: controller.signal,
+        timeoutMs: Math.max(3_000, budgetMs),
+        maxBytes: 200 * 1024 * 1024
+      });
+      const duration = await this.probeFileDuration(inputPath);
+      if (!duration) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
+      let finalPath = inputPath;
+      if (mediaType === 'audio') {
+        await this.runFfmpeg(
+          ['-i', inputPath, '-vn', '-c:a', 'libmp3lame', '-b:a', `${quality ?? '192'}k`, '-compression_level', '9', outputPath],
+          30_000,
+          controller.signal
+        );
+        finalPath = outputPath;
+      } else {
+        const height = await this.probeVideoHeight(inputPath);
+        if (!height) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
+        const ceiling = Number(quality ?? '720');
+        if (height > ceiling) {
+          await this.runFfmpeg(
+            ['-i', inputPath, '-vf', `scale=-2:${ceiling}`, '-c:a', 'copy', '-movflags', '+faststart', outputPath],
+            60_000,
+            controller.signal
+          );
+          finalPath = outputPath;
+        }
+      }
+      if (!statSync(finalPath).size) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
+      const stored = await storageService.registerLocalFile(
+        finalPath,
+        mediaType,
+        mediaType === 'audio' ? 'mp3' : 'mp4'
+      );
+      providerMediaCircuit.recordSuccess();
+      const meta = fallbackMeta.title
+        ? fallbackMeta
+        : this.mergeMeta(await this.fetchYouTubeOembed(videoUrl), fallbackMeta);
+      if (mediaType === 'audio') {
+        return this.audioResponse(baseUrl, stored, { ...meta, duration: meta.duration || Math.round(duration) });
+      }
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: meta.duration || Math.round(duration),
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } catch (error) {
+      if (signal.aborted) {
+        providerMediaCircuit.releaseProbe();
+        throw error;
+      }
+      providerMediaCircuit.recordFailure();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      this.removeQuietly(inputPath);
+      this.removeQuietly(outputPath);
+    }
+  }
+
+  /** Altura real da faixa de vídeo (0 quando não há vídeo). */
+  private async probeVideoHeight(filePath: string): Promise<number> {
+    const ffprobe = Bun.which('ffprobe');
+    if (!ffprobe) return 0;
+    try {
+      const proc = Bun.spawn(
+        [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0', '-show_entries', 'stream=height', '-of', 'csv=p=0', filePath],
+        { stdout: 'pipe', stderr: 'ignore', env: childProcessEnv() }
+      );
+      const timeout = setTimeout(() => proc.kill(), 10_000);
+      timeout.unref?.();
+      const output = await new Response(proc.stdout).text();
+      await proc.exited;
+      clearTimeout(timeout);
+      const height = Number.parseInt(output.trim(), 10);
+      return Number.isFinite(height) && height > 0 ? height : 0;
+    } catch {
+      return 0;
+    }
   }
 
   /**

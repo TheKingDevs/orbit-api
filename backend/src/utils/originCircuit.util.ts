@@ -75,9 +75,12 @@ export const youtubeOriginCircuit = new OriginCircuit(2, 60_000);
 export const youtubeMirrorCircuit = new OriginCircuit(2, 60_000);
 /** Instância própria de resolução fora do ar: não somar o prazo dela a cada pedido. */
 export const ownInstanceCircuit = new OriginCircuit(2, 60_000);
+/** Rota de mídia do provedor contratado recusando: não somar o prazo dela. */
+export const providerMediaCircuit = new OriginCircuit(2, 60_000);
 
 export function resetOriginCircuitsForTests(): void {
   youtubeOriginCircuit.resetForTests();
   youtubeMirrorCircuit.resetForTests();
   ownInstanceCircuit.resetForTests();
+  providerMediaCircuit.resetForTests();
 }
