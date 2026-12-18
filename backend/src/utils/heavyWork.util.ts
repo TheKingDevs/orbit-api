@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DangerError } from '@errors/DangerError';
+import { RateLimitError } from '@errors/RateLimitError';
 
 /**
  * Orçamento global de trabalho pesado, ponderado por pico de memória.
@@ -65,7 +65,12 @@ export interface HeavyWorkOptions {
 
 export function createHeavyWorkBudget(
   totalWeight: number,
-  maxQueue = 8,
+  // Fila maior que o orçamento: quem espera dentro do prazo deve
+  // esperar, não receber 429 — medido com 12 pedidos pesados em
+  // paralelo num núcleo só, todos terminaram dentro do prazo e os
+  // dois últimos só foram recusados pelo teto antigo de 8. Quem
+  // não cabe no prazo é recusado na admissão pela espera estimada.
+  maxQueue = 12,
   options: HeavyWorkOptions = {}
 ): HeavyWorkBudget {
   const total = Math.max(1, Math.floor(totalWeight) || 1);
@@ -73,6 +78,22 @@ export function createHeavyWorkBudget(
   const agingMs = options.agingMs ?? 5_000;
   let active = 0;
   const queue: QueuedWork[] = [];
+  // Duração típica do trabalho que já passou por aqui (média móvel):
+  // é ela que estima a espera de quem chega com o orçamento cheio,
+  // para o 429 trazer um tempo real em vez de um número inventado e
+  // para ninguém enfileirar só para morrer no prazo de espera.
+  let typicalMs = 0;
+  let typicalSamples = 0;
+  const busyError = (): RateLimitError => {
+    const queuedWeight = queue.reduce((sum, entry) => sum + entry.weight, 0);
+    const rounds = Math.max(1, Math.ceil((active + queuedWeight) / total));
+    const estimateMs = (typicalSamples > 0 ? typicalMs : 8_000) * rounds;
+    const retryAfterSeconds = Math.min(120, Math.max(5, Math.ceil(estimateMs / 1000)));
+    return new RateLimitError(
+      'O serviço está ocupado agora. Aguarde alguns instantes e tente novamente.',
+      retryAfterSeconds
+    );
+  };
   // Reentrância: trabalho pesado dentro de outro (ex.: um recurso que
   // chama o conversor de imagem) já está contado no peso de fora;
   // cobrar de novo travaria a fila esperando o próprio pai liberar.
@@ -117,8 +138,15 @@ export function createHeavyWorkBudget(
       const needed = Math.min(total, Math.max(1, Math.floor(weight) || 1));
       const fitsNow = active + needed <= total && !agedBlockerAhead(queue.length);
       if (!fitsNow) {
-        if (queue.length >= maxQueue) {
-          throw new DangerError('O serviço está ocupado. Tente novamente em instantes.', 429);
+        if (queue.length >= maxQueue) throw busyError();
+        // Admissão honesta: se a espera estimada já passa do prazo
+        // máximo da fila, enfileirar só seguraria o pedido para
+        // responder o mesmo 429 um minuto depois. Recusa agora,
+        // com o tempo estimado de espera.
+        if (typicalSamples >= 3) {
+          const queuedWeight = queue.reduce((sum, entry) => sum + entry.weight, 0);
+          const rounds = Math.ceil((active + queuedWeight) / total);
+          if (typicalMs * rounds > maxWaitMs) throw busyError();
         }
         await new Promise<void>((grant, reject) => {
           const entry: QueuedWork = { weight: needed, enqueuedAt: Date.now(), grant, reject };
@@ -129,7 +157,7 @@ export function createHeavyWorkBudget(
             const index = queue.indexOf(entry);
             if (index === -1) return;
             queue.splice(index, 1);
-            reject(new DangerError('O serviço está ocupado. Tente novamente em instantes.', 429));
+            reject(busyError());
             pump();
           }, maxWaitMs);
           entry.timer.unref?.();
@@ -139,9 +167,15 @@ export function createHeavyWorkBudget(
       } else {
         active += needed;
       }
+      const startedAt = Date.now();
       try {
         return await inside.run(true, task);
       } finally {
+        const elapsedMs = Date.now() - startedAt;
+        typicalMs = typicalSamples === 0
+          ? elapsedMs
+          : Math.round(typicalMs * 0.7 + elapsedMs * 0.3);
+        typicalSamples += 1;
         active = Math.max(0, active - needed);
         pump();
       }

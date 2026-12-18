@@ -3,7 +3,7 @@ import { CanvasService } from '@services/canvas.service';
 import { DownloaderService, clearResolvedDownloadCache } from '@services/downloader.service';
 import { clearTikTokImagesCache, devWorldBRService } from '@services/devworldbr.service';
 import { askTextAi, resetTextAiStateForTests } from '@services/textAi.service';
-import { pickFormat, ytDlpService } from '@services/ytdlp.service';
+import { AUDIO_SELECTOR, extractorFailureKind, isPreviewFormatId, pickFormat, ytDlpService } from '@services/ytdlp.service';
 import { spotifyService, clearSpotifyDownloadCache } from '@services/spotify.service';
 import { youtubeService } from '@services/youtube.service';
 import { storageService } from '@services/storage.service';
@@ -274,6 +274,35 @@ describe('áudio rápido: referência, extração sem reconversão e cache', () 
     const picked = pickFormat(data, 'audio');
     expect(picked?.audioOnly).toBe(true);
     expect(picked?.protocol).toBe('m3u8_native');
+  });
+
+  test('prévia curta nunca é escolhida como faixa completa', () => {
+    // Seletor de download exclui o formato de prévia em toda reserva.
+    expect(AUDIO_SELECTOR).toContain('[format_id!*=_preview]');
+    expect(isPreviewFormatId('hls_mp3_1_0_preview')).toBe(true);
+    expect(isPreviewFormatId('hls_aac_160k')).toBe(false);
+    // Só prévia disponível: nenhuma escolha (quem chama recusa).
+    const onlyPreview = {
+      formats: [
+        { format_id: 'hls_mp3_1_0_preview', ext: 'mp3', acodec: 'mp3', vcodec: 'none', abr: 128, url: 'https://x/preview', protocol: 'm3u8_native' },
+        { format_id: 'http_mp3_1_0_preview', ext: 'mp3', acodec: 'mp3', vcodec: 'none', abr: 128, url: 'https://x/preview2', protocol: 'https' }
+      ]
+    };
+    expect(pickFormat(onlyPreview, 'audio')).toBeUndefined();
+    // Completa ao lado da prévia: a completa vence mesmo com a
+    // prévia declarando o mesmo bitrate.
+    const mixed = {
+      formats: [
+        { format_id: 'hls_aac_160k_preview', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 160, url: 'https://x/previa', protocol: 'm3u8_native' },
+        { format_id: 'hls_aac_96k', ext: 'm4a', acodec: 'mp4a.40.2', vcodec: 'none', abr: 96, url: 'https://x/completa', protocol: 'm3u8_native' }
+      ]
+    };
+    expect(pickFormat(mixed, 'audio')?.url).toBe('https://x/completa');
+  });
+
+  test('faixa protegida é falha definitiva e formato indisponível não repete', () => {
+    expect(extractorFailureKind('ERROR: [soundcloud] 1: This video is DRM protected')).toBe('definitive');
+    expect(extractorFailureKind('ERROR: [soundcloud] 1: Requested format is not available.')).toBe('extraction');
   });
 
   test('áudio do YouTube entrega o arquivo baixado (referência chegava truncada)', async () => {
