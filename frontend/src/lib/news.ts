@@ -37,7 +37,14 @@ export const NEWS: NewsEntry[] = [
       "Busca do YouTube enxuta, sem campos duplicados: v1 em português e v2 em inglês.",
       "Imagem gerada na dimensão pedida: 512×512 pedido sai 512×512.",
       "Trabalhos: cancelar já responde cancelado e a posição aparece só na fila. Uso da conta também aceita a chave, igual ao saldo.",
-      "Metadados só com dado real: título, autor e duração inventados não aparecem mais."
+      "Metadados só com dado real: título, autor e duração inventados não aparecem mais.",
+      "Play, download direto e Spotify falham rápido e com o motivo certo quando a origem recusa este servidor, em vez de esperar mais de um minuto; o trabalho assíncrono continua sendo o caminho para mídia longa.",
+      "Foto pública do Facebook sai pela página da publicação mesmo quando a resolução principal falha, e tipo incompatível responde direto qual tipo usar.",
+      "Transcrição não aceita mais texto repetido em loop como sucesso: tenta em trechos e, sem fala reconhecível, responde erro simples. Resumo de áudio segue a mesma regra.",
+      "Texto equilibrado e resumo com prazos menores; resumo curto sintetiza o conteúdo inteiro em vez de copiar a abertura.",
+      "GIF do Pinterest mais leve e rápido, e o mesmo pin reaproveitado entre imagem, gif e vídeo.",
+      "Busca de vídeos com success nas duas versões (v1 em português, v2 em inglês), saldo com tipos estáveis, metadados sempre com os mesmos campos e imagem gerada com link que abre direto por tempo curto.",
+      "Repetir o mesmo pedido já respondido do cache não consome cota de novo."
     ]
   },
   {
