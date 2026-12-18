@@ -412,13 +412,24 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
   }
 }
 
+// O campo do playground nasce do mesmo exemplo do catálogo que o
+// exemplo em JavaScript usa: uma fonte só, sem divergência entre o
+// que a pessoa testa e o código que ela copia. Os padrões abaixo só
+// completam o que o exemplo não traz (tipo, formato, amostra).
 function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
+  const fromExample: Record<string, string> = {};
+  for (const [name, value] of Object.entries(doc.example ?? {})) {
+    if (typeof value === "string") fromExample[name] = value;
+  }
+  return { ...fromExample, ...playgroundDefaults(doc, preview) };
+}
+
+function playgroundDefaults(doc: ApiDoc, preview: DocPreview): Record<string, string> {
   switch (preview) {
     case "ai":
       return { query: "Explique o que é a Orbit API em uma frase.", model: "rapido" };
     case "summarize":
       return {
-        text: "A Orbit API reúne downloads, inteligência artificial, canvas, stickers e utilitários em uma única integração para bots e projetos.",
         language: "pt",
         style: "bullets",
         length: "short"
@@ -455,14 +466,8 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
       if (doc.path.endsWith("/play_audio")) {
         return { name: "Shape of You" };
       }
-      if (doc.path.endsWith("/play_video")) {
-        return { name: "Vídeo de gatos fofos" };
-      }
       if (doc.path.endsWith("/instagram")) {
-        return {
-          url: "https://www.instagram.com/reel/DfZkZLXP0gw/?vrfl=emx5aWQ5czR0ZmZo",
-          type: "video"
-        };
+        return { type: "video" };
       }
       if (doc.path.includes("/tiktok_")) {
         return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };

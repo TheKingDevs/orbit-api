@@ -18,11 +18,11 @@ export const NEWS: NewsEntry[] = [
     date: "18 de dezembro de 2026",
     dateTime: "2026-12-18",
     version: "2.6.1",
-    title: "Menu em um item só e parâmetros como documentado",
+    title: "TikTok, Play e YTDL em um item só e parâmetros como documentado",
     summary:
-      "Recursos parecidos juntos no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
+      "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
-      "**Menu unificado**: TikTok, Play, download direto, busca, áudio, cartões e stickers em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
+      "**Menu**: TikTok, Play e download direto em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
       "**Instagram**: reel pedido como vídeo não é mais confundido com imagem; tipo incompatível continua dizendo qual tipo usar.",
       "**Parâmetros fora da faixa** (efeitos de imagem, nome de busca, fonte do sticker) agora respondem erro simples em vez de ajuste silencioso.",
       "**Sticker parado** não aceita efeito, duração nem fps: o erro aponta o sticker animado, onde eles funcionam.",
@@ -175,41 +175,24 @@ export const NEWS: NewsEntry[] = [
     date: "10 de novembro de 2026",
     dateTime: "2026-11-10",
     version: "2.0.0",
-    title: "Ajustes na API e no painel",
-    summary: "Novos recursos de IA e downloads, com o painel mais completo.",
+    title: "IA, downloads e painel completo",
+    summary:
+      "IA, downloads ampliados, busca no YouTube, planos e consumo no painel.",
     items: [
-      "Novos endpoints de **IA** para imagem, OCR e resumo.",
-      "Mais opções de **download** em outras plataformas.",
-      "Histórico com paginação de 10 ou 50 itens.",
-      "Painel com dados e foto de perfil mais completos.",
+      "**IA de texto**, **imagem**, **OCR**, **resumo** e **reconhecimento de música** na API.",
+      "Downloads de **TikTok, Facebook e SoundCloud**, com carrossel de imagens.",
+      "**Busca no YouTube** com vídeos, canais e dados da mídia.",
+      "**Play áudio** e **play vídeo** pelo nome da música ou do vídeo.",
+      "**Download direto** a partir do link do YouTube.",
       "Planos **Basic** e **Gold** com pagamento pelo Mercado Pago.",
+      "Histórico com paginação de 10 ou 50 itens.",
+      "Painel com dados, foto de perfil, requisições do dia e endpoints mais usados.",
+      "Menu lateral por categorias e documentação com prévia ao vivo do resultado.",
       "Administração e navegação da conta melhoradas."
     ],
     link: {
       label: "Explorar novos recursos",
       href: "/app/doc/image-ai/stable-diffusion"
-    }
-  },
-  {
-    date: "7 de novembro de 2026",
-    dateTime: "2026-11-07",
-    version: "2.0.0",
-    title: "IA, downloads e métricas de uso",
-    summary:
-      "IA, downloads ampliados, busca no YouTube e consumo no painel.",
-    items: [
-      "**IA de texto** e **reconhecimento de música** na API.",
-      "Downloads de **TikTok, Facebook e SoundCloud**, com carrossel de imagens.",
-      "**Busca no YouTube** com vídeos, canais e dados da mídia.",
-      "**Play áudio** e **play vídeo** pelo nome da música ou do vídeo.",
-      "**Download direto** a partir do link do YouTube.",
-      "Menu lateral organizado por categorias.",
-      "Painel com requisições do dia e endpoints mais usados.",
-      "Documentação com prévia ao vivo do resultado."
-    ],
-    link: {
-      label: "Explorar recursos da versão 2.0.0",
-      href: "/app/doc/text-ai/texto"
     }
   },
   {

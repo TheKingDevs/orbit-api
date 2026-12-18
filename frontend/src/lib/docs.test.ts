@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { DOCS, docVariant, effectiveDoc, resolveDoc } from "./docs";
 
-describe("catálogo unificado", () => {
-  test("um item de menu por recurso, com os tipos dentro", () => {
+describe("catálogo: mesmo recurso com tipo unificado, recurso próprio separado", () => {
+  test("TikTok, Play e YTDL em um item só; cartões, stickers, áudio e busca cada um com o seu", () => {
     const slugs = DOCS.map((doc) => doc.slug.join("/"));
     for (const slug of [
       "downloads/tiktok",
       "downloads/play",
       "downloads/ytdl",
-      "pesquisa/youtube",
-      "audio/transcricao",
-      "canvas/cartoes",
-      "stickers/gerar"
+      "canvas/welcome",
+      "canvas/goodbye",
+      "stickers/ttp",
+      "stickers/attp",
+      "stickers/brat",
+      "stickers/abrat",
+      "audio/transcribe",
+      "audio/summarize",
+      "pesquisa/youtube_search",
+      "pesquisa/youtube-v2"
     ]) {
       assert.equal(slugs.filter((entry) => entry === slug).length, 1, slug);
     }
@@ -24,16 +30,10 @@ describe("catálogo unificado", () => {
       "downloads/play-video",
       "downloads/ytdl-audio",
       "downloads/ytdl-video",
-      "pesquisa/youtube_search",
-      "pesquisa/youtube-v2",
-      "audio/transcribe",
-      "audio/summarize",
-      "canvas/welcome",
-      "canvas/goodbye",
-      "stickers/ttp",
-      "stickers/attp",
-      "stickers/brat",
-      "stickers/abrat"
+      "pesquisa/youtube",
+      "audio/transcricao",
+      "canvas/cartoes",
+      "stickers/gerar"
     ]) {
       assert.ok(!slugs.includes(slug), slug);
     }
@@ -68,23 +68,22 @@ describe("catálogo unificado", () => {
   });
 
   test("endereço antigo abre o recurso unificado no tipo certo", () => {
-    const cases: [string[], string, string][] = [
+    const cases: [string[], string, string | undefined][] = [
       [["downloads", "tiktok-audio"], "downloads/tiktok", "audio"],
       [["downloads", "tiktok-images"], "downloads/tiktok", "imagens"],
       [["downloads", "play-video"], "downloads/play", "video"],
       [["downloads", "ytdl-audio"], "downloads/ytdl", "audio"],
-      [["pesquisa", "youtube_search"], "pesquisa/youtube", "v1"],
-      [["pesquisa", "youtube-v2"], "pesquisa/youtube", "v2"],
-      [["audio", "summarize"], "audio/transcricao", "resumir"],
-      [["canvas", "goodbye"], "canvas/cartoes", "despedida"],
-      [["stickers", "brat"], "stickers/gerar", "brat"]
+      [["pesquisa", "youtube"], "pesquisa/youtube_search", undefined],
+      [["audio", "transcricao"], "audio/transcribe", undefined],
+      [["canvas", "cartoes"], "canvas/welcome", undefined],
+      [["stickers", "gerar"], "stickers/ttp", undefined]
     ];
     for (const [slug, canonical, variantId] of cases) {
       const resolved = resolveDoc(slug);
       assert.ok(resolved, slug.join("/"));
       assert.equal(resolved.doc.slug.join("/"), canonical);
       assert.equal(resolved.variantId, variantId);
-      assert.equal(effectiveDoc(resolved.doc, resolved.variantId).variantId, variantId);
+      assert.equal(effectiveDoc(resolved.doc, resolved.variantId).variantId, variantId ?? resolved.doc.variantId);
     }
     assert.equal(resolveDoc(["downloads", "nao-existe"]), undefined);
   });

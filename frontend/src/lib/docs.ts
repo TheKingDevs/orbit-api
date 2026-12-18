@@ -372,25 +372,8 @@ function unifiedDoc(options: UnifiedDocOptions): ApiDoc {
 }
 
 export const DOCS: ApiDoc[] = [
-  unifiedDoc({
-    slug: ["canvas", "cartoes"],
-    section: "Canvas",
-    title: "Cartões",
-    description: "Cria cartões de boas-vindas e despedida para grupos.",
-    variantLabel: "Cartão",
-    variants: [
-      variantFromDoc(
-        "boas-vindas",
-        "Boas-vindas",
-        canvasCardDoc("welcome", "Bem-vindo", "Cria um cartão de boas-vindas para grupos.")
-      ),
-      variantFromDoc(
-        "despedida",
-        "Despedida",
-        canvasCardDoc("goodbye", "Adeus", "Cria um cartão de despedida para grupos.")
-      )
-    ]
-  }),
+  canvasCardDoc("welcome", "Bem-vindo", "Cria um cartão de boas-vindas para grupos."),
+  canvasCardDoc("goodbye", "Adeus", "Cria um cartão de despedida para grupos."),
   {
     slug: ["canvas", "effects"],
     section: "Canvas",
@@ -466,55 +449,50 @@ export const DOCS: ApiDoc[] = [
       }
     ]
   },
-  unifiedDoc({
-    slug: ["audio", "transcricao"],
+  {
+    slug: ["audio", "transcribe"],
     section: "Audio AI",
-    title: "Transcrever e resumir",
-    description: "Transcreve um áudio ou vídeo, com resumo se quiser.",
-    variantLabel: "Modo",
-    variants: [
+    title: "Transcrever",
+    description: "Transcreve um áudio ou vídeo.",
+    method: "POST",
+    path: "/api/transcribe",
+    cost: "1 request",
+    preview: "transcribe",
+    example: { language: "auto" },
+    params: [
+      TOKEN_PARAM,
       {
-        id: "transcrever",
-        label: "Transcrever",
-        description: "Transcreve um áudio ou vídeo.",
-        method: "POST",
-        path: "/api/transcribe",
-        preview: "transcribe",
-        example: { language: "auto" },
-        params: [
-          TOKEN_PARAM,
-          {
-            name: "language",
-            type: "text",
-            required: false,
-            description: "Idioma do áudio: auto, pt ou en. Padrão: auto."
-          },
-          {
-            name: "file",
-            type: "file",
-            required: true,
-            description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)."
-          }
-        ]
+        name: "language",
+        type: "text",
+        required: false,
+        description: "Idioma do áudio: auto, pt ou en. Padrão: auto."
       },
       {
-        id: "resumir",
-        label: "Resumir",
-        description: "Transcreve um áudio ou vídeo e resume o conteúdo.",
-        method: "POST",
-        path: "/api/audio/summarize",
-        preview: "audio-summarize",
-        example: { language: "auto", style: "paragraph", length: "medium" },
-        params: [
-          TOKEN_PARAM,
-          { name: "file", type: "file", required: true, description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)." },
-          { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
-          { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
-          { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
-        ]
+        name: "file",
+        type: "file",
+        required: true,
+        description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)."
       }
     ]
-  }),
+  },
+  {
+    slug: ["audio", "summarize"],
+    section: "Audio AI",
+    title: "Resumir áudio",
+    description: "Transcreve um áudio ou vídeo e resume o conteúdo.",
+    method: "POST",
+    path: "/api/audio/summarize",
+    cost: "1 request",
+    preview: "audio-summarize",
+    example: { language: "auto", style: "paragraph", length: "medium" },
+    params: [
+      TOKEN_PARAM,
+      { name: "file", type: "file", required: true, description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)." },
+      { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
+      { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
+      { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
+    ]
+  },
   downloadDoc(
     "instagram",
     "instagram",
@@ -835,35 +813,10 @@ export const DOCS: ApiDoc[] = [
       example: { url: "https://x.com/TheEllenShow/status/440322224407314432", type: "auto" }
     }
   ),
-  unifiedDoc({
-    slug: ["stickers", "gerar"],
-    section: "Stickers",
-    title: "Stickers",
-    description: "Gera um sticker de texto, parado ou animado.",
-    variantLabel: "Estilo",
-    variants: [
-      variantFromDoc(
-        "ttp",
-        "TTP",
-        ttpDoc("Stickers", "ttp", "TTP", "Gera um sticker de texto em PNG.", "/api/sticker/ttp", "ttp")
-      ),
-      variantFromDoc(
-        "attp",
-        "ATTP",
-        ttpDoc("Stickers", "attp", "ATTP", "Gera um sticker animado de texto em GIF.", "/api/sticker/attp", "attp")
-      ),
-      variantFromDoc(
-        "brat",
-        "Brat",
-        ttpDoc("Stickers", "brat", "Brat", "Gera um sticker de texto no estilo brat.", "/api/sticker/brat", "brat")
-      ),
-      variantFromDoc(
-        "abrat",
-        "Abrat",
-        ttpDoc("Stickers", "abrat", "Abrat", "Gera um sticker animado no estilo brat.", "/api/sticker/abrat", "abrat")
-      )
-    ]
-  }),
+  ttpDoc("Stickers", "ttp", "TTP", "Gera um sticker de texto em PNG.", "/api/sticker/ttp", "ttp"),
+  ttpDoc("Stickers", "attp", "ATTP", "Gera um sticker animado de texto em GIF.", "/api/sticker/attp", "attp"),
+  ttpDoc("Stickers", "brat", "Brat", "Gera um sticker de texto no estilo brat.", "/api/sticker/brat", "brat"),
+  ttpDoc("Stickers", "abrat", "Abrat", "Gera um sticker animado no estilo brat.", "/api/sticker/abrat", "abrat"),
   {
     slug: ["utilitarios", "to-gif"],
     section: "Utilitários",
@@ -1039,63 +992,58 @@ export const DOCS: ApiDoc[] = [
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
     ]
   },
-  unifiedDoc({
-    slug: ["pesquisa", "youtube"],
+  {
+    slug: ["pesquisa", "youtube_search"],
     section: "Pesquisa",
     title: "YouTube Search",
-    description: "Pesquisa vídeos no YouTube.",
-    variantLabel: "Versão",
-    variants: [
+    description: "Pesquisa vídeos no YouTube, com os campos em português.",
+    method: "GET/POST",
+    path: "/api/search/youtube",
+    cost: "1 request",
+    preview: "youtube",
+    example: { query: "gatos fofos" },
+    params: [
+      TOKEN_PARAM,
       {
-        id: "v1",
-        label: "v1",
-        description: "Pesquisa vídeos no YouTube, com os campos em português.",
-        method: "GET/POST",
-        path: "/api/search/youtube",
-        preview: "youtube",
-        example: { query: "gatos fofos" },
-        params: [
-          TOKEN_PARAM,
-          {
-            name: "query",
-            type: "text",
-            required: true,
-            description: "Termo de pesquisa."
-          },
-          {
-            name: "limit",
-            type: "number",
-            required: false,
-            description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
-          }
-        ]
+        name: "query",
+        type: "text",
+        required: true,
+        description: "Termo de pesquisa."
       },
       {
-        id: "v2",
-        label: "v2",
-        description: "Pesquisa vídeos no YouTube, com os campos em inglês.",
-        method: "GET/POST",
-        path: "/api/search/youtube/v2",
-        preview: "youtube",
-        example: { query: "gatos fofos" },
-        params: [
-          TOKEN_PARAM,
-          {
-            name: "query",
-            type: "text",
-            required: true,
-            description: "Termo de pesquisa."
-          },
-          {
-            name: "limit",
-            type: "number",
-            required: false,
-            description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
-          }
-        ]
+        name: "limit",
+        type: "number",
+        required: false,
+        description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
       }
     ]
-  }),
+  },
+  {
+    slug: ["pesquisa", "youtube-v2"],
+    section: "Pesquisa",
+    title: "YouTube Search v2",
+    description: "Pesquisa vídeos no YouTube, com os campos em inglês.",
+    method: "GET/POST",
+    path: "/api/search/youtube/v2",
+    cost: "1 request",
+    preview: "youtube",
+    example: { query: "gatos fofos" },
+    params: [
+      TOKEN_PARAM,
+      {
+        name: "query",
+        type: "text",
+        required: true,
+        description: "Termo de pesquisa."
+      },
+      {
+        name: "limit",
+        type: "number",
+        required: false,
+        description: "Quantos vídeos retornar (1 a 50). Padrão: 20."
+      }
+    ]
+  },
   {
     slug: ["ferramentas", "shazam"],
     section: "Ferramentas",
@@ -1143,14 +1091,13 @@ export const DOCS: ApiDoc[] = [
 ];
 
 /**
- * Endereços antigos de recursos que viraram um item só no menu.
- * O link antigo continua abrindo a página, já no tipo certo.
+ * Endereços antigos: tipos de um mesmo recurso (TikTok, Play, YTDL)
+ * abrem a página unificada já no tipo certo; endereços unificados de
+ * recursos diferentes, já revertidos, abrem o primeiro deles.
  */
-const DOC_ALIASES: Record<string, { slug: string[]; variantId: string }> = {
-  "canvas/welcome": { slug: ["canvas", "cartoes"], variantId: "boas-vindas" },
-  "canvas/goodbye": { slug: ["canvas", "cartoes"], variantId: "despedida" },
-  "audio/transcribe": { slug: ["audio", "transcricao"], variantId: "transcrever" },
-  "audio/summarize": { slug: ["audio", "transcricao"], variantId: "resumir" },
+const DOC_ALIASES: Record<string, { slug: string[]; variantId?: string }> = {
+  "canvas/cartoes": { slug: ["canvas", "welcome"] },
+  "audio/transcricao": { slug: ["audio", "transcribe"] },
   "downloads/play-audio": { slug: ["downloads", "play"], variantId: "audio" },
   "downloads/play-video": { slug: ["downloads", "play"], variantId: "video" },
   "downloads/ytdl-audio": { slug: ["downloads", "ytdl"], variantId: "audio" },
@@ -1158,12 +1105,8 @@ const DOC_ALIASES: Record<string, { slug: string[]; variantId: string }> = {
   "downloads/tiktok-video": { slug: ["downloads", "tiktok"], variantId: "video" },
   "downloads/tiktok-audio": { slug: ["downloads", "tiktok"], variantId: "audio" },
   "downloads/tiktok-images": { slug: ["downloads", "tiktok"], variantId: "imagens" },
-  "stickers/ttp": { slug: ["stickers", "gerar"], variantId: "ttp" },
-  "stickers/attp": { slug: ["stickers", "gerar"], variantId: "attp" },
-  "stickers/brat": { slug: ["stickers", "gerar"], variantId: "brat" },
-  "stickers/abrat": { slug: ["stickers", "gerar"], variantId: "abrat" },
-  "pesquisa/youtube_search": { slug: ["pesquisa", "youtube"], variantId: "v1" },
-  "pesquisa/youtube-v2": { slug: ["pesquisa", "youtube"], variantId: "v2" }
+  "stickers/gerar": { slug: ["stickers", "ttp"] },
+  "pesquisa/youtube": { slug: ["pesquisa", "youtube_search"] }
 };
 
 export interface ResolvedDoc {
