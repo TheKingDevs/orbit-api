@@ -1459,6 +1459,12 @@ class UserDatabase implements IUserService {
     return `fp_${createHash('sha256').update(rawSignature).digest('hex')}`;
   }
 
+  /** Limpa os limitadores entre testes (estado compartilhado da suíte). */
+  resetRateLimitsForTests(): void {
+    this.tokenRateLimits.clear();
+    this.fingerprintRateLimits.clear();
+  }
+
   private cleanupRateLimitTrackers(now: number): void {
     if (now - this.lastRateLimitCleanupAt < RATE_LIMIT_CLEANUP_INTERVAL_MS) return;
     this.lastRateLimitCleanupAt = now;
