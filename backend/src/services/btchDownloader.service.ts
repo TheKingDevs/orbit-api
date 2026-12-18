@@ -238,9 +238,15 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
       if (!response.ok || confirmedType.includes('text/html')) {
         throw new DangerError('Não foi possível resolver o arquivo do Google Drive.', 502);
       }
+      // Nome real do arquivo (com extensão): é ele que decide se a
+      // prévia toca/mostra aqui ou se o arquivo é apresentado limpo.
+      const confirmedDisposition = response.headers.get('content-disposition') ?? '';
+      const confirmedName = confirmedDisposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
       return {
         status: true,
-        name: fileId,
+        name: confirmedName?.[1]
+          ? decodeURIComponent(confirmedName[1].replace(/"/g, ''))
+          : fileId,
         size: Number(response.headers.get('content-length')) > 0
           ? Number(response.headers.get('content-length'))
           : undefined,
@@ -394,6 +400,17 @@ function mediaResponse(
 }
 
 /**
+ * Miniatura recortada da rede de mídia (ex.: variante s150x150):
+ * é a capa reduzida da publicação, não a mídia. Entregar isso como
+ * foto baixada engana quem pede o arquivo.
+ */
+export function isThumbnailOnlyUrl(url: string): boolean {
+  if (/profile_pic/i.test(url)) return true;
+  const sized = url.match(/(?:^|[_/-])s(\d{2,4})x(\d{2,4})(?:[_./-]|$)/i);
+  return Boolean(sized && Math.max(Number(sized[1]), Number(sized[2])) <= 320);
+}
+
+/**
  * Normaliza a resposta do Threads para o mesmo contrato das outras
  * mídias (downloadUrl/media/images), mantendo os campos antigos.
  * Resposta sem link de mídia real vira erro, nunca sucesso vazio.
@@ -405,9 +422,12 @@ export function normalizeThreadsResponse(
   const items: NormalizedMediaItem[] = [];
   const push = (kind: unknown, value: unknown, thumbnail?: unknown, extra?: Partial<NormalizedMediaItem>) => {
     const url = asHttpUrl(value);
-    if (url && !items.some(item => item.url === url)) {
-      items.push({ type: mediaKindOf(kind, url), url, thumbnail: asHttpUrl(thumbnail), ...extra });
-    }
+    if (!url || items.some(item => item.url === url)) return;
+    const itemType = mediaKindOf(kind, url);
+    // Capa/miniatura não é a mídia pedida: fora da lista. Se só
+    // restar miniatura, a resposta vira o erro honesto abaixo.
+    if (itemType !== 'video' && isThumbnailOnlyUrl(url)) return;
+    items.push({ type: itemType, url, thumbnail: asHttpUrl(thumbnail), ...extra });
   };
 
   push(response.type, response.video);
@@ -447,7 +467,10 @@ export function normalizeThreadsResponse(
   if (items.length === 0) push(response.type, response.download);
 
   if (items.length === 0) {
-    throw new DangerError('Não foi possível obter a mídia do Threads.', 502);
+    throw new DangerError(
+      'Não foi possível obter a mídia deste post. Confira se ele é público e tem foto ou vídeo.',
+      502
+    );
   }
 
   // Várias variantes do mesmo vídeo viram uma só: a melhor com som.
@@ -467,10 +490,206 @@ export function normalizeThreadsResponse(
   });
 }
 
+export interface ThreadsPublicMedia {
+  items: NormalizedMediaItem[];
+  title?: string;
+  creator?: string;
+  /** A página declara vídeo, mas não expõe o fluxo: a capa não vale como mídia. */
+  declaredVideoWithoutStream?: boolean;
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function metaContent(html: string, property: string): string | undefined {
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    new RegExp(`<meta[^>]+property=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${escaped}["']`, 'i'),
+    new RegExp(`<meta[^>]+name=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+name=["']${escaped}["']`, 'i')
+  ];
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (match?.[1]) {
+      const value = decodeHtmlEntities(match[1]).trim();
+      if (value) return value;
+    }
+  }
+  return undefined;
+}
+
+/** Mídia da página pública só entra vinda da rede de mídia da plataforma. */
+function isThreadsMediaHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'cdninstagram.com' || host.endsWith('.cdninstagram.com')
+      || host === 'fbcdn.net' || host.endsWith('.fbcdn.net');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Leitura pública da publicação do Threads (exportada para testes):
+ * os metadados de compartilhamento da própria página trazem a foto
+ * em tamanho real ou o fluxo de vídeo, o texto e o autor, sem login.
+ * É o caminho que resolve quando a resolução externa falha ou o
+ * provedor secundário demora/retorna só a miniatura. Publicação de
+ * vídeo sem fluxo exposto não entrega a capa como se fosse a mídia.
+ */
+export function parseThreadsPublicPage(html: string): ThreadsPublicMedia {
+  const imageUrl = metaContent(html, 'og:image') ?? metaContent(html, 'twitter:image');
+  const videoUrl = metaContent(html, 'og:video:secure_url')
+    ?? metaContent(html, 'og:video:url')
+    ?? metaContent(html, 'og:video')
+    ?? metaContent(html, 'twitter:player:stream');
+  const ogType = metaContent(html, 'og:type') ?? '';
+  const twitterCard = metaContent(html, 'twitter:card') ?? '';
+  const declaredVideo = /video/i.test(ogType) || /player/i.test(twitterCard);
+  const description = metaContent(html, 'og:description') ?? metaContent(html, 'twitter:description');
+  const ogTitle = metaContent(html, 'og:title') ?? '';
+  const creatorMatch = ogTitle.match(/\(@([A-Za-z0-9._]{1,30})\)/);
+  const extra = {
+    title: description ? description.slice(0, 500) : undefined,
+    creator: creatorMatch ? `@${creatorMatch[1]}` : undefined
+  };
+
+  if (videoUrl && /^https:\/\//i.test(videoUrl) && isThreadsMediaHost(videoUrl)) {
+    return {
+      items: [{
+        type: 'video',
+        url: videoUrl,
+        thumbnail: imageUrl && isThreadsMediaHost(imageUrl) ? imageUrl : undefined,
+        hasAudio: true
+      }],
+      ...extra
+    };
+  }
+  if (declaredVideo) {
+    return { items: [], declaredVideoWithoutStream: true, ...extra };
+  }
+  if (
+    imageUrl && /^https:\/\//i.test(imageUrl) && isThreadsMediaHost(imageUrl)
+    && !isThumbnailOnlyUrl(imageUrl)
+  ) {
+    return {
+      items: [{
+        type: 'image',
+        url: imageUrl,
+        width: Number(metaContent(html, 'og:image:width')) || undefined,
+        height: Number(metaContent(html, 'og:image:height')) || undefined
+      }],
+      ...extra
+    };
+  }
+  return { items: [], ...extra };
+}
+
+/** Usuário e código de uma publicação do Threads, validados. */
+export function extractThreadsPost(rawUrl: string): { user: string; code: string } | undefined {
+  const match = rawUrl.match(/threads\.(?:com|net)\/@([A-Za-z0-9._]{1,30})\/post\/([A-Za-z0-9_-]{1,30})/i);
+  return match ? { user: match[1], code: match[2] } : undefined;
+}
+
+/**
+ * Busca só o começo da página pública: os metadados de
+ * compartilhamento ficam no topo, então não é preciso baixar a
+ * página inteira (centenas de KB) para resolver a mídia.
+ */
+async function readHeadText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return readTextWithLimit(response, maxBytes).catch(() => '');
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function fetchThreadsPublic(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<ThreadsPublicMedia | undefined> {
+  const post = extractThreadsPost(rawUrl);
+  if (!post) return undefined;
+  try {
+    // Host e caminho fixos a partir de usuário/código validados.
+    const response = await fetchSafeUrl(
+      `https://www.threads.com/@${post.user}/post/${post.code}`,
+      {
+        headers: {
+          // Sem identificação de navegador completo a página pública
+          // vem com os metadados de compartilhamento; com ela, a
+          // origem devolve a casca do aplicativo sem mídia.
+          'User-Agent': 'Mozilla/5.0',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
+        },
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+          : AbortSignal.timeout(8_000)
+      },
+      { platform: 'threads' }
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    const html = await readHeadText(response, 256 * 1024);
+    const parsed = parseThreadsPublicPage(html);
+    return parsed.items.length > 0 || parsed.declaredVideoWithoutStream ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type DriveFileKind = 'video' | 'audio' | 'image' | 'gif' | 'file';
+
+/**
+ * Tipo do arquivo do Drive pela extensão do nome real (exportada
+ * para testes): mídia toca/mostra no player próprio; documento,
+ * planilha e demais arquivos são apresentados limpos, com nome,
+ * tamanho e download — nunca numa prévia incorporada de terceiro,
+ * que o navegador bloqueia.
+ */
+export function driveFileKind(filename: string): DriveFileKind {
+  const extension = filename.split('.').pop()?.toLowerCase() ?? '';
+  if (['mp4', 'webm', 'mov', 'mkv'].includes(extension)) return 'video';
+  if (['mp3', 'm4a', 'ogg', 'oga', 'opus'].includes(extension)) return 'audio';
+  if (extension === 'gif') return 'gif';
+  if (['jpg', 'jpeg', 'png', 'webp'].includes(extension)) return 'image';
+  return 'file';
+}
+
 /**
  * Normaliza o Google Drive (provedor ou resolução direta) para um
- * contrato único com nome, tamanho, link de download e prévia
- * incorporável do arquivo.
+ * contrato único com nome, tamanho, tipo e link de download. Para
+ * mídia, previewUrl é o próprio arquivo (player/imagem daqui, com
+ * link assinado na entrega); para documento, não há previewUrl.
  */
 export function normalizeDriveResponse(
   response: Record<string, unknown>,
@@ -490,17 +709,20 @@ export function normalizeDriveResponse(
     throw new DangerError('Não foi possível obter o arquivo do Google Drive.', 502);
   }
   const fileId = extractDriveFileId(rawUrl) ?? extractDriveFileId(downloadUrl);
-  const previewUrl = fileId ? `https://drive.google.com/file/d/${fileId}/preview` : undefined;
+  const mediaType = driveFileKind(filename);
+  const previewUrl = mediaType === 'file' ? undefined : downloadUrl;
   const normalized = {
     filename,
     filesize,
     downloadUrl,
     previewUrl,
+    mediaType,
     fileId
   };
   return {
     status: true,
     success: true,
+    message: 'arquivo pronto para baixar!',
     ...normalized,
     name: filename,
     size: filesize,
@@ -821,6 +1043,40 @@ class BtchDownloaderService implements IBtchDownloaderService {
     };
   }
 
+  /**
+   * Entrega do Drive: mídia (vídeo, áudio, imagem, gif) vira link
+   * assinado daqui, como os demais downloads, para tocar/mostrar no
+   * player próprio; documento e planilha mantêm o link de download
+   * direto e são apresentados limpos, sem prévia incorporada.
+   */
+  private async deliverDrive(
+    normalized: Record<string, unknown>,
+    baseUrl: string
+  ): Promise<Record<string, unknown>> {
+    const mediaType = normalized.mediaType as DriveFileKind | undefined;
+    const downloadUrl = asHttpUrl(normalized.downloadUrl);
+    if (!mediaType || mediaType === 'file' || !downloadUrl) return normalized;
+    const filename = typeof normalized.filename === 'string' ? normalized.filename : '';
+    const extension = filename.split('.').pop()?.toLowerCase();
+    try {
+      const stored = await storageService.registerRemote(downloadUrl, mediaType, extension);
+      const signed = storageService.signedUrl(baseUrl, stored.filename);
+      const data = asRecord(normalized.data);
+      return {
+        ...normalized,
+        downloadUrl: signed,
+        previewUrl: signed,
+        download: signed,
+        url: signed,
+        data: { ...data, downloadUrl: signed, previewUrl: signed }
+      };
+    } catch {
+      // Sem o link assinado, o download direto continua válido e o
+      // player usa ele mesmo; nunca trocar por prévia incorporada.
+      return normalized;
+    }
+  }
+
   async download(
     platform: BtchDownloadPlatform,
     rawUrl: string | undefined | null,
@@ -852,35 +1108,76 @@ class BtchDownloaderService implements IBtchDownloaderService {
 
     // Documento nativo do Drive: exportação direta, sem provedor.
     if (platform === 'google-drive' && driveNativeExport(url)) {
-      return normalizeDriveResponse(await resolveDriveFileDirect(url), url);
+      return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
     }
 
-    // Threads: a instância própria de resolução (quando configurada)
-    // entrega a melhor variante com som; sem ela, o provedor abaixo
-    // tem as variantes filtradas pela melhor com áudio.
-    if (platform === 'threads' && cobaltService.isConfigured()) {
-      try {
-        const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
-        if (result.status === 'redirect' || result.status === 'tunnel') {
-          const isVideo = /\.mp4(?:[?#]|$)/i.test(result.filename || result.url);
-          const items: NormalizedMediaItem[] = [{
-            type: isVideo ? 'video' : 'image',
-            url: result.url,
-            hasAudio: isVideo ? true : undefined
-          }];
-          return this.deliverThreads(items, type, baseUrl, {});
+    // Threads: a página pública é lida em paralelo com a instância
+    // própria de resolução (quando configurada, ela entrega o
+    // carrossel completo e a melhor variante com som). Se ela
+    // falhar, a página pública já está pronta — foto em tamanho
+    // real ou fluxo de vídeo, com texto e autor — sem esperar o
+    // provedor secundário, que já demorou até o tempo limite e já
+    // devolveu só a miniatura da capa.
+    let threadsMismatch: Error | undefined;
+    if (platform === 'threads') {
+      let externalResolutionFailed = false;
+      const publicController = new AbortController();
+      const publicPromise = fetchThreadsPublic(url, publicController.signal);
+      void publicPromise.catch(() => undefined);
+      if (cobaltService.isConfigured()) {
+        try {
+          const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
+          if (result.status === 'redirect' || result.status === 'tunnel') {
+            const isVideo = /\.mp4(?:[?#]|$)/i.test(result.filename || result.url);
+            const items: NormalizedMediaItem[] = [{
+              type: isVideo ? 'video' : 'image',
+              url: result.url,
+              hasAudio: isVideo ? true : undefined
+            }];
+            const delivered = await this.deliverThreads(items, type, baseUrl, {});
+            publicController.abort();
+            return delivered;
+          }
+          if (result.status === 'picker') {
+            const items = result.picker.map(item => ({
+              type: item.type === 'photo' ? 'image' as const : item.type === 'gif' ? 'gif' as const : 'video' as const,
+              url: item.url,
+              thumbnail: item.thumb
+            }));
+            const delivered = await this.deliverThreads(items, type, baseUrl, {});
+            publicController.abort();
+            return delivered;
+          }
+        } catch (error) {
+          if (error instanceof WarningError && error.statusCode === 422) {
+            publicController.abort();
+            throw error;
+          }
+          externalResolutionFailed = true;
+          Logger.warning('Resolução externa do Threads falhou; usando a página pública.', 'Provedor');
         }
-        if (result.status === 'picker') {
-          const items = result.picker.map(item => ({
-            type: item.type === 'photo' ? 'image' as const : item.type === 'gif' ? 'gif' as const : 'video' as const,
-            url: item.url,
-            thumbnail: item.thumb
-          }));
-          return this.deliverThreads(items, type, baseUrl, {});
+      }
+      const publicMedia = await publicPromise.catch(() => undefined);
+      if (publicMedia && publicMedia.items.length > 0) {
+        try {
+          return await this.deliverThreads(publicMedia.items, type, baseUrl, {
+            title: publicMedia.title,
+            creator: publicMedia.creator
+          });
+        } catch (error) {
+          // Tipo pedido diferente do que a página expõe pode ser
+          // carrossel com a outra mídia: o provedor ainda tenta, e
+          // o erro de tipo só responde se ele também não resolver.
+          if (!(error instanceof WarningError && error.statusCode === 422)) throw error;
+          // A resolução principal já tentou o carrossel completo e
+          // falhou: o tipo confirmado pela página responde direto,
+          // sem esperar o provedor secundário.
+          if (externalResolutionFailed) throw error;
+          threadsMismatch = error;
         }
-      } catch (error) {
-        if (error instanceof WarningError && error.statusCode === 422) throw error;
-        Logger.warning('Resolução externa do Threads falhou; usando provedor secundário.', 'Provedor');
+      } else if (publicMedia?.declaredVideoWithoutStream && type === 'image') {
+        if (externalResolutionFailed) throw mediaTypeMismatch('video');
+        threadsMismatch = mediaTypeMismatch('video');
       }
     }
 
@@ -948,7 +1245,9 @@ class BtchDownloaderService implements IBtchDownloaderService {
           creator: typeof normalized.creator === 'string' ? normalized.creator : undefined
         });
       }
-      if (platform === 'google-drive') return normalizeDriveResponse(clean, url);
+      if (platform === 'google-drive') {
+        return this.deliverDrive(normalizeDriveResponse(clean, url), baseUrl);
+      }
       return normalizeTwitterResponse(clean, type);
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
@@ -959,7 +1258,7 @@ class BtchDownloaderService implements IBtchDownloaderService {
       if (platform === 'google-drive') {
         try {
           Logger.info('Provedor do Google Drive falhou; tentando resolução direta do arquivo público.', 'Provedor');
-          return normalizeDriveResponse(await resolveDriveFileDirect(url), url);
+          return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
         } catch (fallbackError) {
           // Arquivo não público é resposta definitiva e acionável:
           // ela vale mais que o erro genérico do provedor.
@@ -972,6 +1271,11 @@ class BtchDownloaderService implements IBtchDownloaderService {
           );
         }
       }
+
+      // A página pública confirmou a mídia, só não é do tipo
+      // pedido, e o provedor não resolveu: o erro de tipo (422) é
+      // a resposta certa, não a falha genérica do provedor.
+      if (platform === 'threads' && threadsMismatch) throw threadsMismatch;
 
       if (error instanceof DangerError || error instanceof WarningError) throw error;
 

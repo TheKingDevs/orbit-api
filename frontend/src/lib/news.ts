@@ -53,7 +53,10 @@ export const NEWS: NewsEntry[] = [
       "Geração de imagem segue melhor a descrição: exemplo em inglês com todos os elementos, modelo de qualidade já selecionado e descrição em português traduzida antes de gerar quando possível.",
       "Trabalhos ganharam playground: crie trabalho de imagem ou download, acompanhe o estado real, cancele e veja o resultado na mesma tela, com a lista dos seus trabalhos. Só criar consome request.",
       "Play Audio, Play Video, Spotify, YTDL Áudio e YTDL Vídeo oferecem enviar como trabalho quando a origem recusa, com o custo dito antes: o trabalho roda em segundo plano com mais tempo e uma nova tentativa, e o erro real aparece se nem assim resolver.",
-      "IA de texto não chama mais de limite o que é indisponibilidade: limite só aparece quando o limite gratuito é atingido de verdade, com o tempo de espera real."
+      "IA de texto não chama mais de limite o que é indisponibilidade: limite só aparece quando o limite gratuito é atingido de verdade, com o tempo de espera real.",
+      "Threads do exemplo (@nasa) resolvendo de verdade: foto em tamanho real com texto e autor em ~1,1s, arquivo conferido. Antes, a espera terminava em erro e a capa reduzida podia vir como se fosse a foto; agora capa não é entregue como mídia e vídeo sem fluxo responde com o motivo.",
+      "Google Drive sem prévia bloqueada: vídeo, áudio e imagem tocam/mostram no preview daqui, com link que abre direto por tempo curto; planilha e documento aparecem limpos, com nome, tamanho e botão de baixar, e o arquivo baixado vem íntegro.",
+      "TikTok Video com a descrição real da publicação como título quando ela existe; vídeo sem descrição mostra o autor, sem título genérico inventado na tela."
     ]
   },
   {

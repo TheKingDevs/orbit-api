@@ -288,7 +288,7 @@ export function classifyJobResult(result: unknown): JobResultKind {
   if (hasText(record, "summary")) return "summary";
   if (hasText(record, "imageUrl") || hasText(record, "img")) return "image";
   if (Array.isArray(record.media) && record.media.length > 0) return "download";
-  if (hasText(record, "filename") && hasText(record, "previewUrl")) return "download";
+  if (hasText(record, "filename") && hasText(record, "downloadUrl")) return "download";
   if (hasText(record, "downloadUrl")) return "media";
   if (Array.isArray(record.images) && record.images.length > 0) return "media";
   if (hasText(record, "text")) return "text";

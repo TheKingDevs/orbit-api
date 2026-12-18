@@ -83,6 +83,33 @@ export function pickTikTokVideoUrl(data: any): string | undefined {
   );
 }
 
+/**
+ * Título/descrição real da publicação do TikTok (exportada para
+ * testes): a fonte traz em `title`, em `desc` ou nos trechos de
+ * `content_desc`, conforme a publicação. Vídeo sem descrição
+ * devolve undefined — título genérico inventado não é dado real, e
+ * o nome da música não é o título do vídeo.
+ */
+export function extractTikTokTitle(data: any): string | undefined {
+  const direct = [data?.title, data?.desc]
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  if (direct) return direct.trim().slice(0, 500);
+  if (Array.isArray(data?.content_desc)) {
+    const parts = data.content_desc
+      .map((part: any) => typeof part === 'string'
+        ? part
+        : typeof part?.desc === 'string'
+          ? part.desc
+          : typeof part?.text === 'string'
+            ? part.text
+            : '')
+      .map((part: string) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join(' ').slice(0, 500);
+  }
+  return undefined;
+}
+
 class BaseDownloaderService implements IDownloaderService {
   async processDownload(dto: DownloadRequestDTO, context?: DownloadContext): Promise<DownloadResponseDTO> {
     const baseUrl = (context?.baseUrl || process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
@@ -225,9 +252,11 @@ class BaseDownloaderService implements IDownloaderService {
             downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
             thumbnail: metadata.thumbnail,
             metadata: {
-              title: metadata.title || 'TikTok Media',
+              // Sem título real, fica vazio e a limpeza de
+              // metadados devolve null; nada de título genérico.
+              title: metadata.title,
               duration: metadata.duration || 0,
-              author: metadata.author || 'TikTok',
+              author: metadata.author,
               thumbnail: metadata.thumbnail
             }
           };
@@ -1613,9 +1642,9 @@ class BaseDownloaderService implements IDownloaderService {
             // arquivo entregue como .mp3 não decodificava como MP3).
             suggestedExt: 'm4a',
             metadata: {
-              title: json.data.music_info?.title || json.data.title || 'TikTok Audio',
+              title: json.data.music_info?.title || extractTikTokTitle(json.data),
               duration: json.data.music_info?.duration || json.data.duration || 0,
-              author: json.data.music_info?.author || json.data.author?.nickname || 'TikTok',
+              author: json.data.music_info?.author || json.data.author?.nickname,
               thumbnail: cover
             }
           };
@@ -1631,9 +1660,9 @@ class BaseDownloaderService implements IDownloaderService {
             directUrl: videoUrl,
             suggestedExt: 'mp4',
             metadata: {
-              title: json.data.title || 'TikTok Video',
+              title: extractTikTokTitle(json.data),
               duration: json.data.duration || 0,
-              author: json.data.author?.nickname || 'TikTok',
+              author: json.data.author?.nickname || json.data.author?.unique_id,
               thumbnail: cover
             }
           };
