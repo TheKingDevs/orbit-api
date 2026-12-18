@@ -22,6 +22,8 @@ export const NEWS: NewsEntry[] = [
     summary:
       "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
+      "**Trabalhos**: o acompanhamento fica visível ao trocar de página, até você dispensar.",
+      "**Contador**: o número grande é o que resta hoje; usados e cota vêm explicados embaixo.",
       "**SoundCloud**: faixa que só existe como prévia curta não é mais entregue como completa; a resposta explica direto.",
       "**Downloads em paralelo**: pedidos ao mesmo tempo esperam a vez dentro do prazo; se o serviço estiver cheio, a resposta diz para aguardar em vez de falhar sem explicação.",
       "**Play Áudio** e **Play Vídeo** de volta a itens separados no menu, cada um com sua página; o endereço unificado continua abrindo.",
