@@ -1,6 +1,11 @@
 import { TranscribeLanguage, TranscriptionResult } from '@apptypes/transcribe.type';
 
 export interface TranscriptionInput {
+  /**
+   * Posse transferida: após gravar o arquivo em disco, o serviço
+   * solta este buffer (data vira vazio) para não segurá-lo durante
+   * toda a transcrição. Quem chama não deve reutilizar o objeto.
+   */
   data: Uint8Array | ArrayBuffer;
   filename?: string;
   mimeType?: string;

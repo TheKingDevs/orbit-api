@@ -9,9 +9,10 @@ import { getTempDir } from '@utils/temp.util';
 import { transcriptionTimeoutMs, transcriptionProcessTimeoutMs } from '@utils/timeout.util';
 import { createHash } from 'crypto';
 import { availableParallelism } from 'os';
-import { InFlightDedupe, TtlCache } from '@utils/ttlCache.util';
+import { InFlightDedupe, TtlCache, estimatedByteSize } from '@utils/ttlCache.util';
 import { childProcessEnv } from '@utils/subprocess.util';
-import { audioRms, isDegenerateTranscript, trimSilence } from '@utils/transcriptionQuality.util';
+import { audioRms, isDegenerateTranscript } from '@utils/transcriptionQuality.util';
+import { runHeavyWork } from '@utils/heavyWork.util';
 
 const MAX_DURATION_SECONDS = 10 * 60;
 const MAX_ACTIVE_TRANSCRIPTIONS = 2;
@@ -46,16 +47,26 @@ const EXTENSION_BY_MIME: Record<string, string> = {
   'application/octet-stream': 'bin'
 };
 
-interface WavData {
-  samples: Float32Array;
+/**
+ * WAV convertido em disco, lido por trechos: o arquivo inteiro nunca
+ * entra na memória. Antes, um áudio de 10 min segurava ao mesmo tempo
+ * o upload (até 50 MB), o WAV inteiro (~19 MB) e as amostras em
+ * Float32 (~38 MB) — pico medido de +138 MB só de buffers num arquivo
+ * de 49 MB/280s, sem contar o modelo residente.
+ */
+interface WavFile {
+  path: string;
   sampleRate: number;
+  channels: number;
+  dataOffset: number;
+  sampleCount: number;
 }
 
 /**
  * Cache por conteúdo (10 min): repetir o mesmo arquivo — ou resumir
  * logo depois de transcrever — não decodifica de novo.
  */
-const transcriptionCache = new TtlCache<TranscriptionResult>(10 * 60 * 1000, 50);
+const transcriptionCache = new TtlCache<TranscriptionResult>(10 * 60 * 1000, 50, 4 * 1024 * 1024, estimatedByteSize);
 // Mesmo arquivo enviado ao mesmo tempo (ex.: transcrever e resumir em
 // paralelo) decodifica uma vez só.
 const transcriptionInFlight = new InFlightDedupe<TranscriptionResult>();
@@ -94,7 +105,10 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     }
 
     activeTranscriptions += 1;
-    const operation = this.transcribeInternal(input, language);
+    // Peso 1: buffers em fluxo e modelo já residente; pode dividir o
+    // orçamento com uma extração de rede, mas não com processo local
+    // pesado (peso 2).
+    const operation = runHeavyWork(1, () => this.transcribeInternal(input, language));
     let released = false;
     const releaseSlot = () => {
       if (released) return;
@@ -135,7 +149,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
   }
 
   private async transcribeInternal(input: TranscriptionInput, language: TranscribeLanguage): Promise<TranscriptionResult> {
-    const data = input.data instanceof Uint8Array
+    let data: Uint8Array | undefined = input.data instanceof Uint8Array
       ? input.data
       : new Uint8Array(input.data);
 
@@ -165,6 +179,12 @@ class TranscriptionServiceImpl implements ITranscriptionService {
 
     try {
       writeFileSync(inputPath, data);
+      // O arquivo já está em disco: soltar o buffer do upload (até
+      // 50 MB) antes de converter/decodificar, em vez de segurá-lo
+      // durante toda a transcrição. A posse do buffer passa para cá
+      // (ver TranscriptionInput); quem chamou não deve reutilizá-lo.
+      data = undefined;
+      input.data = new Uint8Array(0);
 
       // Análise de duração e conversão em paralelo: em série, a
       // análise somava seu tempo inteiro antes de converter.
@@ -173,26 +193,31 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         this.convertToWav(ffmpeg, inputPath, wavPath)
       ]);
 
-      const wav = this.readWav(Buffer.from(await Bun.file(wavPath).arrayBuffer()));
+      const wav = await this.openWav(wavPath);
 
-      if (wav.samples.length === 0) {
+      if (wav.sampleCount === 0) {
         throw new InvalidParameterError('O arquivo enviado não contém áudio.');
       }
 
-      const durationSeconds = wav.samples.length / wav.sampleRate;
-      const samples = trimSilence(wav.samples, wav.sampleRate);
-      if (audioRms(samples) < 0.002) {
+      const durationSeconds = wav.sampleCount / wav.sampleRate;
+      const range = await this.speechRange(wav);
+      if (range.rms < 0.002) {
         throw new DangerError('Não foi possível reconhecer fala neste áudio. Envie um áudio mais claro.', 422);
       }
-      // Áudio longo vai em trechos: o reconhecedor tem janela curta e
-      // texto longo de uma vez entra em loop repetitivo.
+      // Áudio longo vai em trechos lidos do disco um a um: o
+      // reconhecedor tem janela curta e texto longo de uma vez entra
+      // em loop repetitivo.
       let result = durationSeconds > 28
-        ? await this.transcribeInChunks(samples, wav.sampleRate, language)
-        : await this.engine.transcribe(samples, wav.sampleRate, language);
+        ? await this.transcribeRange(wav, range.start, range.end, language)
+        : await this.engine.transcribe(
+          await this.readSamples(wav, range.start, range.end - range.start),
+          wav.sampleRate,
+          language
+        );
       if (isDegenerateTranscript(result.text)) {
         // Nova tentativa em trechos menores, que reinicia o contexto
         // do reconhecedor a cada trecho.
-        result = await this.transcribeInChunks(samples, wav.sampleRate, language, 12);
+        result = await this.transcribeRange(wav, range.start, range.end, language, 12);
       }
       if (!result.text.trim() || isDegenerateTranscript(result.text)) {
         // Loop repetitivo nunca é sucesso nem entra no cache.
@@ -210,20 +235,22 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     }
   }
 
-  private async transcribeInChunks(
-    samples: Float32Array,
-    sampleRate: number,
+  private async transcribeRange(
+    wav: WavFile,
+    rangeStart: number,
+    rangeEnd: number,
     language: TranscribeLanguage,
     chunkSeconds = 25
   ): Promise<{ text: string; language: string }> {
-    const chunkSize = Math.floor(sampleRate * chunkSeconds);
+    const chunkSize = Math.floor(wav.sampleRate * chunkSeconds);
     const parts: string[] = [];
     let detected = '';
-    for (let start = 0; start < samples.length; start += chunkSize) {
-      const chunk = samples.subarray(start, Math.min(samples.length, start + chunkSize));
-      if (chunk.length < sampleRate * 0.5) break;
+    for (let start = rangeStart; start < rangeEnd; start += chunkSize) {
+      const end = Math.min(rangeEnd, start + chunkSize);
+      if (end - start < wav.sampleRate * 0.5) break;
+      const chunk = await this.readSamples(wav, start, end - start);
       if (audioRms(chunk) < 0.002) continue;
-      const part = await this.engine.transcribe(chunk, sampleRate, language);
+      const part = await this.engine.transcribe(chunk, wav.sampleRate, language);
       if (!detected && part.language) detected = part.language;
       const text = part.text.trim();
       if (text && !isDegenerateTranscript(text)) {
@@ -233,7 +260,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         // errada num trecho longo) é refeito em pedaços menores,
         // que reiniciam o contexto, antes de ser descartado —
         // descartar direto perdia a fala inteira do trecho.
-        const retry = await this.transcribeInChunks(chunk, sampleRate, language, 12);
+        const retry = await this.transcribeRange(wav, start, end, language, 12);
         if (!detected && retry.language) detected = retry.language;
         if (retry.text && !isDegenerateTranscript(retry.text)) parts.push(retry.text);
       }
@@ -241,6 +268,109 @@ class TranscriptionServiceImpl implements ITranscriptionService {
       // contamina o todo.
     }
     return { text: parts.join(' ').trim(), language: detected };
+  }
+
+  /** Cabeçalho do WAV (só os primeiros KB) + contagem de amostras. */
+  private async openWav(path: string): Promise<WavFile> {
+    const file = Bun.file(path);
+    const header = Buffer.from(await file.slice(0, 64 * 1024).arrayBuffer());
+    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') {
+      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
+    }
+
+    let offset = 12;
+    let audioFormat = 0;
+    let channels = 0;
+    let sampleRate = 0;
+    let bitsPerSample = 0;
+    let dataOffset = -1;
+
+    while (offset + 8 <= header.length) {
+      const id = header.toString('ascii', offset, offset + 4);
+      const size = header.readUInt32LE(offset + 4);
+      const body = offset + 8;
+
+      if (id === 'fmt ' && body + 16 <= header.length) {
+        audioFormat = header.readUInt16LE(body);
+        channels = header.readUInt16LE(body + 2);
+        sampleRate = header.readUInt32LE(body + 4);
+        bitsPerSample = header.readUInt16LE(body + 14);
+      } else if (id === 'data') {
+        dataOffset = body;
+        break;
+      }
+
+      offset = body + size + (size % 2);
+    }
+
+    if (audioFormat !== 1 || channels < 1 || bitsPerSample !== 16 || dataOffset < 0 || sampleRate < 1) {
+      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
+    }
+
+    const dataBytes = Math.max(0, file.size - dataOffset);
+    return {
+      path,
+      sampleRate,
+      channels,
+      dataOffset,
+      sampleCount: Math.floor(dataBytes / (2 * channels))
+    };
+  }
+
+  /** Decodifica só o trecho pedido do WAV em disco. */
+  private async readSamples(wav: WavFile, start: number, count: number): Promise<Float32Array> {
+    const frameBytes = 2 * wav.channels;
+    const byteStart = wav.dataOffset + start * frameBytes;
+    const bytes = await Bun.file(wav.path)
+      .slice(byteStart, byteStart + count * frameBytes)
+      .arrayBuffer();
+    const view = new DataView(bytes);
+    const available = Math.floor(bytes.byteLength / frameBytes);
+    const samples = new Float32Array(Math.min(count, available));
+    for (let index = 0; index < samples.length; index += 1) {
+      samples[index] = view.getInt16(index * frameBytes, true) / 32768;
+    }
+    return samples;
+  }
+
+  /**
+   * Faixa com fala (silêncio das pontas cortado, com folga) e energia
+   * média, varrendo o WAV em blocos de 1s sem carregá-lo inteiro.
+   * Cauda silenciosa longa é um gatilho conhecido de loop do
+   * reconhecedor, que inventa texto onde não há fala.
+   */
+  private async speechRange(wav: WavFile): Promise<{ start: number; end: number; rms: number }> {
+    const threshold = 0.01;
+    const blockSize = wav.sampleRate;
+    let first = -1;
+    let last = -1;
+    let sum = 0;
+    let counted = 0;
+    const step = Math.max(1, Math.floor(wav.sampleCount / 20_000));
+    for (let start = 0; start < wav.sampleCount; start += blockSize) {
+      const block = await this.readSamples(wav, start, Math.min(blockSize, wav.sampleCount - start));
+      for (let index = 0; index < block.length; index += 1) {
+        const value = block[index];
+        if (Math.abs(value) >= threshold) {
+          if (first < 0) first = start + index;
+          last = start + index;
+        }
+        if ((start + index) % step === 0) {
+          sum += value * value;
+          counted += 1;
+        }
+      }
+    }
+    const rms = counted > 0 ? Math.sqrt(sum / counted) : 0;
+    if (first < 0 || last < first) {
+      return { start: 0, end: wav.sampleCount, rms };
+    }
+    const pad = Math.floor(wav.sampleRate * 0.25);
+    return {
+      start: Math.max(0, first - pad),
+      end: Math.min(wav.sampleCount, last + 1 + pad),
+      rms
+    };
   }
 
   private resolveExtension(filename?: string, mimeType?: string): string | undefined {
@@ -308,6 +438,7 @@ class TranscriptionServiceImpl implements ITranscriptionService {
         '-nostdin',
         '-hide_banner',
         '-loglevel', 'error',
+        '-threads', '2',
         '-protocol_whitelist', 'file',
         '-i', inputPath,
         '-vn',
@@ -345,54 +476,6 @@ class TranscriptionServiceImpl implements ITranscriptionService {
     }
   }
 
-  private readWav(buffer: Buffer): WavData {
-    if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
-    }
-
-    let offset = 12;
-    let audioFormat = 0;
-    let channels = 0;
-    let sampleRate = 0;
-    let bitsPerSample = 0;
-    let dataOffset = -1;
-    let dataSize = 0;
-
-    while (offset + 8 <= buffer.length) {
-      const id = buffer.toString('ascii', offset, offset + 4);
-      const size = buffer.readUInt32LE(offset + 4);
-      const body = offset + 8;
-
-      if (id === 'fmt ') {
-        audioFormat = buffer.readUInt16LE(body);
-        channels = buffer.readUInt16LE(body + 2);
-        sampleRate = buffer.readUInt32LE(body + 4);
-        bitsPerSample = buffer.readUInt16LE(body + 14);
-      } else if (id === 'data') {
-        dataOffset = body;
-        dataSize = Math.min(size, buffer.length - body);
-        break;
-      }
-
-      offset = body + size + (size % 2);
-    }
-
-    if (audioFormat !== 1 || channels < 1 || bitsPerSample !== 16 || dataOffset < 0 || sampleRate < 1) {
-      throw new InvalidParameterError('Não foi possível processar este áudio. Tente com outro arquivo.');
-    }
-
-    if (dataSize % 2 !== 0) dataSize -= 1;
-
-    const sampleCount = Math.floor(dataSize / (2 * channels));
-    const samples = new Float32Array(sampleCount);
-    const view = new DataView(buffer.buffer, buffer.byteOffset + dataOffset, dataSize);
-
-    for (let index = 0; index < sampleCount; index += 1) {
-      samples[index] = view.getInt16(index * channels * 2, true) / 32768;
-    }
-
-    return { samples, sampleRate };
-  }
 }
 
 class SherpaWhisperEngine implements ITranscriptionEngine {
@@ -554,7 +637,7 @@ class SherpaWhisperEngine implements ITranscriptionEngine {
               await reader.cancel().catch(() => undefined);
               throw new Error('arquivo do modelo maior que o limite permitido');
             }
-            writer.write(value);
+            await writer.write(value);
           }
           await writer.end();
         } catch (streamError) {
