@@ -67,9 +67,33 @@ function cobaltApiKey(): string {
  * sem modificação). Só é usado quando COBALT_API_URL está configurado;
  * sem ele, os extratores locais assumem. A instância pública não é usada.
  */
+/**
+ * URL de mídia devolvida pela instância própria é aceita em HTTPS
+ * sempre; em HTTP, só quando é a própria instância configurada
+ * (mesma origem) — é o túnel interno dela, que não sai para a
+ * internet. HTTP para qualquer outro host continua recusado: a
+ * resposta da instância não pode apontar o download para onde
+ * quiser sem TLS.
+ */
+export function isAcceptedResolvedUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.protocol === 'https:') return true;
+  if (parsed.protocol !== 'http:') return false;
+  const own = cobaltApiUrl();
+  if (!own) return false;
+  try { return parsed.origin === new URL(own).origin; } catch { return false; }
+}
+
 export class CobaltService {
   isConfigured(): boolean {
     return cobaltApiUrl().length > 0;
+  }
+
+  /** Instância configurada com chave: sem ela, instância protegida recusa tudo. */
+  isAuthenticated(): boolean {
+    return this.isConfigured() && cobaltApiKey().length > 0;
   }
 
   async resolve(
@@ -133,7 +157,7 @@ export class CobaltService {
     }
 
     if (data.status === 'redirect' || data.status === 'tunnel') {
-      if (typeof data.url !== 'string' || !/^https:\/\//i.test(data.url)) {
+      if (!isAcceptedResolvedUrl(data.url)) {
         throw new DangerError('Não foi possível obter a mídia deste link. Confira se ele é público.', 502);
       }
       return { status: data.status, url: data.url, filename: data.filename, audio: data.audio };
@@ -141,7 +165,7 @@ export class CobaltService {
 
     if (data.status === 'picker' && Array.isArray(data.picker)) {
       const picker: CobaltPickerItem[] = data.picker
-        .filter((item: any) => item && typeof item.url === 'string' && /^https:\/\//i.test(item.url))
+        .filter((item: any) => item && isAcceptedResolvedUrl(item.url))
         .map((item: any) => ({ type: item.type, url: item.url, thumb: item.thumb }));
       if (picker.length === 0) {
         throw new DangerError('Esta publicação não contém mídia para baixar.', 502);

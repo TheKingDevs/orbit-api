@@ -85,8 +85,15 @@ function baseArgs(url: string, playerClient: string = 'default'): string[] {
   return args;
 }
 
-/** Clientes tentados em sequência (nunca misturados na mesma extração). */
-export const YOUTUBE_PLAYER_CLIENTS = ['default', 'android_vr'] as const;
+/**
+ * Clientes tentados na corrida (nunca misturados na mesma extração):
+ * o padrão, o alternativo que costuma escapar da recusa por IP de
+ * nuvem e, por último, o de TV incorporada — entra só se os dois
+ * primeiros falharem ou demorarem (hedge), então não soma tempo no
+ * caminho que já funciona, mas salva o pedido quando a origem
+ * recusa os dois primeiros a partir deste servidor.
+ */
+export const YOUTUBE_PLAYER_CLIENTS = ['default', 'android_vr', 'tv_embedded'] as const;
 
 /**
  * Causa real de uma falha de extração, para o registro interno: a
@@ -318,7 +325,7 @@ export interface AudioDownloadOptions {
 
 function clientsFor(url: string, attempts: number): string[] {
   if (!isYouTubeUrl(url)) return Array.from({ length: attempts }, () => 'default');
-  const sequence = [YOUTUBE_PLAYER_CLIENTS[0], YOUTUBE_PLAYER_CLIENTS[1], YOUTUBE_PLAYER_CLIENTS[0]];
+  const sequence = [...YOUTUBE_PLAYER_CLIENTS, YOUTUBE_PLAYER_CLIENTS[0]];
   return sequence.slice(0, attempts);
 }
 
