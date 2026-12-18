@@ -42,8 +42,11 @@ services:
       # reserva (GROQ_API_KEY, a de teto diário generoso, ou
       # OVH_AI_ENDPOINTS_ACCESS_TOKEN, que autentica os modelos
       # gratuitos da fonte europeia; OPENROUTER_APIKEY é a reserva
-      # de teto pequeno). Grafias alternativas da mesma chave
-      # também valem: GROQ_APIKEY, GROQAPIKEY, GROQ_KEY,
+      # de teto pequeno). PROVIDER_API_KEY liga a rota alternativa
+      # principal de mídia (play, download direto e Spotify quando a
+      # origem recusa este servidor); grafias PROVIDER_APIKEY e
+      # PROVIDER_KEY também valem para a mesma chave. Grafias
+      # alternativas das chaves de texto também valem: GROQ_APIKEY, GROQAPIKEY, GROQ_KEY,
       # GROQ_API_TOKEN; OVH_APIKEY, OVHAPIKEY, OVH_ACCESS_TOKEN,
       # OVH_AI_ENDPOINTS_TOKEN, OVH_TOKEN; OPENROUTER_API_KEY,
       # OPENROUTERAPIKEY, OPENROUTER_KEY. IMAGE_GEN_API_KEY

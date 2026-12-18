@@ -71,12 +71,18 @@ export class OriginCircuit {
 
 /** Recusa da origem de vídeo a partir deste servidor (403/bot/login). */
 export const youtubeOriginCircuit = new OriginCircuit(2, 60_000);
-/** Alternativa de vídeo também recusando: falhar rápido sem tentar. */
-export const youtubeMirrorCircuit = new OriginCircuit(2, 60_000);
+/** Alternativa de vídeo também recusando: falhar rápido sem tentar.
+ * Limiar maior e janela menor que a origem: falha do espelho costuma
+ * ser deste conteúdo ou do orçamento curto da prévia, e fechar por
+ * 60s depois de duas prévias fazia o trabalho seguinte — que tinha
+ * prazo para entregar — falhar na hora sem tentar. */
+export const youtubeMirrorCircuit = new OriginCircuit(3, 30_000);
 /** Instância própria de resolução fora do ar: não somar o prazo dela a cada pedido. */
 export const ownInstanceCircuit = new OriginCircuit(2, 60_000);
-/** Rota de mídia do provedor contratado recusando: não somar o prazo dela. */
-export const providerMediaCircuit = new OriginCircuit(2, 60_000);
+/** Rota de mídia do provedor contratado recusando: não somar o prazo
+ * dela a cada pedido. Mesmo cuidado do espelho: duas prévias que
+ * estouraram o prazo não podem fechar a rota para o trabalho. */
+export const providerMediaCircuit = new OriginCircuit(3, 30_000);
 
 export function resetOriginCircuitsForTests(): void {
   youtubeOriginCircuit.resetForTests();

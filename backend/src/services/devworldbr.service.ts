@@ -5,7 +5,7 @@ import { SdkResponse } from '@apptypes/devworldbr.type';
 import { validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { firstSuccessful, hedgedFirstSuccessful } from '@utils/async.util';
 import { providerTimeoutMs, slowMediaFetchTimeoutMs } from '@utils/timeout.util';
-import { readJsonWithLimit } from '@utils/responseLimit.util';
+import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
 import { rememberYoutubeSearch, youtubeService, type YouTubeSearchItem } from '@services/youtube.service';
 import { mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { TtlCache, canonicalMediaUrl, shareInflight, estimatedByteSize } from '@utils/ttlCache.util';
@@ -18,9 +18,78 @@ const DEVWORLD_API_BASE = (process.env.DEVWORLD_API_BASE || 'https://api.devworl
 // Sem uma chave válida, os recursos que exigem autenticação no provedor
 // são rejeitados por ele — a falha é registrada com o código real do
 // provedor, sem expor detalhes internos na resposta ao usuário.
+// Grafias aceitas para a mesma chave, nome canônico primeiro: se o
+// painel foi preenchido com outra grafia, a chave vale igual, sem
+// depender de renomear a variável. Aspas em volta do valor colado no
+// painel também são removidas — elas nunca fazem parte da chave.
+const PROVIDER_KEY_NAMES = ['PROVIDER_API_KEY', 'PROVIDER_APIKEY', 'PROVIDER_KEY'] as const;
+
 function providerApiKey(): string | undefined {
-  const key = process.env.PROVIDER_API_KEY?.trim();
-  return key ? key : undefined;
+  for (const name of PROVIDER_KEY_NAMES) {
+    const raw = process.env[name]?.trim().replace(/^["']|["']$/g, '').trim();
+    if (raw) return raw;
+  }
+  return undefined;
+}
+
+/**
+ * Causa interna de uma falha da rota de mídia do provedor. Fica só
+ * no log do servidor (e no erro interno, para quem chama decidir o
+ * disjuntor): a resposta ao usuário continua simples, sem expor
+ * configuração, chave nem serviço interno. É esta classificação que
+ * separa, no log hospedado, chave ausente de chave recusada, rota
+ * recusando este servidor, limite, prazo e resposta que não é mídia.
+ */
+export type ProviderMediaFailureKind =
+  | 'sem_chave'
+  | 'chave_recusada'
+  | 'rota_recusando'
+  | 'limite'
+  | 'conteudo_indisponivel'
+  | 'indisponivel'
+  | 'resposta_nao_midia'
+  | 'vazia'
+  | 'grande_demais'
+  | 'prazo'
+  | 'prazo_com_progresso'
+  | 'rede'
+  | 'ocupado'
+  | 'cancelado';
+
+export interface ProviderMediaFailure extends Error {
+  providerFailureKind?: ProviderMediaFailureKind;
+  providerStatus?: number;
+  providerCode?: string;
+}
+
+/**
+ * Verdadeiro quando a falha é da rota (chave, recusa, limite, prazo,
+ * rede): só essas contam para o disjuntor. Conteúdo indisponível,
+ * arquivo grande demais, cancelamento e falha local de conversão ou
+ * armazenamento não podem fechar a rota para os próximos pedidos.
+ */
+export function isProviderRouteFailure(error: unknown): boolean {
+  const kind = (error as ProviderMediaFailure | null)?.providerFailureKind;
+  return kind !== undefined
+    && kind !== 'conteudo_indisponivel'
+    && kind !== 'grande_demais'
+    && kind !== 'cancelado'
+    && kind !== 'ocupado'
+    && kind !== 'prazo_com_progresso'
+    && kind !== 'sem_chave';
+}
+
+function providerFailure(
+  kind: ProviderMediaFailureKind,
+  message: string,
+  statusCode: number,
+  detail: { status?: number; code?: string } = {}
+): ProviderMediaFailure {
+  const failure = new DangerError(message, statusCode) as ProviderMediaFailure;
+  failure.providerFailureKind = kind;
+  if (detail.status !== undefined) failure.providerStatus = detail.status;
+  if (detail.code) failure.providerCode = detail.code;
+  return failure;
 }
 const MAX_CONCURRENT_PROVIDER_CALLS = 6;
 let activeProviderCalls = 0;
@@ -370,6 +439,13 @@ class DevWorldBRService implements IDevWorldBRService {
    * cabeçalho (nunca na URL), o corpo é lido em fluxo com teto de
    * bytes reais e resposta que não é mídia (erro em JSON/HTML)
    * nunca vira arquivo entregue.
+   *
+   * Todo desfecho é registrado no log interno com a causa
+   * classificada (sem chave, chave recusada, rota recusando, limite,
+   * prazo, rede, tipo de conteúdo, tempo e bytes) — sem chave, sem
+   * URL e sem detalhe na resposta ao usuário. Sem isso, a falha
+   * hospedada era indistinguível: todas viravam a mesma mensagem
+   * genérica e ninguém sabia se era painel, recusa ou prazo.
    */
   async downloadYoutubeMediaToFile(
     url: string,
@@ -377,55 +453,172 @@ class DevWorldBRService implements IDevWorldBRService {
     filePath: string,
     options: { signal?: AbortSignal; timeoutMs: number; maxBytes: number }
   ): Promise<void> {
+    const startedAt = Date.now();
+    const elapsed = () => Date.now() - startedAt;
+    const fail = (
+      kind: ProviderMediaFailureKind,
+      message: string,
+      statusCode: number,
+      detail: { status?: number; code?: string; contentType?: string; bytes?: number } = {}
+    ): ProviderMediaFailure => {
+      Logger.warning(
+        `Rota alternativa principal de mídia não entregou ${type}: causa=${kind}`
+        + `${detail.status !== undefined ? ` http=${detail.status}` : ''}`
+        + `${detail.code ? ` codigo=${detail.code}` : ''}`
+        + `${detail.contentType ? ` tipo=${detail.contentType.slice(0, 60)}` : ''}`
+        + ` tempo=${elapsed()}ms bytes=${detail.bytes ?? 0}.`,
+        'Provedor'
+      );
+      return providerFailure(kind, message, statusCode, detail);
+    };
     const key = providerApiKey();
-    if (!key) throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+    if (!key) {
+      throw fail('sem_chave', 'Não foi possível obter esta mídia agora.', 502);
+    }
     if (activeProviderCalls >= MAX_CONCURRENT_PROVIDER_CALLS) {
-      throw new DangerError('O serviço está ocupado. Tente novamente em instantes.', 503);
+      throw fail('ocupado', 'O serviço está ocupado. Tente novamente em instantes.', 503);
     }
     activeProviderCalls += 1;
+    // Prazo próprio separado do cancelamento de quem chama: só assim
+    // o log separa "a rota demorou demais" de "o pedido foi
+    // cancelado". Sem primeiro byte em 15s (ou com o fluxo parado
+    // por 10s), a rota é abandonada cedo e a outra alternativa
+    // ainda tem orçamento para tentar de verdade.
+    const controller = new AbortController();
+    let timedOut = false;
+    let stalled = false;
+    const totalTimer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(50, options.timeoutMs));
+    totalTimer.unref?.();
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const armStallTimer = (ms: number) => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => { stalled = true; controller.abort(); }, ms);
+      stallTimer.unref?.();
+    };
+    armStallTimer(Math.min(15_000, Math.max(50, options.timeoutMs)));
+    const onExternalAbort = () => controller.abort();
+    if (options.signal?.aborted) controller.abort();
+    else options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    let written = 0;
     try {
-      const response = await fetch(this.youtubeMediaSource(url, type), {
-        headers: { Accept: '*/*', 'dwbr-token-id': key },
-        redirect: 'follow',
-        signal: options.signal
-          ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)])
-          : AbortSignal.timeout(options.timeoutMs)
-      });
+      let response: Response;
+      try {
+        response = await fetch(this.youtubeMediaSource(url, type), {
+          // Mesmo agente das outras chamadas ao provedor: esta era a
+          // única sem identificação, e borda de rede pode recusar
+          // cliente sem agente (403) antes mesmo de olhar a chave —
+          // recusa que pareceria chave inválida no log.
+          headers: { Accept: '*/*', 'User-Agent': 'Orbit-API/2.1.0', 'dwbr-token-id': key },
+          redirect: 'follow',
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (options.signal?.aborted && !timedOut && !stalled) {
+          throw fail('cancelado', 'Operação cancelada.', 502, { bytes: written });
+        }
+        if (timedOut || stalled) {
+          throw fail('prazo', 'Não foi possível obter esta mídia agora.', 504, { bytes: written });
+        }
+        throw fail('rede', 'Não foi possível obter esta mídia agora.', 502, { bytes: written });
+      }
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (!response.ok || !response.body || contentType.includes('application/json') || contentType.includes('text/html')) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+      const isMedia = contentType.startsWith('audio/')
+        || contentType.startsWith('video/')
+        || contentType === 'application/octet-stream'
+        || contentType === 'binary/octet-stream';
+      if (!response.ok || !response.body || !isMedia) {
+        // Corpo de erro é pequeno: lê só o começo para classificar
+        // (código do provedor ou bloqueio de borda), sem registrar
+        // o texto dele no log.
+        let code: string | undefined;
+        if (response.body) {
+          const text = await readTextWithLimit(response, 16 * 1024).catch(() => '');
+          const parsedCode = (() => {
+            try {
+              const data = JSON.parse(text) as Record<string, unknown>;
+              return typeof data?.code === 'string' ? data.code : undefined;
+            } catch { return undefined; }
+          })();
+          if (parsedCode && /^[A-Za-z0-9_.-]{1,64}$/.test(parsedCode)) code = parsedCode;
+          else if (/error code:\s*1010/i.test(text)) code = 'borda_1010';
+        }
+        const kind: ProviderMediaFailureKind =
+          response.status === 401 || code === 'INVALID_API_KEY' || code === 'INVALID_KEY'
+            ? 'chave_recusada'
+            : response.status === 403 ? 'rota_recusando'
+            : response.status === 429 ? 'limite'
+            : response.status === 404 || response.status === 410 ? 'conteudo_indisponivel'
+            : response.status >= 500 ? 'indisponivel'
+            : 'resposta_nao_midia';
+        throw fail(kind, 'Não foi possível obter esta mídia agora.', kind === 'limite' ? 429 : 502, {
+          status: response.status, code, contentType
+        });
       }
       const declared = Number(response.headers.get('content-length') || 0);
       if (Number.isFinite(declared) && declared > options.maxBytes) {
         await response.body.cancel().catch(() => undefined);
-        throw new DangerError('A mídia excede o limite permitido.', 400);
+        throw fail('grande_demais', 'A mídia excede o limite permitido.', 400, {
+          status: response.status, contentType, bytes: declared
+        });
       }
       const reader = response.body.getReader();
       const stream = createWriteStream(filePath);
-      let written = 0;
       try {
         for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          written += value.byteLength;
+          let chunk: ReadableStreamReadResult<Uint8Array>;
+          try {
+            chunk = await reader.read();
+          } catch {
+            if (options.signal?.aborted && !timedOut && !stalled) {
+              throw fail('cancelado', 'Operação cancelada.', 502, { status: response.status, contentType, bytes: written });
+            }
+            if (stalled) {
+              throw fail('prazo', 'Não foi possível obter esta mídia agora.', 504, { status: response.status, contentType, bytes: written });
+            }
+            if (timedOut) {
+              // Prazo do orçamento com bytes fluindo: a rota estava
+              // entregando, quem acabou foi o orçamento deste pedido
+              // (prévia curta). Não fecha a rota para o trabalho.
+              throw fail(
+                written > 0 ? 'prazo_com_progresso' : 'prazo',
+                'Não foi possível obter esta mídia agora.', 504,
+                { status: response.status, contentType, bytes: written }
+              );
+            }
+            throw fail('rede', 'Não foi possível obter esta mídia agora.', 502, { status: response.status, contentType, bytes: written });
+          }
+          if (chunk.done) break;
+          written += chunk.value.byteLength;
+          armStallTimer(10_000);
           if (written > options.maxBytes) {
             await reader.cancel().catch(() => undefined);
-            throw new DangerError('A mídia excede o limite permitido.', 400);
+            throw fail('grande_demais', 'A mídia excede o limite permitido.', 400, {
+              status: response.status, contentType, bytes: written
+            });
           }
           await new Promise<void>((resolveWrite, rejectWrite) => {
-            stream.write(value, error => (error ? rejectWrite(error) : resolveWrite()));
+            stream.write(chunk.value, error => (error ? rejectWrite(error) : resolveWrite()));
           });
         }
       } finally {
         await new Promise<void>(resolveClose => stream.end(() => resolveClose()));
       }
-      if (written === 0) throw new DangerError('Não foi possível obter esta mídia agora.', 502);
+      if (written === 0) {
+        throw fail('vazia', 'Não foi possível obter esta mídia agora.', 502, {
+          status: response.status, contentType, bytes: 0
+        });
+      }
+      Logger.info(
+        `Rota alternativa principal de mídia entregou ${type}: http=${response.status} tipo=${contentType.slice(0, 60)} tempo=${elapsed()}ms bytes=${written}.`,
+        'Provedor'
+      );
     } finally {
+      clearTimeout(totalTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      options.signal?.removeEventListener('abort', onExternalAbort);
       activeProviderCalls = Math.max(0, activeProviderCalls - 1);
     }
   }
-
   async tiktokImages(url: string | undefined | null): Promise<SdkResponse> {
     const link = requireUrl(url, 'url', 'tiktok');
     const cacheKey = canonicalMediaUrl(link);

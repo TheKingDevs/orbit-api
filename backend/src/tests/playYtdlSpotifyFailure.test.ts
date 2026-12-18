@@ -366,8 +366,10 @@ describe('trabalho de vídeo: mensagem do recurso vence o teto da fila', () => {
     expect(75_000 + youtubeDownloadBudgetMs(true, 'video', 75_000))
       .toBeLessThanOrEqual(queueTimeoutMs - 5_000);
     expect(youtubeDownloadBudgetMs(true, 'audio')).toBeLessThan(queueTimeoutMs);
-    // Fora do trabalho, os tetos síncronos não mudam.
-    expect(youtubeDownloadBudgetMs(false, 'video')).toBe(45_000);
-    expect(youtubeDownloadBudgetMs(false, 'audio')).toBe(35_000);
+    // Fora do trabalho, teto síncrono que cabe a entrega real pela
+    // alternativa (resolver + baixar + converter música longa pelo
+    // espelho passou de 28s medidos).
+    expect(youtubeDownloadBudgetMs(false, 'video')).toBe(52_000);
+    expect(youtubeDownloadBudgetMs(false, 'audio')).toBe(42_000);
   });
 });

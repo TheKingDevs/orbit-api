@@ -12,7 +12,9 @@ import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
 import { ownInstanceCircuit, providerMediaCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
-import { devWorldBRService } from '@services/devworldbr.service';
+import { devWorldBRService, isProviderRouteFailure } from '@services/devworldbr.service';
+import { audioAlreadyMp3, probeMediaFile } from '@utils/mediaProbe.util';
+import { hedgedDownload } from '@utils/async.util';
 import { invidiousService } from '@services/invidious.service';
 import { cobaltService } from '@services/cobalt.service';
 import { childProcessEnv } from '@utils/subprocess.util';
@@ -495,7 +497,34 @@ class SpotifyService {
     const remaining = () => deadline - Date.now();
     const candidateCapMs = isJob ? 25_000 : 15_000;
     // Rota do provedor contratado primeiro: saída de rede dele,
-    // não a deste servidor recusado pela origem.
+    // não a deste servidor recusado pela origem. Sem instância
+    // própria, o espelho entra em corrida com atraso de 6s: em
+    // série, a rota lenta consumia o orçamento e o espelho (que
+    // leva ~19s medidos para resolver, baixar e converter o áudio)
+    // começava sem prazo para entregar. Quem entrega cancela a
+    // outra.
+    if (
+      devWorldBRService.hasProviderKey()
+      && !cobaltService.isConfigured()
+      && remaining() >= 8_000
+    ) {
+      return hedgedDownload(
+        async branchSignal => {
+          const provided = await this.tryProviderDownload(
+            ranked, meta, remaining(), candidateCapMs, branchSignal
+          );
+          if (!provided) throw new WarningError('Não foi possível baixar este áudio agora.', 502);
+          return provided;
+        },
+        async branchSignal => {
+          const mirrored = await this.tryMirrorDownload(ranked, meta, remaining, branchSignal);
+          if (!mirrored) throw new WarningError('Não foi possível baixar este áudio agora.', 502);
+          return mirrored;
+        },
+        6_000,
+        signal
+      ).catch(() => null);
+    }
     if (devWorldBRService.hasProviderKey() && remaining() >= 8_000) {
       const provided = await this.tryProviderDownload(ranked, meta, remaining(), candidateCapMs, signal);
       if (provided) return provided;
@@ -508,6 +537,16 @@ class SpotifyService {
       if (own) return own;
       if (signal?.aborted) return null;
     }
+    return this.tryMirrorDownload(ranked, meta, remaining, signal);
+  }
+
+  /** Áudio da faixa pelo espelho público, candidato a candidato. */
+  private async tryMirrorDownload(
+    ranked: SpotifyCandidate[],
+    meta: MediaMetadata,
+    remaining: () => number,
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload | null> {
     if (remaining() < 8_000 || !youtubeMirrorCircuit.allow()) return null;
     for (const candidate of ranked.slice(0, 2)) {
       if (signal?.aborted) {
@@ -517,9 +556,11 @@ class SpotifyService {
       const left = remaining();
       if (left < 8_000) break;
       try {
+        // Sem teto curto por candidato: o espelho é a última saída
+        // e o download dele é lento; o orçamento restante é o teto.
         const produced = await this.downloadCandidateViaMirror(
           candidate.videoId,
-          Math.min(left, candidateCapMs),
+          left,
           signal
         );
         youtubeMirrorCircuit.recordSuccess();
@@ -544,7 +585,14 @@ class SpotifyService {
     return null;
   }
 
-  /** Áudio da faixa pela rota do provedor contratado, já em MP3. */
+  /**
+   * Áudio da faixa pela rota do provedor contratado. O arquivo é
+   * entregue como veio quando já é MP3: recodificar sempre gastava
+   * o prazo no servidor hospedado mesmo com o download concluído.
+   * A rota recebe o orçamento restante de verdade; falhando rápido
+   * ou travando sem entregar bytes, o restante vai para as outras
+   * alternativas. Só falha da rota fecha o disjuntor.
+   */
   private async tryProviderDownload(
     ranked: SpotifyCandidate[],
     meta: MediaMetadata,
@@ -552,8 +600,15 @@ class SpotifyService {
     candidateCapMs: number,
     signal?: AbortSignal
   ): Promise<SpotifyDownload | null> {
-    if (!providerMediaCircuit.allow()) return null;
+    if (!providerMediaCircuit.allow()) {
+      Logger.warning(
+        'Rota alternativa principal de mídia pulada para o áudio: causa=disjuntor_aberto.',
+        'Spotify'
+      );
+      return null;
+    }
     const deadline = Date.now() + budgetMs;
+    let routeFailed = false;
     for (const candidate of ranked.slice(0, 2)) {
       if (signal?.aborted) {
         providerMediaCircuit.releaseProbe();
@@ -561,7 +616,7 @@ class SpotifyService {
       }
       const left = deadline - Date.now();
       if (left < 8_000) break;
-      const capMs = Math.min(left, candidateCapMs);
+      const capMs = left;
       const controller = new AbortController();
       const onAbort = () => controller.abort();
       if (signal?.aborted) controller.abort();
@@ -570,6 +625,7 @@ class SpotifyService {
       timer.unref?.();
       const inputPath = join(getTempDir(), `spotify-provider-${randomUUID()}.mp3`);
       const outputPath = join(getTempDir(), `spotify-provider-${randomUUID()}-out.mp3`);
+      let downloaded = false;
       try {
         await devWorldBRService.downloadYoutubeMediaToFile(
           `https://www.youtube.com/watch?v=${candidate.videoId}`,
@@ -577,12 +633,21 @@ class SpotifyService {
           inputPath,
           { signal: controller.signal, timeoutMs: capMs, maxBytes: 100 * 1024 * 1024 }
         );
+        downloaded = true;
         if (!statSync(inputPath).size) {
           throw new WarningError('O áudio baixado veio vazio.', 502);
         }
-        await this.convertToMp3(inputPath, outputPath, controller.signal);
+        const probe = await probeMediaFile(inputPath);
+        if (!probe || !probe.durationSeconds || !probe.hasAudio) {
+          throw new WarningError('O áudio baixado veio vazio.', 502);
+        }
+        let finalPath = inputPath;
+        if (!audioAlreadyMp3(probe)) {
+          await this.convertToMp3(inputPath, outputPath, controller.signal);
+          finalPath = outputPath;
+        }
         providerMediaCircuit.recordSuccess();
-        const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
+        const stored = await storageService.registerLocalFile(finalPath, 'audio', 'mp3');
         return { stored, metadata: meta };
       } catch (error) {
         try { rmSync(outputPath, { force: true }); } catch { /* temporário */ }
@@ -590,6 +655,7 @@ class SpotifyService {
           providerMediaCircuit.releaseProbe();
           return null;
         }
+        if (!downloaded && isProviderRouteFailure(error)) routeFailed = true;
         Logger.warning(
           `Rota alternativa principal não entregou o áudio (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}).`,
           'Spotify'
@@ -600,7 +666,8 @@ class SpotifyService {
         try { rmSync(inputPath, { force: true }); } catch { /* temporário */ }
       }
     }
-    providerMediaCircuit.recordFailure();
+    if (routeFailed) providerMediaCircuit.recordFailure();
+    else providerMediaCircuit.releaseProbe();
     return null;
   }
 
@@ -689,7 +756,24 @@ class SpotifyService {
     let written = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        // Fluxo parado por 12s é download morto: aborta e devolve o
+        // orçamento para o próximo candidato ou saída.
+        let stallTimer: ReturnType<typeof setTimeout> | undefined;
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<never>((_resolve, reject) => {
+            stallTimer = setTimeout(
+              () => reject(new WarningError('Não foi possível baixar este áudio agora. Tente novamente.', 504)),
+              12_000
+            );
+            stallTimer.unref?.();
+          })
+        ]).finally(() => { if (stallTimer) clearTimeout(stallTimer); })
+          .catch(async error => {
+            await reader.cancel().catch(() => undefined);
+            throw error;
+          });
+        const { done, value } = chunk;
         if (done) break;
         written += value.byteLength;
         if (written > maxBytes) {

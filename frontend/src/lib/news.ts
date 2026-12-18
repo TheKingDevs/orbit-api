@@ -23,8 +23,10 @@ export const NEWS: NewsEntry[] = [
       "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
       "**Cota**: download ou trabalho que falha por indisponibilidade, recusa da origem ou prazo não consome sua requisição; ela volta para a cota.",
+      "**Play Áudio**, **Play Vídeo**, **Spotify** e **YTDL**: entrega mais firme quando a origem recusa este servidor, na prévia e no trabalho, sem espera desnecessária.",
+      "**Prévia**: execução, resultado e formulário ficam preservados ao trocar de página.",
       "**Trabalhos**: o acompanhamento fica visível ao trocar de página, até você dispensar.",
-      "**Contador**: o número grande é o que resta hoje; usados e cota vêm explicados embaixo.",
+      "**Contador**: requests de hoje no formato usado sobre cota, com barra de progresso.",
       "**Play Áudio**, **Play Vídeo**, **Spotify** e **download direto**: outra rota de entrega quando a origem recusa este servidor.",
       "**SoundCloud**: faixa que só existe como prévia curta não é mais entregue como completa; a resposta explica direto.",
       "**Downloads em paralelo**: pedidos ao mesmo tempo esperam a vez dentro do prazo; se o serviço estiver cheio, a resposta diz para aguardar em vez de falhar sem explicação.",

@@ -15,6 +15,7 @@ import { getConfiguredCorsOrigins } from '@utils/cors.util';
 import { enforceAuthRateLimit } from '@utils/authRateLimit.util';
 import { billingService } from '@modules/billing/billing.service';
 import { TranscriptionService } from '@services/transcription.service';
+import { devWorldBRService } from '@services/devworldbr.service';
 
 const port = Number(process.env.PORT) || 3000;
 const MAX_REQUEST_BODY_BYTES = 51 * 1024 * 1024;
@@ -120,6 +121,13 @@ async function start(): Promise<void> {
   });
 
   Logger.success(`Orbit API rodando em http://0.0.0.0:${server.port}`, 'Server');
+  // Só o fato, nunca o valor: é o que separa, no log hospedado,
+  // "a chave não chegou ao serviço" de qualquer falha posterior da
+  // rota alternativa principal de mídia.
+  Logger.info(
+    `Rota alternativa principal de mídia: ${devWorldBRService.hasProviderKey() ? 'configurada' : 'não configurada'}.`,
+    'Server'
+  );
 
   // Aquecimento é opt-in (ORBIT_WARMUP=1), não padrão: medido no
   // binário compilado, o processo ocioso já reside em ~240 MB

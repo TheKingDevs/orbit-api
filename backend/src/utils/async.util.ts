@@ -122,3 +122,77 @@ export function hedgedFirstSuccessful<T>(
       .then(value => succeed(value, true), error => fail(error, true));
   });
 }
+
+/**
+ * Corrida com atraso e cancelamento real do perdedor, para download
+ * de mídia por duas saídas de rede: a principal sai na frente; a
+ * outra só entra se a principal falhar ou passar do atraso (esperar
+ * a principal estourar o prazo inteiro deixava a outra sem orçamento
+ * para baixar e preparar o arquivo — medido no espelho público:
+ * resolver e baixar o áudio leva ~19s, e ele só começava depois de
+ * 15–20s da principal). Quem entrega primeiro cancela a outra na
+ * hora, sem download nem conversão vazando em segundo plano. Se as
+ * duas falharem, o erro é o da segunda (a mensagem final do
+ * recurso), não o da principal.
+ */
+export function hedgedDownload<T>(
+  primary: (signal: AbortSignal) => Promise<T>,
+  secondary: (signal: AbortSignal) => Promise<T>,
+  hedgeMs: number,
+  externalSignal?: AbortSignal
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const controllers = [new AbortController(), new AbortController()];
+    let settled = false;
+    let secondaryStarted = false;
+    const done = [false, false];
+    const errors: unknown[] = [undefined, undefined];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    };
+    const onExternalAbort = () => controllers.forEach(controller => controller.abort());
+    if (externalSignal?.aborted) onExternalAbort();
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    const startSecondary = () => {
+      if (settled || secondaryStarted) return;
+      secondaryStarted = true;
+      if (timer) clearTimeout(timer);
+      Promise.resolve()
+        .then(() => secondary(controllers[1].signal))
+        .then(value => succeed(1, value), error => fail(1, error));
+    };
+    const succeed = (index: number, value: T) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      controllers.forEach((controller, other) => {
+        if (other !== index) controller.abort();
+      });
+      resolve(value);
+    };
+    const fail = (index: number, error: unknown) => {
+      if (settled) return;
+      done[index] = true;
+      errors[index] = error;
+      if (index === 0 && !secondaryStarted) {
+        startSecondary();
+        return;
+      }
+      if (done[0] && done[1]) {
+        settled = true;
+        cleanup();
+        reject(errors[1] ?? errors[0] ?? new Error('Nenhuma operação disponível.'));
+      }
+    };
+
+    timer = setTimeout(startSecondary, Math.max(0, hedgeMs));
+    timer.unref?.();
+    Promise.resolve()
+      .then(() => primary(controllers[0].signal))
+      .then(value => succeed(0, value), error => fail(0, error));
+  });
+}

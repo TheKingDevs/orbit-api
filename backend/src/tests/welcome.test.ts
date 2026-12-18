@@ -37,7 +37,7 @@ describe('publicWelcomeRoute', () => {
     // relevante: é ele que prova de fora qual comportamento a
     // versão servida já traz, sem expor configuração.
     expect(Number.isInteger(data.behavior_version)).toBe(true);
-    expect(data.behavior_version).toBeGreaterThanOrEqual(1);
+    expect(data.behavior_version).toBeGreaterThanOrEqual(2);
   });
 
   test('informa que o avatar do cartão é opcional e tem padrão', async () => {
