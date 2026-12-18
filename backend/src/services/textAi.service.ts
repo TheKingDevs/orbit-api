@@ -134,16 +134,26 @@ function envKey(...names: string[]): string | undefined {
   return undefined;
 }
 
+// Grafias alternativas aceitas para a mesma chave, nome canônico
+// primeiro: se o painel foi preenchido com outra grafia, a chave
+// precisa valer igual, sem depender de renomear a variável.
 function reserveKey(): string | undefined {
-  return envKey('OPENROUTER_APIKEY', 'OPENROUTER_API_KEY');
+  return envKey('OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'OPENROUTERAPIKEY', 'OPENROUTER_KEY');
 }
 
 function keylessAKey(): string | undefined {
-  return envKey('OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY');
+  return envKey(
+    'OVH_AI_ENDPOINTS_ACCESS_TOKEN',
+    'OVH_APIKEY',
+    'OVHAPIKEY',
+    'OVH_ACCESS_TOKEN',
+    'OVH_AI_ENDPOINTS_TOKEN',
+    'OVH_TOKEN'
+  );
 }
 
 function fastReserveKey(): string | undefined {
-  return envKey('GROQ_API_KEY', 'GROQ_APIKEY');
+  return envKey('GROQ_API_KEY', 'GROQ_APIKEY', 'GROQAPIKEY', 'GROQ_KEY', 'GROQ_API_TOKEN');
 }
 
 function textAiDeadlineMs(profile: TextAiProfile): number {

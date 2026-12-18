@@ -3,7 +3,13 @@ import { askTextAi, PROFILE_TIMING, resetTextAiStateForTests } from '@services/t
 import { legacyTextAiRoute } from '@routes/api/ai/texto';
 
 const originalFetch = globalThis.fetch;
-const ENV_KEYS = ['OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'PUBLIC_BASE_URL', 'OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY', 'GROQ_API_KEY', 'GROQ_APIKEY'] as const;
+const ENV_KEYS = [
+  'OPENROUTER_APIKEY', 'OPENROUTER_API_KEY', 'OPENROUTERAPIKEY', 'OPENROUTER_KEY',
+  'PUBLIC_BASE_URL',
+  'OVH_AI_ENDPOINTS_ACCESS_TOKEN', 'OVH_APIKEY', 'OVHAPIKEY', 'OVH_ACCESS_TOKEN',
+  'OVH_AI_ENDPOINTS_TOKEN', 'OVH_TOKEN',
+  'GROQ_API_KEY', 'GROQ_APIKEY', 'GROQAPIKEY', 'GROQ_KEY', 'GROQ_API_TOKEN'
+] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 
 const UNAVAILABLE =
@@ -387,6 +393,59 @@ describe('IA de texto: cadeia sem chave', () => {
   test('raciocínio embutido no conteúdo é removido antes de entregar', async () => {
     mockFetch(async () => chatResponse('<think>pensamento interno</think>Resposta limpa.'));
     expect(await askTextAi('Diga olá')).toBe('Resposta limpa.');
+  });
+
+  // Grafias alternativas da mesma chave: o painel pode ter sido
+  // preenchido com outra grafia e a chave precisa valer igual.
+  test('reserva rápida aceita as grafias alternativas da chave', async () => {
+    for (const alias of ['GROQ_APIKEY', 'GROQAPIKEY', 'GROQ_KEY', 'GROQ_API_TOKEN']) {
+      resetTextAiStateForTests();
+      process.env[alias] = 'chave-alias-teste';
+      const seen = mockFetch(async call =>
+        call.model === 'openai/gpt-oss-20b'
+          ? chatResponse('resposta da reserva rápida')
+          : new Response('indisponível', { status: 503 }));
+      expect(await askTextAi(`Diga olá ${alias}`)).toBe('resposta da reserva rápida');
+      expect(seen[0].model).toBe('openai/gpt-oss-20b');
+      expect(seen[0].authorization).toBe('Bearer chave-alias-teste');
+      delete process.env[alias];
+    }
+  });
+
+  test('nome canônico da reserva rápida vence a grafia alternativa', async () => {
+    process.env.GROQ_API_KEY = 'chave-canonica-teste';
+    process.env.GROQ_KEY = 'chave-alias-teste';
+    const seen = mockFetch(async () => chatResponse('resposta da reserva rápida'));
+    expect(await askTextAi('Diga olá')).toBe('resposta da reserva rápida');
+    expect(seen[0].authorization).toBe('Bearer chave-canonica-teste');
+  });
+
+  test('fonte europeia aceita as grafias alternativas da chave', async () => {
+    for (const alias of ['OVH_APIKEY', 'OVHAPIKEY', 'OVH_ACCESS_TOKEN', 'OVH_AI_ENDPOINTS_TOKEN', 'OVH_TOKEN']) {
+      resetTextAiStateForTests();
+      process.env[alias] = 'chave-alias-teste';
+      const seen = mockFetch(async () => chatResponse('resposta autenticada'));
+      expect(await askTextAi(`Diga olá ${alias}`)).toBe('resposta autenticada');
+      expect(seen[0].model).toBe('Olala-v1.0-mini-7A1B');
+      expect(seen[0].authorization).toBe('Bearer chave-alias-teste');
+      delete process.env[alias];
+    }
+  });
+
+  test('reserva de teto pequeno aceita as grafias alternativas da chave', async () => {
+    for (const alias of ['OPENROUTER_API_KEY', 'OPENROUTERAPIKEY', 'OPENROUTER_KEY']) {
+      resetTextAiStateForTests();
+      process.env[alias] = 'chave-alias-teste';
+      const seen = mockFetch(async call =>
+        call.model === 'openrouter/free'
+          ? chatResponse('resposta da reserva')
+          : new Response('indisponível', { status: 503 }));
+      expect(await askTextAi(`Diga olá ${alias}`)).toBe('resposta da reserva');
+      const reserve = seen[seen.length - 1];
+      expect(reserve.model).toBe('openrouter/free');
+      expect(reserve.authorization).toBe('Bearer chave-alias-teste');
+      delete process.env[alias];
+    }
   });
 });
 

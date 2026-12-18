@@ -28,6 +28,18 @@ describe('publicWelcomeRoute', () => {
     expect(endpoints.download_job_create).toBeUndefined();
   });
 
+  test('expõe o marcador público de comportamento ao lado da versão', async () => {
+    const res = await publicWelcomeRoute();
+    const data = (await res.json()) as { version: string; behavior_version: number };
+    expect(typeof data.version).toBe('string');
+    expect(data.version.length).toBeGreaterThan(0);
+    // Inteiro que só cresce a cada mudança de comportamento
+    // relevante: é ele que prova de fora qual comportamento a
+    // versão servida já traz, sem expor configuração.
+    expect(Number.isInteger(data.behavior_version)).toBe(true);
+    expect(data.behavior_version).toBeGreaterThanOrEqual(1);
+  });
+
   test('informa que o avatar do cartão é opcional e tem padrão', async () => {
     const res = await publicWelcomeRoute();
     const data = (await res.json()) as { endpoints: Record<string, string> };
