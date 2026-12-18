@@ -24,6 +24,23 @@ export type DocPreview =
   | "image-generation"
   | "jobs";
 
+/**
+ * Um tipo dentro de um recurso unificado no menu (ex.: TikTok com
+ * vídeo, áudio e imagens). Cada tipo mantém seu endereço, método,
+ * parâmetros, exemplo e prévia próprios; só a página é uma só.
+ */
+export interface DocVariant {
+  id: string;
+  label: string;
+  description: string;
+  method: string;
+  path: string;
+  params: DocParam[];
+  playground?: DocPlayground;
+  preview?: DocPreview;
+  example?: Record<string, string>;
+}
+
 export interface ApiDoc {
   slug: string[];
   section: string;
@@ -37,6 +54,12 @@ export interface ApiDoc {
   preview?: DocPreview;
   example?: Record<string, string>;
   comingSoon?: boolean;
+  /** Tipos do recurso unificado; ausente em recurso de tipo único. */
+  variants?: DocVariant[];
+  /** Rótulo do seletor de tipo (ex.: "Tipo", "Estilo", "Versão"). */
+  variantLabel?: string;
+  /** Tipo aplicado quando a página resolve uma variante. */
+  variantId?: string;
 }
 
 const APIKEY_PARAM: DocParam = {
@@ -313,17 +336,74 @@ function comingSoon(
   };
 }
 
+function variantFromDoc(id: string, label: string, doc: ApiDoc): DocVariant {
+  return {
+    id,
+    label,
+    description: doc.description,
+    method: doc.method,
+    path: doc.path,
+    params: doc.params,
+    playground: doc.playground,
+    preview: doc.preview,
+    example: doc.example
+  };
+}
+
+interface UnifiedDocOptions {
+  slug: string[];
+  section: string;
+  title: string;
+  description: string;
+  variantLabel: string;
+  variants: DocVariant[];
+}
+
+/**
+ * Recurso unificado: um item de menu com seletor de tipo. Os campos
+ * do topo espelham o primeiro tipo, para quem lê o catálogo sem
+ * resolver a variante continuar vendo um endereço válido.
+ */
+function unifiedDoc(options: UnifiedDocOptions): ApiDoc {
+  const first = options.variants[0];
+  return {
+    slug: options.slug,
+    section: options.section,
+    title: options.title,
+    description: options.description,
+    method: first.method,
+    path: first.path,
+    cost: "1 request",
+    params: first.params,
+    playground: first.playground,
+    preview: first.preview,
+    example: first.example,
+    variants: options.variants,
+    variantLabel: options.variantLabel,
+    variantId: first.id
+  };
+}
+
 export const DOCS: ApiDoc[] = [
-  canvasCardDoc(
-    "welcome",
-    "Bem-vindo",
-    "Cria um cartão de boas-vindas para grupos."
-  ),
-  canvasCardDoc(
-    "goodbye",
-    "Adeus",
-    "Cria um cartão de despedida para grupos."
-  ),
+  unifiedDoc({
+    slug: ["canvas", "cartoes"],
+    section: "Canvas",
+    title: "Cartões",
+    description: "Cria cartões de boas-vindas e despedida para grupos.",
+    variantLabel: "Cartão",
+    variants: [
+      variantFromDoc(
+        "boas-vindas",
+        "Boas-vindas",
+        canvasCardDoc("welcome", "Bem-vindo", "Cria um cartão de boas-vindas para grupos.")
+      ),
+      variantFromDoc(
+        "despedida",
+        "Despedida",
+        canvasCardDoc("goodbye", "Adeus", "Cria um cartão de despedida para grupos.")
+      )
+    ]
+  }),
   {
     slug: ["canvas", "effects"],
     section: "Canvas",
@@ -399,51 +479,55 @@ export const DOCS: ApiDoc[] = [
       }
     ]
   },
-  {
-    slug: ["audio", "transcribe"],
+  unifiedDoc({
+    slug: ["audio", "transcricao"],
     section: "Audio AI",
-    title: "Transcrever",
-    description:
-      "Transcreve um áudio ou vídeo.",
-    method: "POST",
-    path: "/api/transcribe",
-    cost: "1 request",
-    preview: "transcribe",
-    params: [
-      TOKEN_PARAM,
+    title: "Transcrever e resumir",
+    description: "Transcreve um áudio ou vídeo, com resumo se quiser.",
+    variantLabel: "Modo",
+    variants: [
       {
-        name: "language",
-        type: "text",
-        required: false,
-        description: "Idioma do áudio: auto, pt ou en. Padrão: auto."
+        id: "transcrever",
+        label: "Transcrever",
+        description: "Transcreve um áudio ou vídeo.",
+        method: "POST",
+        path: "/api/transcribe",
+        preview: "transcribe",
+        example: { language: "auto" },
+        params: [
+          TOKEN_PARAM,
+          {
+            name: "language",
+            type: "text",
+            required: false,
+            description: "Idioma do áudio: auto, pt ou en. Padrão: auto."
+          },
+          {
+            name: "file",
+            type: "file",
+            required: true,
+            description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)."
+          }
+        ]
       },
       {
-        name: "file",
-        type: "file",
-        required: true,
-        description:
-          "Áudio ou vídeo por upload (até 50 MB e 10 minutos)."
+        id: "resumir",
+        label: "Resumir",
+        description: "Transcreve um áudio ou vídeo e resume o conteúdo.",
+        method: "POST",
+        path: "/api/audio/summarize",
+        preview: "audio-summarize",
+        example: { language: "auto", style: "paragraph", length: "medium" },
+        params: [
+          TOKEN_PARAM,
+          { name: "file", type: "file", required: true, description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)." },
+          { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
+          { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
+          { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
+        ]
       }
     ]
-  },
-  {
-    slug: ["audio", "summarize"],
-    section: "Audio AI",
-    title: "Resumir áudio",
-    description:
-      "Transcreve um áudio ou vídeo e resume o conteúdo.",
-    method: "POST",
-    path: "/api/audio/summarize",
-    cost: "1 request",
-    preview: "audio-summarize",
-    params: [
-      TOKEN_PARAM,
-      { name: "file", type: "file", required: true, description: "Áudio ou vídeo por upload (até 50 MB e 10 minutos)." },
-      { name: "language", type: "text", required: false, description: "Idioma do áudio: auto, pt ou en. Padrão: auto." },
-      { name: "style", type: "text", required: false, description: "Formato: paragraph ou bullets. Padrão: paragraph." },
-      { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
-    ]
-  },
+  }),
   downloadDoc(
     "instagram",
     "instagram",
@@ -492,120 +576,161 @@ export const DOCS: ApiDoc[] = [
       }
     ]
   },
-  downloadDoc(
-    "play-audio",
-    "play_audio",
-    "Play Audio",
-    "Pesquisa uma música pelo nome e baixa o MP3.",
-    [
-      {
-        name: "name",
-        type: "text",
-        required: true,
-        description: "Nome da música (máx. 500 caracteres)."
-      }
-    ],
-    {
-      preview: "media",
-      includeUrl: false,
-      example: { name: "Shape of You" }
-    }
-  ),
-  downloadDoc(
-    "play-video",
-    "play_video",
-    "Play Video",
-    "Pesquisa um vídeo pelo nome e baixa o MP4.",
-    [
-      {
-        name: "name",
-        type: "text",
-        required: true,
-        description: "Nome do vídeo (máx. 500 caracteres)."
-      }
-    ],
-    {
-      preview: "media",
-      includeUrl: false,
-      example: { name: "Vídeo de gatos" }
-    }
-  ),
-  {
-    slug: ["downloads", "ytdl-audio"],
+  unifiedDoc({
+    slug: ["downloads", "play"],
     section: "Downloads",
-    title: "YTDL Áudio",
-    description:
-      "Baixa o áudio de um vídeo do YouTube.",
-    method: "GET",
-    path: "/api/download/ytdl_audio",
-    cost: "1 request",
-    preview: "media",
-    example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
-    params: [
-      TOKEN_PARAM,
+    title: "Play",
+    description: "Pesquisa pelo nome e baixa o áudio ou o vídeo.",
+    variantLabel: "Tipo",
+    variants: [
+      variantFromDoc(
+        "audio",
+        "Áudio",
+        downloadDoc(
+          "play-audio",
+          "play_audio",
+          "Play Audio",
+          "Pesquisa uma música pelo nome e baixa o MP3.",
+          [
+            {
+              name: "name",
+              type: "text",
+              required: true,
+              description: "Nome da música (máx. 500 caracteres)."
+            }
+          ],
+          {
+            preview: "media",
+            includeUrl: false,
+            example: { name: "Shape of You" }
+          }
+        )
+      ),
+      variantFromDoc(
+        "video",
+        "Vídeo",
+        downloadDoc(
+          "play-video",
+          "play_video",
+          "Play Video",
+          "Pesquisa um vídeo pelo nome e baixa o MP4.",
+          [
+            {
+              name: "name",
+              type: "text",
+              required: true,
+              description: "Nome do vídeo (máx. 500 caracteres)."
+            }
+          ],
+          {
+            preview: "media",
+            includeUrl: false,
+            example: { name: "Vídeo de gatos" }
+          }
+        )
+      )
+    ]
+  }),
+  unifiedDoc({
+    slug: ["downloads", "ytdl"],
+    section: "Downloads",
+    title: "YTDL",
+    description: "Baixa o áudio ou o vídeo de um link do YouTube.",
+    variantLabel: "Tipo",
+    variants: [
       {
-        name: "url",
-        type: "link",
-        required: true,
-        description: "URL do vídeo do YouTube."
+        id: "audio",
+        label: "Áudio",
+        description: "Baixa o áudio de um vídeo do YouTube.",
+        method: "GET",
+        path: "/api/download/ytdl_audio",
+        preview: "media",
+        example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
+        params: [
+          TOKEN_PARAM,
+          {
+            name: "url",
+            type: "link",
+            required: true,
+            description: "URL do vídeo do YouTube."
+          }
+        ]
+      },
+      {
+        id: "video",
+        label: "Vídeo",
+        description: "Baixa um vídeo do YouTube em MP4.",
+        method: "GET",
+        path: "/api/download/ytdl_video",
+        preview: "media",
+        example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
+        params: [
+          TOKEN_PARAM,
+          {
+            name: "url",
+            type: "link",
+            required: true,
+            description: "URL do vídeo do YouTube."
+          }
+        ]
       }
     ]
-  },
-  {
-    slug: ["downloads", "ytdl-video"],
+  }),
+  unifiedDoc({
+    slug: ["downloads", "tiktok"],
     section: "Downloads",
-    title: "YTDL Vídeo",
-    description:
-      "Baixa um vídeo do YouTube em MP4.",
-    method: "GET",
-    path: "/api/download/ytdl_video",
-    cost: "1 request",
-    preview: "media",
-    example: { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" },
-    params: [
-      TOKEN_PARAM,
-      {
-        name: "url",
-        type: "link",
-        required: true,
-        description: "URL do vídeo do YouTube."
-      }
+    title: "TikTok",
+    description: "Baixa vídeo, áudio ou as imagens de um post do TikTok.",
+    variantLabel: "Tipo",
+    variants: [
+      variantFromDoc(
+        "video",
+        "Vídeo",
+        downloadDoc(
+          "tiktok-video",
+          "tiktok_video",
+          "TikTok Video",
+          "Baixa um vídeo do TikTok sem marca d'água.",
+          [],
+          {
+            preview: "media",
+            example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
+          }
+        )
+      ),
+      variantFromDoc(
+        "audio",
+        "Áudio",
+        downloadDoc(
+          "tiktok-audio",
+          "tiktok_audio",
+          "TikTok Audio",
+          "Baixa o áudio de um vídeo do TikTok.",
+          [],
+          {
+            preview: "media",
+            example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
+          }
+        )
+      ),
+      variantFromDoc(
+        "imagens",
+        "Imagens",
+        downloadDoc(
+          "tiktok-images",
+          "tiktok_images",
+          "TikTok Imagens",
+          "Baixa todas as imagens de um post do TikTok.",
+          [],
+          {
+            preview: "tiktok-images",
+            method: "GET/POST",
+            example: { url: "https://www.tiktok.com/@pazeamores/photo/7641950797319703815" }
+          }
+        )
+      )
     ]
-  },
-  downloadDoc(
-    "tiktok-audio",
-    "tiktok_audio",
-    "TikTok Audio",
-    "Baixa o áudio de um vídeo do TikTok.",
-    [],
-    {
-      preview: "media",
-      example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
-    }
-  ),
-  downloadDoc(
-    "tiktok-video",
-    "tiktok_video",
-    "TikTok Video",
-    "Baixa um vídeo do TikTok sem marca d'água.",
-    [],
-    {
-      preview: "media",
-      example: { url: "https://vm.tiktok.com/ZSpk6mMKE/" }
-    }
-  ),
-  downloadDoc(
-    "tiktok-images",
-    "tiktok_images",
-    "TikTok Imagens",
-    "Baixa todas as imagens de um post do TikTok.",
-    [],
-    {
-      preview: "tiktok-images",
-      method: "GET/POST",
-      example: { url: "https://www.tiktok.com/@pazeamores/photo/7641950797319703815" }
-    }
-  ),
+  }),
   downloadDoc(
     "facebook",
     "facebook",
@@ -718,38 +843,35 @@ export const DOCS: ApiDoc[] = [
       example: { url: "https://x.com/TheEllenShow/status/440322224407314432", type: "auto" }
     }
   ),
-  ttpDoc(
-    "Stickers",
-    "ttp",
-    "TTP",
-    "Gera um sticker de texto em PNG.",
-    "/api/sticker/ttp",
-    "ttp"
-  ),
-  ttpDoc(
-    "Stickers",
-    "attp",
-    "ATTP",
-    "Gera um sticker animado de texto em GIF.",
-    "/api/sticker/attp",
-    "attp"
-  ),
-  ttpDoc(
-    "Stickers",
-    "brat",
-    "Brat",
-    "Gera um sticker de texto no estilo brat.",
-    "/api/sticker/brat",
-    "brat"
-  ),
-  ttpDoc(
-    "Stickers",
-    "abrat",
-    "Abrat",
-    "Gera um sticker animado no estilo brat.",
-    "/api/sticker/abrat",
-    "abrat"
-  ),
+  unifiedDoc({
+    slug: ["stickers", "gerar"],
+    section: "Stickers",
+    title: "Stickers",
+    description: "Gera um sticker de texto, parado ou animado.",
+    variantLabel: "Estilo",
+    variants: [
+      variantFromDoc(
+        "ttp",
+        "TTP",
+        ttpDoc("Stickers", "ttp", "TTP", "Gera um sticker de texto em PNG.", "/api/sticker/ttp", "ttp")
+      ),
+      variantFromDoc(
+        "attp",
+        "ATTP",
+        ttpDoc("Stickers", "attp", "ATTP", "Gera um sticker animado de texto em GIF.", "/api/sticker/attp", "attp")
+      ),
+      variantFromDoc(
+        "brat",
+        "Brat",
+        ttpDoc("Stickers", "brat", "Brat", "Gera um sticker de texto no estilo brat.", "/api/sticker/brat", "brat")
+      ),
+      variantFromDoc(
+        "abrat",
+        "Abrat",
+        ttpDoc("Stickers", "abrat", "Abrat", "Gera um sticker animado no estilo brat.", "/api/sticker/abrat", "abrat")
+      )
+    ]
+  }),
   {
     slug: ["utilitarios", "to-gif"],
     section: "Utilitários",
@@ -922,47 +1044,51 @@ export const DOCS: ApiDoc[] = [
       { name: "length", type: "text", required: false, description: "Tamanho: short, medium ou detailed. Padrão: medium." }
     ]
   },
-  {
-    slug: ["pesquisa", "youtube_search"],
+  unifiedDoc({
+    slug: ["pesquisa", "youtube"],
     section: "Pesquisa",
     title: "YouTube Search",
-    description:
-      "Pesquisa vídeos no YouTube.",
-    method: "GET/POST",
-    path: "/api/search/youtube",
-    cost: "1 request",
-    preview: "youtube",
-    params: [
-      TOKEN_PARAM,
+    description: "Pesquisa vídeos no YouTube.",
+    variantLabel: "Versão",
+    variants: [
       {
-        name: "query",
-        type: "text",
-        required: true,
-        description: "Termo de pesquisa."
+        id: "v1",
+        label: "v1",
+        description: "Pesquisa vídeos no YouTube, com os campos em português.",
+        method: "GET/POST",
+        path: "/api/search/youtube",
+        preview: "youtube",
+        example: { query: "gatos fofos" },
+        params: [
+          TOKEN_PARAM,
+          {
+            name: "query",
+            type: "text",
+            required: true,
+            description: "Termo de pesquisa."
+          }
+        ]
+      },
+      {
+        id: "v2",
+        label: "v2",
+        description: "Pesquisa vídeos no YouTube, com os campos em inglês.",
+        method: "GET/POST",
+        path: "/api/search/youtube/v2",
+        preview: "youtube",
+        example: { query: "gatos fofos" },
+        params: [
+          TOKEN_PARAM,
+          {
+            name: "query",
+            type: "text",
+            required: true,
+            description: "Termo de pesquisa."
+          }
+        ]
       }
     ]
-  },
-  {
-    slug: ["pesquisa", "youtube-v2"],
-    section: "Pesquisa",
-    title: "YouTube Search v2",
-    description:
-      "Pesquisa vídeos no YouTube, com os campos em inglês.",
-    method: "GET/POST",
-    path: "/api/search/youtube/v2",
-    cost: "1 request",
-    preview: "youtube",
-    example: { query: "gatos fofos" },
-    params: [
-      TOKEN_PARAM,
-      {
-        name: "query",
-        type: "text",
-        required: true,
-        description: "Termo de pesquisa."
-      }
-    ]
-  },
+  }),
   {
     slug: ["ferramentas", "shazam"],
     section: "Ferramentas",
@@ -1009,14 +1135,75 @@ export const DOCS: ApiDoc[] = [
   )
 ];
 
-export function findDoc(slug: string[]): ApiDoc | undefined {
+/**
+ * Endereços antigos de recursos que viraram um item só no menu.
+ * O link antigo continua abrindo a página, já no tipo certo.
+ */
+const DOC_ALIASES: Record<string, { slug: string[]; variantId: string }> = {
+  "canvas/welcome": { slug: ["canvas", "cartoes"], variantId: "boas-vindas" },
+  "canvas/goodbye": { slug: ["canvas", "cartoes"], variantId: "despedida" },
+  "audio/transcribe": { slug: ["audio", "transcricao"], variantId: "transcrever" },
+  "audio/summarize": { slug: ["audio", "transcricao"], variantId: "resumir" },
+  "downloads/play-audio": { slug: ["downloads", "play"], variantId: "audio" },
+  "downloads/play-video": { slug: ["downloads", "play"], variantId: "video" },
+  "downloads/ytdl-audio": { slug: ["downloads", "ytdl"], variantId: "audio" },
+  "downloads/ytdl-video": { slug: ["downloads", "ytdl"], variantId: "video" },
+  "downloads/tiktok-video": { slug: ["downloads", "tiktok"], variantId: "video" },
+  "downloads/tiktok-audio": { slug: ["downloads", "tiktok"], variantId: "audio" },
+  "downloads/tiktok-images": { slug: ["downloads", "tiktok"], variantId: "imagens" },
+  "stickers/ttp": { slug: ["stickers", "gerar"], variantId: "ttp" },
+  "stickers/attp": { slug: ["stickers", "gerar"], variantId: "attp" },
+  "stickers/brat": { slug: ["stickers", "gerar"], variantId: "brat" },
+  "stickers/abrat": { slug: ["stickers", "gerar"], variantId: "abrat" },
+  "pesquisa/youtube_search": { slug: ["pesquisa", "youtube"], variantId: "v1" },
+  "pesquisa/youtube-v2": { slug: ["pesquisa", "youtube"], variantId: "v2" }
+};
+
+export interface ResolvedDoc {
+  doc: ApiDoc;
+  variantId?: string;
+}
+
+/** Resolve o endereço da página, incluindo os endereços antigos. */
+export function resolveDoc(slug: string[]): ResolvedDoc | undefined {
   const key = slug.join("/");
+  const alias = DOC_ALIASES[key];
+  const target = alias ? alias.slug.join("/") : key;
+  const doc = DOCS.find((entry) => entry.slug.join("/") === target);
 
-  if (key === "pesquisa/youtube") {
-    return DOCS.find((doc) => doc.slug.join("/") === "pesquisa/youtube_search");
-  }
+  if (!doc) return undefined;
+  return { doc, variantId: alias?.variantId };
+}
 
-  return DOCS.find((doc) => doc.slug.join("/") === key);
+export function findDoc(slug: string[]): ApiDoc | undefined {
+  return resolveDoc(slug)?.doc;
+}
+
+/** Tipo válido do recurso, ou o primeiro quando o pedido não existe. */
+export function docVariant(doc: ApiDoc, variantId?: string): DocVariant | undefined {
+  if (!doc.variants?.length) return undefined;
+  return doc.variants.find((variant) => variant.id === variantId) ?? doc.variants[0];
+}
+
+/**
+ * Página com o tipo aplicado: endereço, método, parâmetros, exemplo
+ * e prévia passam a ser os do tipo escolhido. O título e o endereço
+ * da página continuam os do recurso unificado.
+ */
+export function effectiveDoc(doc: ApiDoc, variantId?: string): ApiDoc {
+  const variant = docVariant(doc, variantId);
+  if (!variant) return doc;
+  return {
+    ...doc,
+    description: variant.description,
+    method: variant.method,
+    path: variant.path,
+    params: variant.params,
+    playground: variant.playground,
+    preview: variant.preview,
+    example: variant.example,
+    variantId: variant.id
+  };
 }
 
 export function slugHref(slug: string[]): string {

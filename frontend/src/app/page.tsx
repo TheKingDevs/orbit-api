@@ -52,7 +52,7 @@ const FEATURES: Feature[] = [
     title: "Canvas",
     description:
       "Cartões de boas-vindas e despedida e efeitos de imagem.",
-    href: "/app/doc/canvas/welcome",
+    href: "/app/doc/canvas/cartoes",
     tone: "border-purple-300/20 bg-purple-300/10 text-purple-200",
   },
   {
@@ -60,7 +60,7 @@ const FEATURES: Feature[] = [
     title: "Stickers",
     description:
       "TTP, ATTP, Brat e Abrat personalizáveis.",
-    href: "/app/doc/stickers/brat",
+    href: "/app/doc/stickers/gerar?tipo=brat",
     tone: "border-violet-300/20 bg-violet-300/10 text-violet-200",
   },
   {
@@ -113,10 +113,15 @@ const BENEFITS: {
 ];
 
 const activeDocs = DOCS.filter((d) => !d.comingSoon);
+// Recurso unificado no menu continua com um endereço por tipo.
+const endpointCount = activeDocs.reduce(
+  (total, doc) => total + (doc.variants?.length ?? 1),
+  0
+);
 const categoriesCount = new Set(activeDocs.map((d) => d.section)).size;
 
 const STATS = [
-  { value: String(activeDocs.length), label: "endpoints disponíveis" },
+  { value: String(endpointCount), label: "endpoints disponíveis" },
   { value: String(categoriesCount), label: "categorias de API" },
   { value: "100", label: "requisições grátis por dia" },
   { value: "1", label: "chave para tudo" },
@@ -641,7 +646,7 @@ export default function Home() {
 
                   <div className="flex flex-col gap-3">
                     <Link
-                      href="/app/doc/canvas/welcome"
+                      href="/app/doc/canvas/cartoes"
                       className="text-xs text-zinc-500 transition hover:text-violet-300"
                     >
                       Documentação
