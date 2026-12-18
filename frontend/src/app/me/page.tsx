@@ -82,10 +82,30 @@ interface SummaryCardProps {
   icon: IconName;
   label: string;
   value: string;
-  detail: string;
+  detail?: string;
+  progressPercent?: number;
 }
 
-function SummaryCard({ icon, label, value, detail }: SummaryCardProps) {
+function SummaryCard({ icon, label, value, detail, progressPercent }: SummaryCardProps) {
+  if (progressPercent !== undefined) {
+    return (
+      <div className="rounded-2xl border border-white/[0.07] bg-[#151517] p-4">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-zinc-500">
+            <Icon name={icon} className="h-4 w-4 shrink-0 text-violet-300" />
+            <span className="truncate">{label}</span>
+          </span>
+          <span className="shrink-0 text-sm font-semibold tabular-nums text-white">{value}</span>
+        </div>
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-violet-500 to-violet-300 transition-[width] duration-500"
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="rounded-2xl border border-white/[0.07] bg-[#151517] p-4">
       <div className="flex items-center gap-2 text-xs font-medium text-zinc-500">
@@ -93,7 +113,7 @@ function SummaryCard({ icon, label, value, detail }: SummaryCardProps) {
         {label}
       </div>
       <p className="mt-3 truncate text-xl font-semibold text-white">{value}</p>
-      <p className="mt-1 text-[11px] text-zinc-500">{detail}</p>
+      {detail ? <p className="mt-1 text-[11px] text-zinc-500">{detail}</p> : null}
     </div>
   );
 }
@@ -376,8 +396,6 @@ function AccountContent() {
   );
   const limit = summary?.limit ?? user?.limit ?? null;
   const credits = summary?.requestCredits ?? user?.requestCredits ?? 0;
-  const dailyQuotaUsed = summary?.dailyQuotaUsed ?? user?.dailyQuotaUsed;
-  const creditExpiresAt = summary?.creditExpiresAt ?? user?.creditExpiresAt ?? null;
   const remaining =
     summary?.remainingRequests ?? user?.remainingRequests ??
     (limit === null
@@ -385,12 +403,23 @@ function AccountContent() {
       : plan === 'basic'
         ? credits
         : Math.max(0, limit - used) + credits);
+  const quotaTotal = limit === null ? null : limit + credits;
+  const quotaUsed =
+    quotaTotal === null
+      ? 0
+      : Math.min(quotaTotal, Math.max(0, quotaTotal - (remaining ?? quotaTotal)));
   const requestsLabel =
     limit === null
       ? 'Ilimitado'
       : plan === 'basic'
         ? `${(remaining ?? 0).toLocaleString('pt-BR')} restantes`
-        : `${remaining ?? 0}/${limit + credits}`;
+        : `${quotaUsed.toLocaleString('pt-BR')}/${quotaTotal?.toLocaleString('pt-BR')}`;
+  const usagePercent =
+    plan === 'basic'
+      ? Math.min(100, Math.round(((remaining ?? 0) / 1500) * 100))
+      : quotaTotal && quotaTotal > 0
+        ? Math.min(100, Math.round((quotaUsed / quotaTotal) * 100))
+        : 0;
   const displayName = user?.name?.trim() || user?.email?.split('@')[0] || 'Usuário';
   const initial = displayName.slice(0, 1).toUpperCase();
   const daily = data?.usage.daily ?? [];
@@ -474,17 +503,9 @@ function AccountContent() {
         />
         <SummaryCard
           icon="key"
-          label={plan === 'basic' ? 'Saldo de requests' : 'Restantes hoje'}
+          label={plan === 'basic' ? 'Saldo de requests' : 'Requests hoje'}
           value={requestsLabel}
-          detail={
-            limit === null
-              ? credits > 0
-                ? `Sem limite; ${credits.toLocaleString('pt-BR')} de saldo pago preservado`
-                : 'Sem limite mensal'
-              : plan === 'basic'
-                ? `Saldo acumulativo${creditExpiresAt ? ` válido até ${new Date(creditExpiresAt).toLocaleDateString('pt-BR')}` : ''}; ${used} requests no mês`
-                : `${used} usados hoje${dailyQuotaUsed !== undefined ? `; ${dailyQuotaUsed} consumiram a cota de ${limit}${used > dailyQuotaUsed ? ' (repetição em cache não consome cota)' : ''}` : ` de ${limit}`}${credits > 0 ? `; inclui ${credits.toLocaleString('pt-BR')} de saldo pago` : ''}`
-          }
+          progressPercent={limit === null ? 0 : usagePercent}
         />
         <SummaryCard
           icon="user"

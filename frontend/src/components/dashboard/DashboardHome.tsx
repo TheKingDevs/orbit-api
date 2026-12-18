@@ -69,7 +69,6 @@ export default function DashboardHome({
   limitPeriod,
   planExpiresAt: sessionPlanExpiresAt,
   requestCredits,
-  creditExpiresAt,
   remainingRequests: sessionRemainingRequests
 }: DashboardHomeProps) {
   const currentTimestamp = useCurrentTimestamp();
@@ -92,12 +91,17 @@ export default function DashboardHome({
         ? credits
         : Math.max(0, requestLimit - usedRequests) + credits);
   const label = planLabel(currentPlan);
+  const quotaTotal = requestLimit === null ? null : requestLimit + credits;
+  const quotaUsed =
+    quotaTotal === null
+      ? 0
+      : Math.min(quotaTotal, Math.max(0, quotaTotal - (remainingRequests ?? quotaTotal)));
   const requestsLabel =
     requestLimit === null
       ? "Ilimitado"
       : currentPlan === "basic"
         ? `${(remainingRequests ?? 0).toLocaleString("pt-BR")} restantes`
-        : `${remainingRequests ?? 0}/${requestLimit + credits}`;
+        : `${quotaUsed.toLocaleString("pt-BR")}/${quotaTotal?.toLocaleString("pt-BR")}`;
   const usagePercent =
     currentPlan === "basic"
       ? Math.min(100, Math.round(((remainingRequests ?? 0) / 1500) * 100))
@@ -190,8 +194,8 @@ export default function DashboardHome({
                   {currentPlan === "basic"
                     ? "Saldo de requests"
                     : limitPeriod === "month"
-                      ? "Restantes"
-                      : "Restantes hoje"}
+                      ? "Requests no mês"
+                      : "Requests hoje"}
                 </dt>
                 <dd className="text-sm font-semibold text-white">{requestsLabel}</dd>
               </div>
@@ -203,33 +207,6 @@ export default function DashboardHome({
                   />
                 </div>
               ) : null}
-              {currentPlan === "basic" ? (
-                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-                  O saldo acumula na renovação: o que sobra soma aos 1.500 do novo ciclo.
-                  {creditExpiresAt
-                    ? ` Válido até ${planDateFormatter.format(new Date(creditExpiresAt))}.`
-                    : ""}
-                </p>
-              ) : (
-                <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-                  {(dailyRequests ?? 0).toLocaleString("pt-BR")} usados hoje
-                  {dailyQuotaUsed !== undefined
-                    ? `; ${dailyQuotaUsed} consumiram a cota diária${
-                        (dailyRequests ?? 0) > dailyQuotaUsed
-                          ? " (repetição em cache não consome cota)"
-                          : ""
-                      }`
-                    : ""}
-                  {credits > 0
-                    ? `. Inclui ${credits.toLocaleString("pt-BR")} de saldo pago preservado${
-                        creditExpiresAt
-                          ? `, válido até ${planDateFormatter.format(new Date(creditExpiresAt))}`
-                          : ""
-                      }`
-                    : ""}
-                  .
-                </p>
-              )}
             </div>
 
             <div className="flex items-center justify-between gap-3">
