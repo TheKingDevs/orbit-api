@@ -7,6 +7,11 @@ import { Icon } from "@components/dashboard/icons";
 import type { ApiDoc, DocPreview } from "@lib/docs";
 import JobsPlayground, { JobRunner } from "@components/docs/JobPlayground";
 import { classifyJobResult, jobOfferForDoc, type JobView } from "@lib/jobs";
+import {
+  nextRunnerKey,
+  rememberExampleValues,
+  usePreviewState
+} from "@lib/previewState";
 
 const SHAZAM_SAMPLE =
   "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/57/a5/85/57a585aa-f1bc-7619-881b-f8a04a5541d5/mzaf_6906185026678279401.plus.aac.p.m4a";
@@ -1488,6 +1493,35 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+interface PreviewRunState {
+  values: Record<string, string>;
+  selectedFile: File | null;
+  result: unknown;
+  error: string | null;
+  loading: boolean;
+  // Estado real do trabalho de geração de imagem (sem progresso
+  // inventado): só status, posição real na fila e o instante do
+  // envio, do qual os segundos decorridos são calculados.
+  jobInfo: { status: string; queuePosition: number | null } | null;
+  jobStartedAt: number | null;
+  errorStatus: number | null;
+  offerRunner: { key: string; payload: Record<string, unknown> } | null;
+}
+
+/**
+ * Controle da consulta de estado da geração de imagem, fora do
+ * estado exibido: cancelar precisa alcançar a consulta mesmo depois
+ * de sair da página e voltar.
+ */
+const imageJobControls = new Map<
+  string,
+  { controller: AbortController; jobId: string | null }
+>();
+
+export function previewStateKey(doc: ApiDoc): string {
+  return `preview:${doc.slug.join("/")}:${doc.variantId ?? ""}`;
+}
+
 export default function ApiPreview({
   doc,
   preview,
@@ -1499,54 +1533,103 @@ export default function ApiPreview({
   onValuesChange?: (values: Record<string, string>) => void;
 }) {
   const fields = fieldsFor(doc, preview);
-  const [values, setValues] = useState<Record<string, string>>(() => defaultsFor(doc, preview));
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [result, setResult] = useState<unknown>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  // Estado real do trabalho de geração de imagem (sem progresso inventado):
-  // só status, posição real na fila e segundos decorridos desde o envio.
-  const [jobInfo, setJobInfo] = useState<{ status: string; queuePosition: number | null } | null>(null);
-  const [jobElapsedSec, setJobElapsedSec] = useState(0);
-  const [errorStatus, setErrorStatus] = useState<number | null>(null);
-  const [offerRunner, setOfferRunner] = useState<{
-    key: number;
-    payload: Record<string, unknown>;
-  } | null>(null);
-  const offerKeyRef = useRef(0);
-  const pollAbortRef = useRef<AbortController | null>(null);
-  const jobIdRef = useRef<string | null>(null);
+  // Formulário, execução e resultado moram no registro da prévia,
+  // não no componente: navegar para outra página do painel e voltar
+  // mostra tudo como foi deixado, e a execução em andamento continua
+  // e entrega o resultado aqui.
+  const stateKey = previewStateKey(doc);
+  const [state, update] = usePreviewState<PreviewRunState>(stateKey, () => ({
+    values: defaultsFor(doc, preview),
+    selectedFile: null,
+    result: null,
+    error: null,
+    loading: false,
+    jobInfo: null,
+    jobStartedAt: null,
+    errorStatus: null,
+    offerRunner: null
+  }));
+  const {
+    values,
+    selectedFile,
+    result,
+    error,
+    loading,
+    jobInfo,
+    errorStatus,
+    offerRunner
+  } = state;
+  const setValues = (
+    next:
+      | Record<string, string>
+      | ((current: Record<string, string>) => Record<string, string>)
+  ) =>
+    update((current) => ({
+      values: typeof next === "function" ? next(current.values) : next
+    }));
+  const setSelectedFile = (file: File | null) => update({ selectedFile: file });
 
-  // Ao desmontar, interrompe o polling.
+  // Segundos decorridos da geração, recalculados do envio: voltar
+  // para a página mostra o tempo real, não um contador reiniciado.
+  const [jobElapsedSec, setJobElapsedSec] = useState(0);
+  const jobStartedAt = state.jobStartedAt;
   useEffect(() => {
-    return () => {
-      pollAbortRef.current?.abort();
-    };
-  }, []);
+    const tick = () =>
+      setJobElapsedSec(
+        jobStartedAt === null
+          ? 0
+          : Math.max(0, Math.floor((Date.now() - jobStartedAt) / 1000))
+      );
+    tick();
+    if (!loading || jobStartedAt === null) return;
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [loading, jobStartedAt]);
+
+  // Escrita no registro da prévia: vale com a tela montada ou não,
+  // então a execução termina e o resultado espera aqui mesmo que a
+  // pessoa navegue para outra página no meio.
+  const setResult = (result: unknown) => update({ result });
+  const setError = (error: string | null) => update({ error });
+  const setLoading = (loading: boolean) => update({ loading });
+  const setErrorStatus = (errorStatus: number | null) => update({ errorStatus });
+  const setJobInfo = (jobInfo: PreviewRunState["jobInfo"]) => update({ jobInfo });
+  const setOfferRunner = (offerRunner: PreviewRunState["offerRunner"]) =>
+    update({ offerRunner });
 
   const onValuesChangeRef = useRef(onValuesChange);
   useEffect(() => {
     onValuesChangeRef.current = onValuesChange;
   });
   useEffect(() => {
+    // Na página de trabalhos quem reporta os campos é o playground
+    // de trabalhos; reportar daqui sobrescreveria com o catálogo.
+    if (preview === "jobs") return;
+    rememberExampleValues(stateKey, values);
     onValuesChangeRef.current?.(values);
-  }, [values]);
+  }, [values, preview, stateKey]);
 
   async function cancelImageJob(): Promise<void> {
-    const jobId = jobIdRef.current;
-    if (!jobId) return;
+    const control = imageJobControls.get(stateKey);
+    if (!control?.jobId) return;
     try {
-      await apiFetch(`/api/jobs/${jobId}`, { method: "DELETE" });
+      await apiFetch(`/api/jobs/${control.jobId}`, { method: "DELETE" });
     } catch {
-      // O abort abaixo encerra o polling; se o cancelamento falhar no
-      // servidor, o status real aparece na próxima consulta.
+      // O abort abaixo encerra a consulta; se o cancelamento falhar
+      // no servidor, o status real aparece na próxima consulta.
     }
-    pollAbortRef.current?.abort();
+    control.controller.abort();
     setError("Geração cancelada.");
   }
 
   if (preview === "jobs") {
-    return <JobsPlayground renderResult={renderJobResult} onValuesChange={onValuesChange} />;
+    return (
+      <JobsPlayground
+        stateKey={stateKey}
+        renderResult={renderJobResult}
+        onValuesChange={onValuesChange}
+      />
+    );
   }
 
   // Play, Spotify e YTDL: a origem recusa este servidor com frequência.
@@ -1556,8 +1639,7 @@ export default function ApiPreview({
 
   function sendAsJob(): void {
     if (!jobOffer) return;
-    offerKeyRef.current += 1;
-    setOfferRunner({ key: offerKeyRef.current, payload: jobOffer.payload });
+    setOfferRunner({ key: nextRunnerKey(stateKey), payload: jobOffer.payload });
     setError(null);
     setErrorStatus(null);
     setResult(null);
@@ -1574,6 +1656,9 @@ export default function ApiPreview({
 
   async function runPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Já executando (inclusive execução retomada ao voltar para a
+    // página): enviar de novo consumiria outro request à toa.
+    if (loading) return;
 
     if (preview === "image-generation") {
       // Geração por trabalhos: envia, recebe 202 na hora e consulta o
@@ -1581,17 +1666,15 @@ export default function ApiPreview({
       // Nenhum texto aqui inventa tempo ou progresso: só o estado real,
       // a posição real na fila e os segundos decorridos desde o envio.
       const controller = new AbortController();
-      pollAbortRef.current = controller;
-      setLoading(true);
-      setError(null);
-      setResult(null);
-      setJobInfo(null);
-      setJobElapsedSec(0);
-      const submittedAt = Date.now();
-      const elapsedTimer = window.setInterval(
-        () => setJobElapsedSec(Math.floor((Date.now() - submittedAt) / 1000)),
-        1000
-      );
+      const control = { controller, jobId: null as string | null };
+      imageJobControls.set(stateKey, control);
+      update({
+        loading: true,
+        error: null,
+        result: null,
+        jobInfo: null,
+        jobStartedAt: Date.now()
+      });
       try {
         const body: Record<string, unknown> = { type: "image", prompt: values.prompt?.trim() };
         for (const name of ["width", "height", "seed"]) {
@@ -1606,7 +1689,7 @@ export default function ApiPreview({
           signal: controller.signal
         });
         const jobId = submitted.job.id;
-        jobIdRef.current = jobId;
+        control.jobId = jobId;
         setJobInfo({ status: submitted.job.status, queuePosition: submitted.job.queuePosition });
         for (;;) {
           await abortableSleep(2000, controller.signal);
@@ -1643,10 +1726,10 @@ export default function ApiPreview({
           );
         }
       } finally {
-        window.clearInterval(elapsedTimer);
-        setLoading(false);
-        pollAbortRef.current = null;
-        jobIdRef.current = null;
+        update({ loading: false, jobStartedAt: null });
+        if (imageJobControls.get(stateKey) === control) {
+          imageJobControls.delete(stateKey);
+        }
       }
       return;
     }
@@ -2047,6 +2130,7 @@ export default function ApiPreview({
         <div className="mt-4">
           <JobRunner
             key={offerRunner.key}
+            storeKey={offerRunner.key}
             payload={offerRunner.payload}
             renderResult={renderJobResult}
           />

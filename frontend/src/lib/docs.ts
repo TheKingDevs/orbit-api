@@ -266,6 +266,8 @@ function ttpDoc(
 interface DownloadDocOptions {
   preview?: DocPreview;
   includeUrl?: boolean;
+  /** Falso quando outro campo substitui o link (ex.: nome da música). */
+  urlRequired?: boolean;
   example?: Record<string, string>;
   method?: string;
 }
@@ -276,7 +278,7 @@ function downloadDoc(
   title: string,
   description: string,
   extra: DocParam[] = [],
-  { preview, includeUrl = true, example, method = "GET" }: DownloadDocOptions = {}
+  { preview, includeUrl = true, urlRequired = true, example, method = "GET" }: DownloadDocOptions = {}
 ): ApiDoc {
   return {
     slug: ["downloads", slug],
@@ -295,7 +297,7 @@ function downloadDoc(
             {
               name: "url",
               type: "link" as const,
-              required: true,
+              required: urlRequired,
               description: "URL do conteúdo."
             }
           ]
@@ -755,6 +757,8 @@ export const DOCS: ApiDoc[] = [
     {
       preview: "media",
       method: "GET/POST",
+      // Link ou nome: um dos dois basta, nenhum é obrigatório sozinho.
+      urlRequired: false,
       example: { url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" }
     }
   ),

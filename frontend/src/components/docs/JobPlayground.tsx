@@ -4,6 +4,12 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { apiFetch, ApiError } from "@lib/auth/http";
 import { Icon } from "@components/dashboard/icons";
 import {
+  nextRunnerKey,
+  previewEntry,
+  rememberExampleValues,
+  usePreviewState
+} from "@lib/previewState";
+import {
   buildDownloadJobPayload,
   buildImageJobPayload,
   isTerminalJobStatus,
@@ -57,6 +63,12 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 export type JobResultRenderer = (job: JobView) => ReactNode;
 
 interface JobRunnerProps {
+  /**
+   * Identidade deste acompanhamento no registro da prévia. É ela que
+   * faz sair da página e voltar mostrar o mesmo trabalho, sem criar
+   * outro (criar consome request).
+   */
+  storeKey: string;
   /** Corpo de criação (JSON ou upload). Ausente quando só acompanha um trabalho existente. */
   payload?: Record<string, unknown> | FormData;
   /** Trabalho existente para acompanhar, sem criar (não consome cota). */
@@ -66,32 +78,72 @@ interface JobRunnerProps {
   onSettled?: (job: JobView) => void;
 }
 
+interface JobRunnerState {
+  job: JobView | null;
+  error: string | null;
+  cancelling: boolean;
+  startedAt: number;
+  /** Criação/consulta já disparada: remontar nunca dispara de novo. */
+  started: boolean;
+  settled: boolean;
+}
+
+/** Controles fora do estado exibido, alcançáveis após navegar e voltar. */
+const runnerControls = new Map<
+  string,
+  {
+    controller: AbortController | null;
+    onCreated?: (job: JobView) => void;
+    onSettled?: (job: JobView) => void;
+  }
+>();
+
+function runnerControl(storeKey: string) {
+  let control = runnerControls.get(storeKey);
+  if (!control) {
+    control = { controller: null };
+    runnerControls.set(storeKey, control);
+  }
+  return control;
+}
+
 /**
  * Cria (ou acompanha) um trabalho e consulta o estado real até terminar.
- * Sair da tela interrompe só a consulta; o trabalho continua no servidor
- * e pode ser retomado pela lista.
+ * O acompanhamento mora no registro da prévia: sair da página não
+ * interrompe a consulta nem perde o desfecho, e voltar mostra o mesmo
+ * trabalho — nunca cria outro. O painel de trabalhos no layout segue
+ * mostrando o andamento em qualquer página.
  */
-export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }: JobRunnerProps) {
-  const [job, setJob] = useState<JobView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [cancelling, setCancelling] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const settledRef = useRef(false);
-  const callbacksRef = useRef({ onCreated, onSettled });
+export function JobRunner({ storeKey, payload, jobId, renderResult, onCreated, onSettled }: JobRunnerProps) {
+  const entry = previewEntry<JobRunnerState>(`job-runner:${storeKey}`, () => ({
+    job: null,
+    error: null,
+    cancelling: false,
+    startedAt: 0,
+    started: false,
+    settled: false
+  }));
+  const [state, update] = usePreviewState<JobRunnerState>(
+    `job-runner:${storeKey}`,
+    () => entry.get()
+  );
+  const { job, error, cancelling } = state;
+  const setJob = (job: JobView | null) => update({ job });
+  const setError = (error: string | null) => update({ error });
+
   useEffect(() => {
-    callbacksRef.current = { onCreated, onSettled };
+    const control = runnerControl(storeKey);
+    control.onCreated = onCreated;
+    control.onSettled = onSettled;
   });
 
   useEffect(() => {
+    if (entry.get().started) return;
+    update({ started: true, startedAt: Date.now() });
+    const control = runnerControl(storeKey);
     const controller = new AbortController();
-    abortRef.current = controller;
-    settledRef.current = false;
-    const startedAt = Date.now();
-    const elapsedTimer = window.setInterval(
-      () => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)),
-      1000
-    );
+    control.controller = controller;
+    const startedAt = entry.get().startedAt;
 
     async function run(): Promise<void> {
       let current: JobView;
@@ -107,7 +159,7 @@ export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }
           signal: controller.signal
         });
         current = submitted.job;
-        callbacksRef.current.onCreated?.(current);
+        control.onCreated?.(current);
       } else if (jobId) {
         const data = await apiFetch<{ job: JobView }>(`/api/jobs/${jobId}`, {
           signal: controller.signal
@@ -135,9 +187,9 @@ export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }
           // Falha passageira de consulta: tenta de novo no próximo ciclo.
         }
       }
-      if (!settledRef.current) {
-        settledRef.current = true;
-        callbacksRef.current.onSettled?.(current);
+      if (!entry.get().settled) {
+        update({ settled: true });
+        control.onSettled?.(current);
       }
     }
 
@@ -146,33 +198,45 @@ export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }
         setError(errorMessage(runError, "Não foi possível acompanhar o trabalho."));
       }
     });
-
-    return () => {
-      window.clearInterval(elapsedTimer);
-      controller.abort();
-      abortRef.current = null;
-    };
-    // O corpo/id definem este acompanhamento; remontar cria outro.
+    // A chave do registro define este acompanhamento; remontar retoma
+    // o mesmo, sem disparar criação nem consulta novas.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId]);
+  }, [storeKey]);
+
+  // Segundos decorridos calculados do envio, com tique só enquanto
+  // a tela está montada e o trabalho ativo. Voltar para a página
+  // recalcula do instante do envio, sem reiniciar o contador.
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const activeJob = job !== null && !isTerminalJobStatus(job.status);
+  const startedAt = state.startedAt;
+  useEffect(() => {
+    const tick = () =>
+      setElapsedSec(
+        startedAt > 0 ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+      );
+    tick();
+    if (!activeJob) return;
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeJob, startedAt]);
 
   async function cancel(): Promise<void> {
     if (!job || cancelling) return;
-    setCancelling(true);
+    update({ cancelling: true });
     try {
       const data = await apiFetch<{ job: JobView }>(`/api/jobs/${job.id}`, {
         method: "DELETE"
       });
       setJob(data.job);
-      if (!settledRef.current) {
-        settledRef.current = true;
-        callbacksRef.current.onSettled?.(data.job);
+      if (!entry.get().settled) {
+        update({ settled: true });
+        runnerControl(storeKey).onSettled?.(data.job);
       }
-      abortRef.current?.abort();
+      runnerControl(storeKey).controller?.abort();
     } catch (cancelError) {
       setError(errorMessage(cancelError, "Não foi possível cancelar o trabalho."));
     } finally {
-      setCancelling(false);
+      update({ cancelling: false });
     }
   }
 
@@ -278,42 +342,79 @@ const MEDIA_TYPE_LABELS: Record<string, string> = {
   gif: "GIF"
 };
 
+interface JobsPlaygroundState {
+  kind: JobKind;
+  image: { prompt: string; width: string; height: string; seed: string; model: string };
+  download: {
+    platform: string;
+    variant: string;
+    url: string;
+    name: string;
+    mediaType: string;
+    quality: string;
+  };
+  audio: { language: string; style: string; length: string };
+  audioFile: File | null;
+  formError: string | null;
+  runner: {
+    key: string;
+    payload?: Record<string, unknown> | FormData;
+    jobId?: string;
+  } | null;
+}
+
 export default function JobsPlayground({
+  stateKey,
   renderResult,
   onValuesChange
 }: {
+  /** Chave do registro da prévia desta página. */
+  stateKey: string;
   renderResult: JobResultRenderer;
   /** Estado atual dos campos, para o exemplo de código acompanhar. */
   onValuesChange?: (values: Record<string, string>) => void;
 }) {
-  const [kind, setKind] = useState<JobKind>("image");
-  const [image, setImage] = useState({
-    prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
-    width: "1024",
-    height: "1024",
-    seed: "",
-    model: ""
-  });
-  const [download, setDownload] = useState({
-    platform: "play_audio",
-    variant: "",
-    url: "",
-    name: "Shape of You",
-    mediaType: "",
-    quality: ""
-  });
-  const [audio, setAudio] = useState({ language: "auto", style: "paragraph", length: "medium" });
-  const [audioFile, setAudioFile] = useState<File | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [runner, setRunner] = useState<{
-    key: number;
-    payload?: Record<string, unknown> | FormData;
-    jobId?: string;
-  } | null>(null);
+  // Formulário e acompanhamento no registro da prévia: navegar para
+  // outra página e voltar mantém os campos e o trabalho em andamento
+  // ou concluído, sem recriar nada. A lista abaixo vem do servidor a
+  // cada abertura, como o painel de trabalhos.
+  const [form, updateForm] = usePreviewState<JobsPlaygroundState>(
+    `${stateKey}:jobs-playground`,
+    () => ({
+      kind: "image",
+      image: {
+        prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
+        width: "1024",
+        height: "1024",
+        seed: "",
+        model: ""
+      },
+      download: {
+        platform: "play_audio",
+        variant: "",
+        url: "",
+        name: "Shape of You",
+        mediaType: "",
+        quality: ""
+      },
+      audio: { language: "auto", style: "paragraph", length: "medium" },
+      audioFile: null,
+      formError: null,
+      runner: null
+    })
+  );
+  const { kind, image, download, audio, audioFile, formError, runner } = form;
+  const setKind = (kind: JobKind) => updateForm({ kind });
+  const setImage = (image: JobsPlaygroundState["image"]) => updateForm({ image });
+  const setDownload = (download: JobsPlaygroundState["download"]) =>
+    updateForm({ download });
+  const setAudio = (audio: JobsPlaygroundState["audio"]) => updateForm({ audio });
+  const setAudioFile = (audioFile: File | null) => updateForm({ audioFile });
+  const setFormError = (formError: string | null) => updateForm({ formError });
+  const setRunner = (runner: JobsPlaygroundState["runner"]) => updateForm({ runner });
   const [jobs, setJobs] = useState<JobView[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
-  const runnerKeyRef = useRef(0);
 
   const platform = jobPlatform(download.platform);
 
@@ -326,7 +427,7 @@ export default function JobsPlayground({
       platform?.variants
         ? download.variant || platform.variants[0].value
         : download.platform;
-    onValuesChangeRef.current?.({
+    const reported = {
       kind,
       prompt: image.prompt,
       width: image.width,
@@ -341,8 +442,10 @@ export default function JobsPlayground({
       language: audio.language,
       style: audio.style,
       length: audio.length
-    });
-  }, [kind, image, download, audio, platform]);
+    };
+    rememberExampleValues(stateKey, reported);
+    onValuesChangeRef.current?.(reported);
+  }, [kind, image, download, audio, platform, stateKey]);
 
   const loadJobs = useCallback(async (initial = false): Promise<void> => {
     if (!initial) setListLoading(true);
@@ -418,8 +521,7 @@ export default function JobsPlayground({
         formData.append("length", audio.length);
       }
       setFormError(null);
-      runnerKeyRef.current += 1;
-      setRunner({ key: runnerKeyRef.current, payload: formData });
+      setRunner({ key: nextRunnerKey(stateKey), payload: formData });
       return;
     }
     const built =
@@ -429,14 +531,12 @@ export default function JobsPlayground({
       return;
     }
     setFormError(null);
-    runnerKeyRef.current += 1;
-    setRunner({ key: runnerKeyRef.current, payload: built.payload });
+    setRunner({ key: nextRunnerKey(stateKey), payload: built.payload });
   }
 
   function attach(job: JobView): void {
     setFormError(null);
-    runnerKeyRef.current += 1;
-    setRunner({ key: runnerKeyRef.current, jobId: job.id });
+    setRunner({ key: nextRunnerKey(stateKey), jobId: job.id });
   }
 
   async function cancelFromList(job: JobView): Promise<void> {
@@ -761,6 +861,7 @@ export default function JobsPlayground({
         <div className="mt-4">
           <JobRunner
             key={runner.key}
+            storeKey={runner.key}
             payload={runner.payload}
             jobId={runner.jobId}
             renderResult={renderResult}
