@@ -615,11 +615,17 @@ class YtDlpService {
     return { path: produced, extension: 'mp3' };
   }
 
-  /** Teto de uma tentativa: o menor entre o teto próprio e o prazo total restante. */
+  /**
+   * Teto de uma tentativa: o menor entre o teto próprio e o prazo
+   * total restante. Com orçamento maior (trabalho), o teto próprio
+   * escala junto — teto fixo de 22-28s desperdiçava o prazo maior e
+   * a tentativa morria a segundos de entregar o arquivo.
+   */
   private attemptTimeoutMs(options: AudioDownloadOptions, startedAt: number, capMs: number): number {
     if (options.deadlineMs === undefined) return capMs;
     const remaining = options.deadlineMs - (Date.now() - startedAt);
-    return Math.max(1_000, Math.min(capMs, remaining));
+    const scaledCapMs = Math.max(capMs, Math.floor(options.deadlineMs * 0.85));
+    return Math.max(1_000, Math.min(scaledCapMs, remaining));
   }
 
   private async downloadAudioOnce(

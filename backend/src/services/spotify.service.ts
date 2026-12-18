@@ -11,10 +11,11 @@ import { storageService, type StoredMedia } from '@services/storage.service';
 import { ytDlpService } from '@services/ytdlp.service';
 import { youtubeService } from '@services/youtube.service';
 import type { MediaMetadata } from '@interface/IDownload';
-import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { invidiousService } from '@services/invidious.service';
+import { cobaltService } from '@services/cobalt.service';
 import { childProcessEnv } from '@utils/subprocess.util';
-import { createWriteStream, rmSync } from 'node:fs';
+import { createWriteStream, rmSync, statSync } from 'node:fs';
 
 export interface SpotifyDownload {
   stored: StoredMedia;
@@ -36,19 +37,24 @@ export const SPOTIFY_CANDIDATE_CAP_MS = 18_000;
 const DURATION_TOLERANCE_SECONDS = 10;
 
 /**
- * Mensagem de falha da origem. Dentro de um trabalho não faz sentido
- * sugerir "envie como trabalho": o erro real é dito direto. Fora dele,
- * a sugestão aponta o caminho assíncrono.
+ * Mensagem de falha da origem, simples e com a causa. Dentro de um
+ * trabalho não faz sentido sugerir "envie como trabalho": o erro
+ * real é dito direto. Recusa conhecida também não sugere trabalho
+ * fora dele — a alternativa de rede já foi tentada aqui e o trabalho
+ * repetiria o mesmo caminho; só o prazo sugere, porque o trabalho
+ * tem teto maior.
  */
 export function spotifyOriginFailureMessage(
   isJob: boolean,
   kind: 'refused' | 'timeout' | 'failed'
 ): string {
-  const base = kind === 'refused'
-    ? 'A origem do áudio está recusando pedidos deste servidor agora.'
-    : kind === 'timeout'
-      ? 'Não foi possível obter o áudio desta faixa dentro do tempo limite.'
-      : 'Não foi possível obter o áudio desta faixa agora.';
+  if (kind === 'refused') {
+    return 'A origem do áudio está recusando pedidos deste servidor agora, então esta faixa não pôde ser baixada. Tente novamente mais tarde.';
+  }
+  if (kind === 'failed') {
+    return 'O áudio correspondente a esta faixa não pôde ser baixado agora. Tente novamente mais tarde.';
+  }
+  const base = 'Não foi possível obter o áudio desta faixa dentro do tempo limite.';
   return isJob
     ? `${base} Tente novamente mais tarde.`
     : `${base} Tente novamente em instantes ou envie como trabalho em POST /api/jobs.`;
@@ -331,7 +337,7 @@ class SpotifyService {
       // falhar — sem ela, enviar como trabalho repetia a mesma recusa
       // pelo mesmo caminho. Sem promessa: se a alternativa também
       // recusar, o erro real volta.
-      const mirrored = await this.tryMirrorDownload(ranked, meta, remainingMs(), signal);
+      const mirrored = await this.tryAlternativeDownload(ranked, meta, remainingMs(), signal, isJob);
       if (mirrored) return mirrored;
       if (signal?.aborted) throw new Error('Operação cancelada.');
       throw new WarningError(spotifyOriginFailureMessage(isJob, 'refused'), 502);
@@ -419,7 +425,7 @@ class SpotifyService {
       // é ela que dá ao trabalho uma chance real quando a origem
       // recusa o IP deste servidor.
       if (remainingMs() >= 12_000) {
-        const mirrored = await this.tryMirrorDownload(ranked, meta, remainingMs(), signal);
+        const mirrored = await this.tryAlternativeDownload(ranked, meta, remainingMs(), signal, isJob);
         if (mirrored) return mirrored;
         if (signal?.aborted) throw new Error('Operação cancelada.');
       }
@@ -430,27 +436,44 @@ class SpotifyService {
   }
 
   /**
-   * Alternativa de rede para o áudio da faixa: resolve o fluxo pelo
-   * espelho público de vídeos (saída de rede diferente da deste
-   * servidor) e converte para MP3. Devolve null quando a alternativa
-   * também não entrega, para quem chama mostrar o erro real.
+   * Alternativa de rede para o áudio da faixa quando a origem recusa
+   * este servidor: primeiro a instância própria de resolução, quando
+   * configurada (saída de rede dela — a opção que pode garantir
+   * sucesso, e só entra por configuração do usuário), depois o
+   * espelho público. Cada candidato tem teto próprio dentro do
+   * orçamento: sem ele, dois candidatos pendurados consumiam o prazo
+   * inteiro antes do erro. Devolve null quando nenhuma alternativa
+   * entrega, para quem chama mostrar o erro real.
    */
-  private async tryMirrorDownload(
+  private async tryAlternativeDownload(
     ranked: SpotifyCandidate[],
     meta: MediaMetadata,
     budgetMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    isJob = false
   ): Promise<SpotifyDownload | null> {
-    if (budgetMs < 8_000 || !youtubeMirrorCircuit.allow()) return null;
     const deadline = Date.now() + budgetMs;
-    for (const candidate of ranked.slice(0, 2)) {
+    const remaining = () => deadline - Date.now();
+    const candidateCapMs = isJob ? 25_000 : 15_000;
+    if (cobaltService.isConfigured() && remaining() >= 8_000) {
+      const own = await this.tryOwnInstanceDownload(
+        ranked, meta, remaining(), candidateCapMs, signal
+      );
+      if (own) return own;
       if (signal?.aborted) return null;
-      const remaining = deadline - Date.now();
-      if (remaining < 8_000) break;
+    }
+    if (remaining() < 8_000 || !youtubeMirrorCircuit.allow()) return null;
+    for (const candidate of ranked.slice(0, 2)) {
+      if (signal?.aborted) {
+        youtubeMirrorCircuit.releaseProbe();
+        return null;
+      }
+      const left = remaining();
+      if (left < 8_000) break;
       try {
         const produced = await this.downloadCandidateViaMirror(
           candidate.videoId,
-          remaining,
+          Math.min(left, candidateCapMs),
           signal
         );
         youtubeMirrorCircuit.recordSuccess();
@@ -461,7 +484,10 @@ class SpotifyService {
         );
         return { stored, metadata: meta };
       } catch (error) {
-        if (signal?.aborted) return null;
+        if (signal?.aborted) {
+          youtubeMirrorCircuit.releaseProbe();
+          return null;
+        }
         Logger.warning(
           `Alternativa de áudio falhou (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}).`,
           'Spotify'
@@ -470,6 +496,108 @@ class SpotifyService {
     }
     youtubeMirrorCircuit.recordFailure();
     return null;
+  }
+
+  /** Áudio da faixa pela instância própria configurada, já em MP3. */
+  private async tryOwnInstanceDownload(
+    ranked: SpotifyCandidate[],
+    meta: MediaMetadata,
+    budgetMs: number,
+    candidateCapMs: number,
+    signal?: AbortSignal
+  ): Promise<SpotifyDownload | null> {
+    if (!ownInstanceCircuit.allow()) return null;
+    const deadline = Date.now() + budgetMs;
+    for (const candidate of ranked.slice(0, 2)) {
+      if (signal?.aborted) {
+        ownInstanceCircuit.releaseProbe();
+        return null;
+      }
+      const left = deadline - Date.now();
+      if (left < 8_000) break;
+      const capMs = Math.min(left, candidateCapMs);
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      if (signal?.aborted) controller.abort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), capMs);
+      timer.unref?.();
+      const outputPath = join(getTempDir(), `spotify-own-${randomUUID()}.mp3`);
+      try {
+        const result = await cobaltService.resolve(
+          `https://www.youtube.com/watch?v=${candidate.videoId}`,
+          {
+            downloadMode: 'audio',
+            audioFormat: 'mp3',
+            timeoutMs: Math.min(10_000, capMs),
+            signal: controller.signal
+          }
+        );
+        const directUrl = result.status === 'picker'
+          ? result.picker.find(item => item.type === 'audio')?.url
+          : result.url;
+        if (!directUrl) throw new WarningError('Não foi possível baixar este áudio agora.', 502);
+        await this.downloadUrlToFile(directUrl, outputPath, controller.signal);
+        if (!statSync(outputPath).size) {
+          throw new WarningError('O áudio baixado veio vazio.', 502);
+        }
+        ownInstanceCircuit.recordSuccess();
+        const stored = await storageService.registerLocalFile(outputPath, 'audio', 'mp3');
+        return { stored, metadata: meta };
+      } catch (error) {
+        try { rmSync(outputPath, { force: true }); } catch { /* temporário */ }
+        if (signal?.aborted) {
+          ownInstanceCircuit.releaseProbe();
+          return null;
+        }
+        Logger.warning(
+          `Instância própria não entregou o áudio (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}).`,
+          'Spotify'
+        );
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      }
+    }
+    ownInstanceCircuit.recordFailure();
+    return null;
+  }
+
+  /** Baixa uma URL de mídia para arquivo, com limite de bytes reais. */
+  private async downloadUrlToFile(url: string, filePath: string, signal: AbortSignal): Promise<void> {
+    const response = await fetchSafeUrl(url, {
+      headers: { Accept: '*/*' },
+      signal
+    });
+    if (!response.ok || !response.body) {
+      throw new WarningError('Não foi possível baixar este áudio agora. Tente novamente.', 502);
+    }
+    const maxBytes = 100 * 1024 * 1024;
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body.cancel().catch(() => undefined);
+      throw new WarningError('O áudio excede o limite permitido.', 400);
+    }
+    const reader = response.body.getReader();
+    const stream = createWriteStream(filePath);
+    let written = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        written += value.byteLength;
+        if (written > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new WarningError('O áudio excede o limite permitido.', 400);
+        }
+        if (!stream.write(value)) {
+          await new Promise<void>(resolve => stream.once('drain', resolve));
+        }
+      }
+    } finally {
+      stream.end();
+    }
+    if (written === 0) throw new WarningError('O áudio baixado veio vazio.', 502);
   }
 
   private async downloadCandidateViaMirror(
@@ -490,39 +618,7 @@ class SpotifyService {
       const streams = await invidiousService.getStreams(videoId, controller.signal, {
         audioOnly: true
       });
-      const response = await fetchSafeUrl(streams.audioUrl, {
-        headers: { Accept: '*/*' },
-        signal: controller.signal
-      });
-      if (!response.ok || !response.body) {
-        throw new WarningError('Não foi possível baixar este áudio agora. Tente novamente.', 502);
-      }
-      const maxBytes = 100 * 1024 * 1024;
-      const declared = Number(response.headers.get('content-length') || 0);
-      if (Number.isFinite(declared) && declared > maxBytes) {
-        await response.body.cancel().catch(() => undefined);
-        throw new WarningError('O áudio excede o limite permitido.', 400);
-      }
-      const reader = response.body.getReader();
-      const stream = createWriteStream(inputPath);
-      let written = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          written += value.byteLength;
-          if (written > maxBytes) {
-            await reader.cancel().catch(() => undefined);
-            throw new WarningError('O áudio excede o limite permitido.', 400);
-          }
-          if (!stream.write(value)) {
-            await new Promise<void>(resolve => stream.once('drain', resolve));
-          }
-        }
-      } finally {
-        stream.end();
-      }
-      if (written === 0) throw new WarningError('O áudio baixado veio vazio.', 502);
+      await this.downloadUrlToFile(streams.audioUrl, inputPath, controller.signal);
       await this.convertToMp3(inputPath, outputPath, controller.signal);
       return { path: outputPath, extension: 'mp3' };
     } catch (error) {

@@ -17,12 +17,12 @@ import { TtlCache, canonicalMediaUrl, hashParams, shareInflight } from '@utils/t
 import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parsePinterestWidgetPin, type PinterestPinMedia } from '@utils/pinterestPin.util';
 import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
-import { youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
+import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
 import { parseFacebookPublicPage } from '@utils/facebookPublic.util';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { childProcessEnv } from '@utils/subprocess.util';
-import { createWriteStream, unlinkSync } from 'node:fs';
+import { createWriteStream, statSync, unlinkSync } from 'node:fs';
 
 const MAX_PINTEREST_PAGE_BYTES = 10 * 1024 * 1024;
 
@@ -107,6 +107,48 @@ export function extractTikTokTitle(data: any): string | undefined {
     if (parts.length > 0) return parts.join(' ').slice(0, 500);
   }
   return undefined;
+}
+
+/** Recurso de vídeo por nome (play) ou por link (download direto). */
+export type YouTubeDownloadSource = 'play' | 'link';
+export type YouTubeFailureKind = 'refused' | 'timeout' | 'unavailable' | 'failed';
+
+/**
+ * Mensagem de falha do play/download por link: simples, profissional
+ * e diferente por recurso — diz o que aconteceu (a origem recusando
+ * pedidos deste servidor, o prazo, o conteúdo indisponível) sem
+ * expor bastidor. Recusa conhecida não sugere trabalho: a
+ * alternativa de rede já foi tentada aqui e o trabalho repetiria o
+ * mesmo caminho; só o prazo sugere, porque o trabalho tem teto
+ * maior. Dentro do trabalho, nunca sugere trabalho.
+ */
+export function youtubeFailureMessage(
+  source: YouTubeDownloadSource,
+  mediaType: 'audio' | 'video',
+  isJob: boolean,
+  kind: YouTubeFailureKind
+): string {
+  const subject = source === 'play'
+    ? (mediaType === 'audio' ? 'a música encontrada' : 'o vídeo encontrado')
+    : (mediaType === 'audio' ? 'o áudio deste link' : 'o vídeo deste link');
+  const origin = mediaType === 'audio' ? 'A origem do áudio' : 'A origem do vídeo';
+  if (kind === 'refused') {
+    return `${origin} está recusando pedidos deste servidor agora, então ${subject} não pôde ser baixad${mediaType === 'audio' && source === 'play' ? 'a' : 'o'}. Tente novamente mais tarde.`;
+  }
+  if (kind === 'timeout') {
+    const base = source === 'play'
+      ? `${mediaType === 'audio' ? 'A música' : 'O vídeo'} foi encontrad${mediaType === 'audio' ? 'a' : 'o'}, mas ${mediaType === 'audio' ? 'o áudio' : 'o vídeo'} não ficou pronto dentro do tempo limite.`
+      : `${mediaType === 'audio' ? 'O áudio' : 'O vídeo'} deste link não ficou pronto dentro do tempo limite.`;
+    return isJob
+      ? `${base} Tente novamente mais tarde.`
+      : `${base} Tente novamente em instantes ou envie como trabalho em POST /api/jobs.`;
+  }
+  if (kind === 'unavailable') {
+    return source === 'play'
+      ? 'O vídeo encontrado para este nome não está disponível para download (pode ser privado, restrito ou ter sido removido). Tente outro nome.'
+      : 'Este conteúdo não está disponível para download (pode ser privado, restrito ou ter sido removido). Confira o link ou tente outro vídeo.';
+  }
+  return `Não foi possível baixar ${subject} agora. Tente novamente ${isJob ? 'mais tarde' : 'em instantes'}.`;
 }
 
 class BaseDownloaderService implements IDownloaderService {
@@ -204,6 +246,7 @@ class BaseDownloaderService implements IDownloaderService {
           // vídeo escolhido segue para a extração; a resposta final
           // continua só com o arquivo e os dados necessários.
           const term = name.trim().slice(0, 500);
+          const searchStartedAt = Date.now();
           const search: any = await devWorldBRService.ytSearch(term);
           const entries = Array.isArray(search.data) ? search.data : Array.isArray(search.results) ? search.results : [];
           const item = entries.find((entry: any) => entry?.tipo !== 'live' && (entry?.link || entry?.url));
@@ -219,7 +262,7 @@ class BaseDownloaderService implements IDownloaderService {
           const author = item?.autor?.nome || item?.canal || item?.author || 'YouTube';
           const duration = this.parseDuration(item?.duracao) || Number(item?.segundos) || 0;
 
-          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal);
+          return this.downloadYouTube(videoUrl, mediaType, baseUrl, { title, duration, author, thumbnail }, mediaType === 'audio', context?.signal, 'play', Date.now() - searchStartedAt);
         }
 
         if (platform === 'youtube' && url) {
@@ -228,7 +271,7 @@ class BaseDownloaderService implements IDownloaderService {
           // (clientes em sequência, falha rápida): o caminho antigo
           // empilhava tentativas longas e devolvia 502 genérico
           // depois de mais de um minuto.
-          return this.downloadYouTube(url, mediaType, baseUrl, {}, mediaType === 'audio', context?.signal);
+          return this.downloadYouTube(url, mediaType, baseUrl, {}, mediaType === 'audio', context?.signal, 'link');
         }
 
         if (platform === 'tiktok') {
@@ -432,18 +475,28 @@ class BaseDownloaderService implements IDownloaderService {
     baseUrl: string,
     fallbackMeta: MediaMetadata,
     mp3Only = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    source: YouTubeDownloadSource = 'link',
+    elapsedMs = 0
   ): Promise<DownloadResponseDTO> {
-    const label = mediaType === 'audio' ? 'este áudio' : 'este vídeo';
     const isJob = Boolean(signal);
     // Orçamento síncrono total bem menor que o antigo empilhamento de
     // tentativas (73-82s medidos): origem recusando falha rápido e
     // honesto, apontando o trabalho assíncrono. No trabalho, o teto
     // é maior, mas ainda finito — nenhum slot fica preso por minutos.
-    const totalBudgetMs = isJob
+    // O prazo total inclui o que já foi gasto (a busca do play):
+    // sem isso, busca lenta + download somavam além do teto.
+    const totalBudgetMs = Math.max(12_000, (isJob
       ? (mediaType === 'audio' ? 60_000 : 90_000)
-      : (mediaType === 'audio' ? 35_000 : 45_000);
+      : (mediaType === 'audio' ? 35_000 : 45_000)) - elapsedMs);
     const mirrorReserveMs = isJob ? 25_000 : 15_000;
+    // Teto próprio da alternativa de rede: quando a origem falha
+    // rápido, ela não herda o orçamento inteiro e pendura a
+    // resposta (medido: 33s só na alternativa do play vídeo).
+    const alternativeCapMs = isJob
+      ? (mediaType === 'audio' ? 40_000 : 55_000)
+      : (mediaType === 'audio' ? 18_000 : 25_000);
+    const alternativeBudgetMs = () => Math.min(remainingMs(), alternativeCapMs);
     const startedAt = Date.now();
     const controller = new AbortController();
     let budgetTimedOut = false;
@@ -457,7 +510,7 @@ class BaseDownloaderService implements IDownloaderService {
     else signal?.addEventListener('abort', onExternalAbort, { once: true });
     const remainingMs = () => totalBudgetMs - (Date.now() - startedAt);
     const timeoutError = () => new WarningError(
-      `Não foi possível obter ${label} dentro do tempo limite.${isJob ? '' : ' Tente novamente em instantes ou envie como trabalho em POST /api/jobs.'}`,
+      youtubeFailureMessage(source, mediaType, isJob, 'timeout'),
       504
     );
 
@@ -465,8 +518,8 @@ class BaseDownloaderService implements IDownloaderService {
       if (!youtubeOriginCircuit.allow()) {
         // Origem recusando este servidor: pula direto para a
         // alternativa curta em vez de repetir a recusa.
-        return await this.downloadYouTubeViaMirror(
-          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob
+        return await this.downloadYouTubeViaAlternative(
+          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, alternativeBudgetMs(), isJob, source, () => budgetTimedOut
         ).catch(error => {
           if (signal?.aborted) throw error;
           if (budgetTimedOut) throw timeoutError();
@@ -523,16 +576,19 @@ class BaseDownloaderService implements IDownloaderService {
         const kind = (error as { failureKind?: string } | null)?.failureKind;
         if (kind === 'definitive') {
           youtubeOriginCircuit.releaseProbe();
-          throw error;
+          throw new WarningError(youtubeFailureMessage(source, mediaType, isJob, 'unavailable'), 502);
         }
-        if (!budgetTimedOut) youtubeOriginCircuit.recordFailure();
+        // Prazo estourado também é falha da origem (pendurada):
+        // não registrar deixava a prova do disjuntor presa e cada
+        // pedido seguinte repetia a espera inteira.
+        youtubeOriginCircuit.recordFailure();
         Logger.warning(
           `Download local de ${mediaType} falhou (${error instanceof Error ? error.message.slice(0, 160) : 'erro desconhecido'}); usando alternativa.`,
           'YouTubeDownloader'
         );
         if (budgetTimedOut || remainingMs() < 5_000) throw timeoutError();
-        return await this.downloadYouTubeViaMirror(
-          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, remainingMs(), isJob
+        return await this.downloadYouTubeViaAlternative(
+          videoUrl, mediaType, baseUrl, fallbackMeta, controller.signal, alternativeBudgetMs(), isJob, source, () => budgetTimedOut
         ).catch(mirrorError => {
           if (signal?.aborted) throw mirrorError;
           if (budgetTimedOut) throw timeoutError();
@@ -603,6 +659,120 @@ class BaseDownloaderService implements IDownloaderService {
     };
   }
 
+  /**
+   * Alternativa de rede quando a origem recusa este servidor:
+   * primeiro a instância própria de resolução, quando configurada
+   * (saída de rede dela, não a daqui — é a opção que pode garantir
+   * sucesso, e só entra por configuração do usuário), depois o
+   * espelho público. Tudo dentro do teto da alternativa: estourado
+   * o prazo, falha com a causa, sem pendurar.
+   */
+  private async downloadYouTubeViaAlternative(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata,
+    signal: AbortSignal,
+    budgetMs: number,
+    isJob: boolean,
+    source: YouTubeDownloadSource,
+    isBudgetAbort: () => boolean
+  ): Promise<DownloadResponseDTO> {
+    const deadline = Date.now() + Math.max(3_000, budgetMs);
+    const remaining = () => deadline - Date.now();
+    if (cobaltService.isConfigured() && remaining() >= 8_000) {
+      const own = await this.downloadYouTubeViaOwnInstance(
+        videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining()
+      ).catch(error => {
+        if (signal.aborted) throw error;
+        Logger.warning(
+          `Instância própria não entregou ${mediaType} (${error instanceof Error ? error.message.slice(0, 120) : 'erro desconhecido'}); tentando a outra alternativa.`,
+          'YouTubeDownloader'
+        );
+        return null;
+      });
+      if (own) return own;
+    }
+    if (remaining() < 5_000) {
+      throw new WarningError(youtubeFailureMessage(source, mediaType, isJob, 'timeout'), 504);
+    }
+    return this.downloadYouTubeViaMirror(
+      videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining(), isJob, source, isBudgetAbort
+    );
+  }
+
+  /**
+   * Download pela instância própria configurada: resolve lá e baixa
+   * o arquivo agora (entrega por referência expiraria com o túnel),
+   * conferindo que o arquivo veio íntegro antes de entregar.
+   */
+  private async downloadYouTubeViaOwnInstance(
+    videoUrl: string,
+    mediaType: 'video' | 'audio',
+    baseUrl: string,
+    fallbackMeta: MediaMetadata,
+    signal: AbortSignal,
+    budgetMs: number
+  ): Promise<DownloadResponseDTO | null> {
+    if (!ownInstanceCircuit.allow()) return null;
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), Math.max(3_000, budgetMs));
+    timer.unref?.();
+    const extension = mediaType === 'audio' ? 'mp3' : 'mp4';
+    const filePath = join(getTempDir(), `yt-own-${randomUUID()}.${extension}`);
+    try {
+      const result = await cobaltService.resolve(videoUrl, {
+        downloadMode: mediaType === 'audio' ? 'audio' : 'auto',
+        audioFormat: 'mp3',
+        videoQuality: '720',
+        timeoutMs: Math.min(10_000, budgetMs),
+        signal: controller.signal
+      });
+      const directUrl = result.status === 'picker'
+        ? (mediaType === 'audio'
+          ? result.picker.find(item => item.type === 'audio')?.url
+          : cobaltService.pickItem(result.picker, 'video')?.url)
+        : result.url;
+      if (!directUrl) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
+      await this.downloadToTemp(directUrl, filePath, 200 * 1024 * 1024, Math.max(3_000, budgetMs), controller.signal);
+      if (!statSync(filePath).size) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
+      const stored = await storageService.registerLocalFile(filePath, mediaType, extension);
+      ownInstanceCircuit.recordSuccess();
+      const meta = fallbackMeta.title
+        ? fallbackMeta
+        : this.mergeMeta(await this.fetchYouTubeOembed(videoUrl), fallbackMeta);
+      if (mediaType === 'audio') return this.audioResponse(baseUrl, stored, meta);
+      const duration = meta.duration || await this.probeStoredDuration(stored);
+      return {
+        success: true,
+        message: this.successMessage('video'),
+        mediaType: 'video',
+        downloadUrl: storageService.signedUrl(baseUrl, stored.filename),
+        thumbnail: meta.thumbnail,
+        metadata: {
+          title: meta.title || 'YouTube Video',
+          duration: duration || 0,
+          author: meta.author || 'YouTube',
+          thumbnail: meta.thumbnail
+        }
+      };
+    } catch (error) {
+      this.removeQuietly(filePath);
+      if (signal.aborted) {
+        ownInstanceCircuit.releaseProbe();
+        throw error;
+      }
+      ownInstanceCircuit.recordFailure();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   private async downloadYouTubeViaMirror(
     videoUrl: string,
     mediaType: 'video' | 'audio',
@@ -610,14 +780,14 @@ class BaseDownloaderService implements IDownloaderService {
     fallbackMeta: MediaMetadata,
     signal: AbortSignal,
     budgetMs: number,
-    isJob: boolean
+    isJob: boolean,
+    source: YouTubeDownloadSource = 'link',
+    isBudgetAbort: () => boolean = () => false
   ): Promise<DownloadResponseDTO> {
-    const label = mediaType === 'audio' ? 'este áudio' : 'este vídeo';
     if (!youtubeMirrorCircuit.allow()) {
-      throw new WarningError(
-        `Não foi possível obter ${label} agora.${isJob ? ' Tente novamente mais tarde.' : ' Tente novamente em instantes ou envie como trabalho em POST /api/jobs.'}`,
-        502
-      );
+      // Origem e alternativa recusando: a causa é a recusa, dita
+      // direto — sem sugerir trabalho que repetiria o mesmo caminho.
+      throw new WarningError(youtubeFailureMessage(source, mediaType, isJob, 'refused'), 502);
     }
     // Orçamento curto com cancelamento real do trabalho interno:
     // estourado o prazo, downloads e conversão são abortados de
@@ -626,7 +796,11 @@ class BaseDownloaderService implements IDownloaderService {
     const onAbort = () => controller.abort();
     if (signal.aborted) controller.abort();
     else signal.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), Math.max(3_000, budgetMs));
+    let mirrorTimedOut = false;
+    const timer = setTimeout(() => {
+      mirrorTimedOut = true;
+      controller.abort();
+    }, Math.max(3_000, budgetMs));
     timer.unref?.();
     const startedAt = Date.now();
     const elapsed = () => `${Date.now() - startedAt}ms`;
@@ -637,16 +811,23 @@ class BaseDownloaderService implements IDownloaderService {
       youtubeMirrorCircuit.recordSuccess();
       return result;
     } catch (error) {
-      if (signal.aborted) {
+      if (signal.aborted && !isBudgetAbort()) {
+        // Cancelamento de fora (usuário/fila): não é falha da
+        // alternativa, mas a prova precisa ser liberada.
         youtubeMirrorCircuit.releaseProbe();
         throw error;
       }
+      // Prazo estourado conta como falha: sem isso a alternativa
+      // pendurada nunca abria o disjuntor e todo pedido esperava.
       youtubeMirrorCircuit.recordFailure();
       if (error instanceof WarningError || error instanceof DangerError) {
-        // Mensagem sempre do tipo pedido: áudio nunca diz "vídeo".
+        // Limite/tipo confirmado mantém a mensagem própria; o resto
+        // é a recusa da origem com a alternativa também sem entregar,
+        // ou o prazo da alternativa — nunca o genérico.
+        if (error.statusCode < 500) throw error;
         throw new WarningError(
-          `Não foi possível obter ${label} agora.${isJob ? ' Tente novamente mais tarde.' : ' Tente novamente em instantes ou envie como trabalho em POST /api/jobs.'}`,
-          error.statusCode >= 500 ? 502 : error.statusCode
+          youtubeFailureMessage(source, mediaType, isJob, mirrorTimedOut || isBudgetAbort() ? 'timeout' : 'refused'),
+          mirrorTimedOut || isBudgetAbort() ? 504 : 502
         );
       }
       throw error;
