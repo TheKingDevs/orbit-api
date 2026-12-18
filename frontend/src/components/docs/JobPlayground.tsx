@@ -1,0 +1,630 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { apiFetch, ApiError } from "@lib/auth/http";
+import { Icon } from "@components/dashboard/icons";
+import {
+  buildDownloadJobPayload,
+  buildImageJobPayload,
+  isTerminalJobStatus,
+  jobPlatform,
+  jobPollDelayMs,
+  jobStatusLabel,
+  jobTypeLabel,
+  JOB_PLATFORMS,
+  type JobView
+} from "@lib/jobs";
+
+/**
+ * Playground de trabalhos: criar, acompanhar o estado real, cancelar e
+ * listar. Só criar consome cota; a consulta de estado, a lista e o
+ * cancelamento não consomem. Nenhum progresso inventado: a tela mostra
+ * o estado real, a posição real na fila e os segundos decorridos.
+ */
+
+const inputClass =
+  "h-11 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0e] px-3 text-sm text-white outline-none transition placeholder:text-zinc-600 focus:border-white/20";
+const labelClass = "mb-1.5 block text-xs font-medium text-zinc-500";
+const primaryButtonClass =
+  "flex h-10 items-center justify-center rounded-xl border border-violet-400/20 bg-violet-400/[0.08] px-4 text-sm font-semibold text-violet-200 transition hover:bg-violet-400/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-40";
+const secondaryButtonClass =
+  "inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60";
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError
+    ? error.message
+    : error instanceof Error && error.message
+      ? error.message
+      : fallback;
+}
+
+/** Espera que pode ser interrompida ao sair da tela ou cancelar. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException("Abortado", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort(): void {
+      clearTimeout(timer);
+      reject(new DOMException("Abortado", "AbortError"));
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export type JobResultRenderer = (job: JobView) => ReactNode;
+
+interface JobRunnerProps {
+  /** Corpo de criação. Ausente quando só acompanha um trabalho existente. */
+  payload?: Record<string, unknown>;
+  /** Trabalho existente para acompanhar, sem criar (não consome cota). */
+  jobId?: string;
+  renderResult: JobResultRenderer;
+  onCreated?: (job: JobView) => void;
+  onSettled?: (job: JobView) => void;
+}
+
+/**
+ * Cria (ou acompanha) um trabalho e consulta o estado real até terminar.
+ * Sair da tela interrompe só a consulta; o trabalho continua no servidor
+ * e pode ser retomado pela lista.
+ */
+export function JobRunner({ payload, jobId, renderResult, onCreated, onSettled }: JobRunnerProps) {
+  const [job, setJob] = useState<JobView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const settledRef = useRef(false);
+  const callbacksRef = useRef({ onCreated, onSettled });
+  useEffect(() => {
+    callbacksRef.current = { onCreated, onSettled };
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    settledRef.current = false;
+    const startedAt = Date.now();
+    const elapsedTimer = window.setInterval(
+      () => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)),
+      1000
+    );
+
+    async function run(): Promise<void> {
+      let current: JobView;
+      if (payload) {
+        const submitted = await apiFetch<{ job: JobView }>("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+        current = submitted.job;
+        callbacksRef.current.onCreated?.(current);
+      } else if (jobId) {
+        const data = await apiFetch<{ job: JobView }>(`/api/jobs/${jobId}`, {
+          signal: controller.signal
+        });
+        current = data.job;
+      } else {
+        return;
+      }
+      setJob(current);
+
+      let pollFailures = 0;
+      while (!isTerminalJobStatus(current.status)) {
+        await abortableSleep(jobPollDelayMs(Date.now() - startedAt), controller.signal);
+        try {
+          const data = await apiFetch<{ job: JobView }>(`/api/jobs/${current.id}`, {
+            signal: controller.signal
+          });
+          current = data.job;
+          pollFailures = 0;
+          setJob(current);
+        } catch (pollError) {
+          if (controller.signal.aborted) throw pollError;
+          pollFailures += 1;
+          if (pollFailures >= 5) throw pollError;
+          // Falha passageira de consulta: tenta de novo no próximo ciclo.
+        }
+      }
+      if (!settledRef.current) {
+        settledRef.current = true;
+        callbacksRef.current.onSettled?.(current);
+      }
+    }
+
+    run().catch((runError: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(errorMessage(runError, "Não foi possível acompanhar o trabalho."));
+      }
+    });
+
+    return () => {
+      window.clearInterval(elapsedTimer);
+      controller.abort();
+      abortRef.current = null;
+    };
+    // O corpo/id definem este acompanhamento; remontar cria outro.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId]);
+
+  async function cancel(): Promise<void> {
+    if (!job || cancelling) return;
+    setCancelling(true);
+    try {
+      const data = await apiFetch<{ job: JobView }>(`/api/jobs/${job.id}`, {
+        method: "DELETE"
+      });
+      setJob(data.job);
+      if (!settledRef.current) {
+        settledRef.current = true;
+        callbacksRef.current.onSettled?.(data.job);
+      }
+      abortRef.current?.abort();
+    } catch (cancelError) {
+      setError(errorMessage(cancelError, "Não foi possível cancelar o trabalho."));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  if (error && !job) {
+    return (
+      <div role="alert" className="rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+        {error}
+      </div>
+    );
+  }
+
+  if (!job) {
+    return (
+      <div role="status" className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-4">
+        <span aria-hidden="true" className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-violet-400/25 border-t-violet-300 motion-reduce:animate-none" />
+        <p className="text-sm text-zinc-300">{payload ? "Criando o trabalho..." : "Consultando o trabalho..."}</p>
+      </div>
+    );
+  }
+
+  const active = !isTerminalJobStatus(job.status);
+
+  return (
+    <div className="space-y-3">
+      <div aria-live="polite" className="flex min-w-0 items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-4">
+        {active && (
+          <span aria-hidden="true" className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-violet-400/25 border-t-violet-300 motion-reduce:animate-none" />
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-zinc-200">
+            {jobTypeLabel(job.type)} · {jobStatusLabel(job.status)}
+          </p>
+          <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+            {job.status === "queued"
+              ? `Posição ${job.queuePosition ?? "—"} na fila · aguardando há ${elapsedSec}s`
+              : job.status === "running"
+                ? `Em execução há ${elapsedSec}s. Você pode sair desta tela e voltar pela lista de trabalhos.`
+                : job.status === "succeeded"
+                  ? "Resultado pronto abaixo."
+                  : job.status === "cancelled"
+                    ? "Este trabalho foi cancelado."
+                    : job.status === "expired"
+                      ? "O resultado expirou. Crie o trabalho de novo se ainda precisar."
+                      : "Este trabalho não foi concluído."}
+          </p>
+        </div>
+        {active && (
+          <button type="button" onClick={() => void cancel()} disabled={cancelling} className={secondaryButtonClass}>
+            {cancelling ? "Cancelando..." : "Cancelar"}
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+          {error}
+        </div>
+      )}
+
+      {job.status === "failed" && (
+        <div role="alert" className="rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+          {job.error?.message || "O trabalho falhou. Tente novamente mais tarde."}
+        </div>
+      )}
+
+      {job.status === "succeeded" && renderResult(job)}
+    </div>
+  );
+}
+
+function statusChipClass(status: string): string {
+  switch (status) {
+    case "succeeded":
+      return "border-emerald-400/20 bg-emerald-400/[0.08] text-emerald-200";
+    case "failed":
+    case "expired":
+      return "border-red-400/20 bg-red-400/[0.08] text-red-200";
+    case "cancelled":
+      return "border-white/10 bg-white/[0.04] text-zinc-400";
+    default:
+      return "border-violet-400/20 bg-violet-400/[0.08] text-violet-200";
+  }
+}
+
+function formatJobTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+type JobKind = "image" | "download";
+
+export default function JobsPlayground({ renderResult }: { renderResult: JobResultRenderer }) {
+  const [kind, setKind] = useState<JobKind>("image");
+  const [image, setImage] = useState({
+    prompt: "Uma raposa em uma floresta iluminada por vaga-lumes, ilustração digital",
+    width: "1024",
+    height: "1024",
+    seed: "",
+    model: ""
+  });
+  const [download, setDownload] = useState({
+    platform: "play_audio",
+    url: "",
+    name: "Shape of You",
+    mediaType: ""
+  });
+  const [formError, setFormError] = useState<string | null>(null);
+  const [runner, setRunner] = useState<{
+    key: number;
+    payload?: Record<string, unknown>;
+    jobId?: string;
+  } | null>(null);
+  const [jobs, setJobs] = useState<JobView[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [listLoading, setListLoading] = useState(true);
+  const runnerKeyRef = useRef(0);
+
+  const platform = jobPlatform(download.platform);
+
+  const loadJobs = useCallback(async (initial = false): Promise<void> => {
+    if (!initial) setListLoading(true);
+    try {
+      const data = await apiFetch<{ jobs: JobView[] }>("/api/jobs?limit=20");
+      setJobs(data.jobs);
+      setListError(null);
+    } catch (loadError) {
+      setListError(errorMessage(loadError, "Não foi possível listar seus trabalhos."));
+    } finally {
+      setListLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Lista inicial dos trabalhos do usuário ao abrir o playground.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadJobs(true);
+  }, [loadJobs]);
+
+  function submit(event: React.FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const built =
+      kind === "image" ? buildImageJobPayload(image) : buildDownloadJobPayload(download);
+    if ("error" in built) {
+      setFormError(built.error);
+      return;
+    }
+    setFormError(null);
+    runnerKeyRef.current += 1;
+    setRunner({ key: runnerKeyRef.current, payload: built.payload });
+  }
+
+  function attach(job: JobView): void {
+    setFormError(null);
+    runnerKeyRef.current += 1;
+    setRunner({ key: runnerKeyRef.current, jobId: job.id });
+  }
+
+  async function cancelFromList(job: JobView): Promise<void> {
+    try {
+      await apiFetch(`/api/jobs/${job.id}`, { method: "DELETE" });
+      await loadJobs();
+    } catch (cancelError) {
+      setListError(errorMessage(cancelError, "Não foi possível cancelar o trabalho."));
+    }
+  }
+
+  return (
+    <div className="mt-7">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
+            <Icon name="tools" className="h-4 w-4 text-violet-300" />
+            Criar trabalho
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-500">
+            Só criar consome 1 request. Acompanhar, listar e cancelar não consomem.
+          </p>
+        </div>
+        <span className="rounded-full border border-amber-400/20 bg-amber-400/[0.08] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-200">
+          Criar consome 1 request
+        </span>
+      </div>
+
+      <div className="mt-4 inline-flex gap-1 rounded-lg border border-white/[0.07] bg-[#0c0c0e] p-1" role="tablist" aria-label="Tipo do trabalho">
+        {(
+          [
+            { value: "image", label: "Imagem" },
+            { value: "download", label: "Download" }
+          ] as { value: JobKind; label: string }[]
+        ).map((tab) => (
+          <button
+            key={tab.value}
+            type="button"
+            role="tab"
+            aria-selected={kind === tab.value}
+            onClick={() => setKind(tab.value)}
+            className={`h-8 rounded-md px-4 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 ${
+              kind === tab.value
+                ? "bg-violet-400/20 text-violet-100"
+                : "text-zinc-500 hover:text-violet-200"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <form onSubmit={submit} className="mt-4 space-y-3">
+        {kind === "image" ? (
+          <>
+            <label className="block">
+              <span className={labelClass}>Descrição da imagem</span>
+              <input
+                type="text"
+                value={image.prompt}
+                onChange={(event) => setImage({ ...image, prompt: event.target.value })}
+                placeholder="Uma cidade futurista ao pôr do sol, arte digital"
+                autoComplete="off"
+                maxLength={2000}
+                className={inputClass}
+              />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className={labelClass}>Largura (64–2048)</span>
+                <input
+                  type="number"
+                  min={64}
+                  max={2048}
+                  value={image.width}
+                  onChange={(event) => setImage({ ...image, width: event.target.value })}
+                  placeholder="1024"
+                  autoComplete="off"
+                  className={inputClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Altura (64–2048)</span>
+                <input
+                  type="number"
+                  min={64}
+                  max={2048}
+                  value={image.height}
+                  onChange={(event) => setImage({ ...image, height: event.target.value })}
+                  placeholder="1024"
+                  autoComplete="off"
+                  className={inputClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Semente (opcional)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={image.seed}
+                  onChange={(event) => setImage({ ...image, seed: event.target.value })}
+                  placeholder="42"
+                  autoComplete="off"
+                  className={inputClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Modelo (opcional)</span>
+                <select
+                  value={image.model}
+                  onChange={(event) => setImage({ ...image, model: event.target.value })}
+                  className={inputClass}
+                >
+                  <option value="">Padrão</option>
+                  <option value="flux">flux (mais qualidade)</option>
+                  <option value="turbo">turbo (mais rápido)</option>
+                </select>
+              </label>
+            </div>
+          </>
+        ) : (
+          <>
+            <label className="block">
+              <span className={labelClass}>Plataforma</span>
+              <select
+                value={download.platform}
+                onChange={(event) =>
+                  setDownload({ ...download, platform: event.target.value, mediaType: "" })
+                }
+                className={inputClass}
+              >
+                {JOB_PLATFORMS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {platform && platform.input !== "name" && (
+                <label className="block">
+                  <span className={labelClass}>
+                    {platform.input === "url-or-name" ? "Link da faixa" : "Link do conteúdo"}
+                  </span>
+                  <input
+                    type="text"
+                    value={download.url}
+                    onChange={(event) => setDownload({ ...download, url: event.target.value })}
+                    placeholder="https://..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={inputClass}
+                  />
+                </label>
+              )}
+              {platform && platform.input !== "url" && (
+                <label className="block">
+                  <span className={labelClass}>
+                    {platform.input === "url-or-name"
+                      ? "Ou pesquise pelo nome da música"
+                      : "Nome para pesquisar"}
+                  </span>
+                  <input
+                    type="text"
+                    value={download.name}
+                    onChange={(event) => setDownload({ ...download, name: event.target.value })}
+                    placeholder="Shape of You"
+                    autoComplete="off"
+                    maxLength={500}
+                    className={inputClass}
+                  />
+                </label>
+              )}
+              {platform?.mediaTypes && (
+                <label className="block">
+                  <span className={labelClass}>Tipo de mídia</span>
+                  <select
+                    value={download.mediaType || platform.mediaTypeDefault || ""}
+                    onChange={(event) =>
+                      setDownload({ ...download, mediaType: event.target.value })
+                    }
+                    className={inputClass}
+                  >
+                    {platform.mediaTypes.map((mediaType) => (
+                      <option key={mediaType} value={mediaType}>
+                        {mediaType}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          </>
+        )}
+
+        {formError && (
+          <div role="alert" className="rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+            {formError}
+          </div>
+        )}
+
+        <button type="submit" className={primaryButtonClass}>
+          Criar trabalho
+        </button>
+      </form>
+
+      {runner && (
+        <div className="mt-4">
+          <JobRunner
+            key={runner.key}
+            payload={runner.payload}
+            jobId={runner.jobId}
+            renderResult={renderResult}
+            onCreated={() => void loadJobs()}
+            onSettled={() => void loadJobs()}
+          />
+        </div>
+      )}
+
+      <div className="mt-7">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-zinc-200">Seus trabalhos</h3>
+          <button
+            type="button"
+            onClick={() => void loadJobs()}
+            disabled={listLoading}
+            className={secondaryButtonClass}
+          >
+            <Icon name="refresh" className="h-3.5 w-3.5" />
+            {listLoading ? "Atualizando..." : "Atualizar"}
+          </button>
+        </div>
+
+        {listError && (
+          <div role="alert" className="mt-3 rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200">
+            {listError}
+          </div>
+        )}
+
+        {jobs === null && !listError ? (
+          <p className="mt-3 text-xs text-zinc-500">Carregando seus trabalhos...</p>
+        ) : jobs !== null && jobs.length === 0 ? (
+          <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] px-5 py-7 text-center text-xs text-zinc-600">
+            Nenhum trabalho ainda. Crie um acima para acompanhar aqui.
+          </div>
+        ) : (
+          <ul className="mt-3 divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.07]">
+            {(jobs ?? []).map((listed) => {
+              const active = !isTerminalJobStatus(listed.status);
+              return (
+                <li key={listed.id} className="flex flex-wrap items-center gap-3 bg-[#0c0c0e] px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-zinc-200">
+                      {jobTypeLabel(listed.type)}
+                      <span className="ml-2 text-xs font-normal text-zinc-500">
+                        {formatJobTime(listed.queuedAt)}
+                      </span>
+                    </p>
+                    {listed.status === "queued" && (
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Posição {listed.queuePosition ?? "—"} na fila
+                      </p>
+                    )}
+                    {listed.status === "failed" && listed.error?.message && (
+                      <p className="mt-0.5 text-xs leading-relaxed text-red-300/80">
+                        {listed.error.message}
+                      </p>
+                    )}
+                  </div>
+                  <span className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${statusChipClass(listed.status)}`}>
+                    {jobStatusLabel(listed.status)}
+                  </span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => attach(listed)} className={secondaryButtonClass}>
+                      {active ? "Acompanhar" : listed.status === "succeeded" ? "Ver resultado" : "Ver"}
+                    </button>
+                    {active && (
+                      <button
+                        type="button"
+                        onClick={() => void cancelFromList(listed)}
+                        className={secondaryButtonClass}
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
+          O resultado fica disponível por 30 minutos depois que o trabalho termina.
+        </p>
+      </div>
+    </div>
+  );
+}

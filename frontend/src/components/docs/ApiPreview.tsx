@@ -5,6 +5,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiFetch, ApiError } from "@lib/auth/http";
 import { Icon } from "@components/dashboard/icons";
 import type { ApiDoc, DocPreview } from "@lib/docs";
+import JobsPlayground, { JobRunner } from "@components/docs/JobPlayground";
+import { classifyJobResult, jobOfferForDoc, type JobView } from "@lib/jobs";
 
 const SHAZAM_SAMPLE =
   "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/57/a5/85/57a585aa-f1bc-7619-881b-f8a04a5541d5/mzaf_6906185026678279401.plus.aac.p.m4a";
@@ -1260,6 +1262,26 @@ function PreviewResult({
   }
 }
 
+/** Resultado real de um trabalho no preview limpo do tipo certo. */
+function renderJobResult(job: JobView) {
+  switch (classifyJobResult(job.result)) {
+    case "image":
+      return <PreviewResult preview="image-generation" data={job.result} />;
+    case "media":
+      return <MediaResult data={job.result} />;
+    case "download":
+      return <DownloadResult data={job.result} />;
+    case "tiktok-images":
+      return <TikTokImagesResult data={job.result} />;
+    case "summary":
+      return <AudioSummarizeResult data={job.result} />;
+    case "text":
+      return <TranscribeResult data={job.result} />;
+    default:
+      return <EmptyResult message="Trabalho concluído, mas sem mídia para mostrar aqui." />;
+  }
+}
+
 interface ImageJobStatus {
   id: string;
   status: string;
@@ -1295,6 +1317,12 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
   // só status, posição real na fila e segundos decorridos desde o envio.
   const [jobInfo, setJobInfo] = useState<{ status: string; queuePosition: number | null } | null>(null);
   const [jobElapsedSec, setJobElapsedSec] = useState(0);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [offerRunner, setOfferRunner] = useState<{
+    key: number;
+    payload: Record<string, unknown>;
+  } | null>(null);
+  const offerKeyRef = useRef(0);
   const pollAbortRef = useRef<AbortController | null>(null);
   const jobIdRef = useRef<string | null>(null);
 
@@ -1316,6 +1344,24 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
     }
     pollAbortRef.current?.abort();
     setError("Geração cancelada.");
+  }
+
+  if (preview === "jobs") {
+    return <JobsPlayground renderResult={renderJobResult} />;
+  }
+
+  // Play, Spotify e YTDL: a origem recusa este servidor com frequência.
+  // O playground oferece enviar como trabalho (mais tempo e nova
+  // tentativa de resolução), com o custo dito antes do clique.
+  const jobOffer = jobOfferForDoc(doc.slug, values);
+
+  function sendAsJob(): void {
+    if (!jobOffer) return;
+    offerKeyRef.current += 1;
+    setOfferRunner({ key: offerKeyRef.current, payload: jobOffer.payload });
+    setError(null);
+    setErrorStatus(null);
+    setResult(null);
   }
 
   const hasValues =
@@ -1616,12 +1662,15 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
 
     setLoading(true);
     setError(null);
+    setErrorStatus(null);
+    setOfferRunner(null);
     setResult(null);
 
     try {
       const data = await apiFetch<unknown>(`${doc.path}?${params.toString()}`);
       setResult(data);
     } catch (requestError) {
+      setErrorStatus(requestError instanceof ApiError ? requestError.status : null);
       setError(
         requestError instanceof ApiError
           ? requestError.message
@@ -1753,9 +1802,37 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
       {error && (
         <div
           role="alert"
-          className="mt-4 rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs text-red-200"
+          className="mt-4 rounded-xl border border-red-400/20 bg-red-400/[0.06] px-4 py-3 text-xs leading-relaxed text-red-200"
         >
           {error}
+        </div>
+      )}
+
+      {error && jobOffer && !offerRunner && errorStatus !== null && errorStatus >= 500 && (
+        <div className="mt-3 rounded-xl border border-violet-400/20 bg-violet-400/[0.06] px-4 py-3">
+          <p className="text-xs leading-relaxed text-zinc-300">
+            Você pode enviar como trabalho: ele roda em segundo plano com mais tempo e
+            uma nova tentativa de resolução. Criar consome mais 1 request; acompanhar e
+            cancelar não consomem. Se a origem continuar recusando, o trabalho mostra o
+            erro real aqui.
+          </p>
+          <button
+            type="button"
+            onClick={sendAsJob}
+            className="mt-3 flex h-9 items-center justify-center rounded-lg border border-violet-400/25 bg-violet-400/[0.1] px-4 text-xs font-semibold text-violet-100 transition hover:bg-violet-400/20"
+          >
+            Enviar como trabalho
+          </button>
+        </div>
+      )}
+
+      {offerRunner && (
+        <div className="mt-4">
+          <JobRunner
+            key={offerRunner.key}
+            payload={offerRunner.payload}
+            renderResult={renderJobResult}
+          />
         </div>
       )}
 
@@ -1796,7 +1873,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
         ) : result !== null ? (
           <PreviewResult preview={preview} data={result} />
         ) : (
-          !error && (
+          !error && !offerRunner && (
             <div className="rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] px-5 py-7 text-center text-xs text-zinc-600">
               Preencha os campos e execute para ver o resultado.
             </div>

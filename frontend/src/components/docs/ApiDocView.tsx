@@ -202,8 +202,47 @@ function buildExample(
   }
 
   const queryString = query.toString();
-  const url = `${base}${doc.path}${doc.preview !== "image-generation" && queryString ? `?${queryString}` : ""}`;
+  const url = `${base}${doc.path}${doc.preview !== "image-generation" && doc.preview !== "jobs" && queryString ? `?${queryString}` : ""}`;
   const responseType = isBinaryResponse(doc.path) ? "blob" : "json";
+
+  if (doc.preview === "jobs") {
+    return [
+      "// Criar o trabalho (só esta chamada consome request):",
+      "const created = await fetch(",
+      `  "${url}",`,
+      "  {",
+      '    method: "POST",',
+      "    headers: {",
+      '      "Content-Type": "application/json",',
+      `      "x-apikey": \`${token}\``,
+      "    },",
+      "    body: JSON.stringify({",
+      '      type: "download",',
+      '      platform: "play_audio",',
+      '      name: "Shape of You"',
+      "    }),",
+      "  }",
+      ");",
+      "const { job } = await created.json(); // 202, estado real na fila",
+      "",
+      "// Consultar o andamento (não consome request):",
+      `const status = await fetch(\`${base}/api/jobs/\${job.id}\`, {`,
+      `  headers: { "x-apikey": \`${token}\` }`,
+      "});",
+      "const current = (await status.json()).job;",
+      "// current.status: queued, running, succeeded, failed,",
+      "// cancelled ou expired. Em succeeded, current.result traz a mídia.",
+      "",
+      "// Listar os seus trabalhos e cancelar um deles:",
+      `await fetch("${base}/api/jobs?limit=20", {`,
+      `  headers: { "x-apikey": \`${token}\` }`,
+      "});",
+      `await fetch(\`${base}/api/jobs/\${job.id}\`, {`,
+      '  method: "DELETE",',
+      `  headers: { "x-apikey": \`${token}\` }`,
+      "});"
+    ].join("\n");
+  }
 
   if (doc.preview === "image-generation") {
     const prompt = doc.example?.prompt ?? "Uma cidade futurista ao pôr do sol, arte digital";

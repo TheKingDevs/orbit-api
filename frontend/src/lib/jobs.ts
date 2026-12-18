@@ -1,0 +1,296 @@
+/**
+ * Trabalhos (Jobs): tipos e regras puras do playground.
+ *
+ * Um único endereço cria, lista, consulta e cancela trabalhos.
+ * Só criar consome cota; consultar, listar e cancelar não consomem.
+ * O estado mostrado é sempre o estado real devolvido pelo servidor:
+ * nada de porcentagem ou tempo estimado inventados aqui.
+ */
+
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export interface JobView {
+  id: string;
+  type: string;
+  status: JobStatus;
+  queuePosition: number | null;
+  queuedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  result?: unknown;
+  error?: { message?: string; status?: number };
+}
+
+export function isTerminalJobStatus(status: string): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "expired"
+  );
+}
+
+export function jobStatusLabel(status: string): string {
+  switch (status) {
+    case "queued":
+      return "Na fila";
+    case "running":
+      return "Em execução";
+    case "succeeded":
+      return "Concluído";
+    case "failed":
+      return "Falhou";
+    case "cancelled":
+      return "Cancelado";
+    case "expired":
+      return "Expirado";
+    default:
+      return status;
+  }
+}
+
+export function jobTypeLabel(type: string): string {
+  switch (type) {
+    case "image-generation":
+    case "image":
+      return "Imagem";
+    case "download":
+      return "Download";
+    case "transcription":
+      return "Transcrição";
+    case "audio-summary":
+      return "Resumo de áudio";
+    default:
+      return type;
+  }
+}
+
+/**
+ * Ritmo de consulta do estado real: 2s no começo, quando o trabalho
+ * costuma terminar, e 5s depois de 30s, para não martelar o servidor
+ * em trabalho longo. A consulta não consome cota.
+ */
+export function jobPollDelayMs(elapsedMs: number): number {
+  return elapsedMs < 30_000 ? 2_000 : 5_000;
+}
+
+export type JobPlatformInput = "url" | "name" | "url-or-name";
+
+export interface JobPlatform {
+  value: string;
+  label: string;
+  input: JobPlatformInput;
+  mediaTypes?: string[];
+  mediaTypeDefault?: string;
+}
+
+/** Plataformas de download aceitas na criação do trabalho. */
+export const JOB_PLATFORMS: JobPlatform[] = [
+  { value: "play_audio", label: "Play Audio", input: "name" },
+  { value: "play_video", label: "Play Video", input: "name" },
+  { value: "spotify", label: "Spotify", input: "url-or-name" },
+  { value: "ytdl_audio", label: "YTDL Áudio", input: "url" },
+  { value: "ytdl_video", label: "YTDL Vídeo", input: "url" },
+  { value: "instagram", label: "Instagram", input: "url", mediaTypes: ["video", "image", "album"], mediaTypeDefault: "video" },
+  { value: "pinterest", label: "Pinterest", input: "url", mediaTypes: ["image", "gif", "video"], mediaTypeDefault: "image" },
+  { value: "facebook", label: "Facebook", input: "url", mediaTypes: ["video", "image"], mediaTypeDefault: "video" },
+  { value: "tiktok_video", label: "TikTok Video", input: "url" },
+  { value: "tiktok_audio", label: "TikTok Audio", input: "url" },
+  { value: "tiktok_images", label: "TikTok Imagens", input: "url" },
+  { value: "threads", label: "Threads", input: "url", mediaTypes: ["auto", "video", "image"], mediaTypeDefault: "auto" },
+  { value: "twitter", label: "Twitter / X", input: "url", mediaTypes: ["auto", "video", "image"], mediaTypeDefault: "auto" },
+  { value: "soundcloud", label: "SoundCloud", input: "url" },
+  { value: "capcut", label: "CapCut", input: "url" },
+  { value: "google-drive", label: "Google Drive", input: "url" }
+];
+
+export function jobPlatform(value: string): JobPlatform | undefined {
+  return JOB_PLATFORMS.find((platform) => platform.value === value);
+}
+
+export interface ImageJobInput {
+  prompt: string;
+  width?: string;
+  height?: string;
+  seed?: string;
+  model?: string;
+}
+
+export type JobPayloadResult =
+  | { payload: Record<string, unknown> }
+  | { error: string };
+
+function optionalPositiveInt(
+  value: string | undefined,
+  label: string,
+  min: number,
+  max: number
+): { value?: number; error?: string } {
+  const raw = value?.trim();
+  if (!raw) return {};
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    return { error: `${label} deve ser um número inteiro entre ${min} e ${max}.` };
+  }
+  return { value: parsed };
+}
+
+/** Monta o corpo de criação de um trabalho de imagem, validando antes de enviar. */
+export function buildImageJobPayload(input: ImageJobInput): JobPayloadResult {
+  const prompt = input.prompt.trim();
+  if (!prompt) return { error: "Descreva a imagem que deseja gerar." };
+  if (prompt.length > 2000) {
+    return { error: "A descrição da imagem deve ter no máximo 2.000 caracteres." };
+  }
+
+  const payload: Record<string, unknown> = { type: "image", prompt };
+  const width = optionalPositiveInt(input.width, "A largura", 64, 2048);
+  if (width.error) return { error: width.error };
+  if (width.value !== undefined) payload.width = width.value;
+  const height = optionalPositiveInt(input.height, "A altura", 64, 2048);
+  if (height.error) return { error: height.error };
+  if (height.value !== undefined) payload.height = height.value;
+  const seed = optionalPositiveInt(input.seed, "A semente", 0, 2_147_483_647);
+  if (seed.error) return { error: seed.error };
+  if (seed.value !== undefined) payload.seed = seed.value;
+
+  const model = input.model?.trim();
+  if (model) {
+    if (model !== "flux" && model !== "turbo") {
+      return { error: "O modelo deve ser flux ou turbo." };
+    }
+    payload.model = model;
+  }
+  return { payload };
+}
+
+export interface DownloadJobInput {
+  platform: string;
+  url?: string;
+  name?: string;
+  mediaType?: string;
+}
+
+/** Monta o corpo de criação de um trabalho de download, validando antes de enviar. */
+export function buildDownloadJobPayload(input: DownloadJobInput): JobPayloadResult {
+  const platform = jobPlatform(input.platform);
+  if (!platform) return { error: "Escolha uma plataforma válida." };
+
+  const url = input.url?.trim() ?? "";
+  const name = input.name?.trim() ?? "";
+  const payload: Record<string, unknown> = {
+    type: "download",
+    platform: platform.value
+  };
+
+  if (platform.input === "name") {
+    if (!name) return { error: "Informe o nome para pesquisar." };
+    payload.name = name.slice(0, 500);
+  } else if (platform.input === "url-or-name") {
+    if (!url && !name) {
+      return { error: "Informe o link da faixa ou o nome da música." };
+    }
+    if (url) payload.url = url;
+    if (name) payload.name = name;
+  } else {
+    if (!url) return { error: "Informe o link do conteúdo." };
+    payload.url = url;
+  }
+
+  if (platform.mediaTypes) {
+    const mediaType = input.mediaType?.trim() || platform.mediaTypeDefault;
+    if (!mediaType || !platform.mediaTypes.includes(mediaType)) {
+      return {
+        error: `O tipo de mídia deve ser: ${platform.mediaTypes.join(", ")}.`
+      };
+    }
+    payload.mediaType = mediaType;
+  }
+  return { payload };
+}
+
+/**
+ * Recursos cuja origem recusa o servidor com frequência: o playground
+ * deles oferece enviar como trabalho, com consentimento claro, em vez
+ * de terminar só no erro. Devolve o corpo do trabalho a partir dos
+ * campos já preenchidos, ou null quando o recurso não tem essa oferta
+ * ou falta o campo principal.
+ */
+export function jobOfferForDoc(
+  slug: string[],
+  values: Record<string, string>
+): { payload: Record<string, unknown>; label: string } | null {
+  const key = slug.join("/");
+  const name = values.name?.trim() ?? "";
+  const url = values.url?.trim() ?? "";
+
+  switch (key) {
+    case "downloads/play-audio":
+      return name
+        ? { payload: { type: "download", platform: "play_audio", name }, label: "Play Audio" }
+        : null;
+    case "downloads/play-video":
+      return name
+        ? { payload: { type: "download", platform: "play_video", name }, label: "Play Video" }
+        : null;
+    case "downloads/spotify": {
+      if (!url && !name) return null;
+      const payload: Record<string, unknown> = { type: "download", platform: "spotify" };
+      if (url) payload.url = url;
+      if (name) payload.name = name;
+      return { payload, label: "Spotify" };
+    }
+    case "downloads/ytdl-audio":
+      return url
+        ? { payload: { type: "download", platform: "ytdl_audio", url }, label: "YTDL Áudio" }
+        : null;
+    case "downloads/ytdl-video":
+      return url
+        ? { payload: { type: "download", platform: "ytdl_video", url }, label: "YTDL Vídeo" }
+        : null;
+    default:
+      return null;
+  }
+}
+
+export type JobResultKind =
+  | "image"
+  | "media"
+  | "download"
+  | "tiktok-images"
+  | "summary"
+  | "text"
+  | "none";
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function hasText(record: Record<string, unknown>, key: string): boolean {
+  return typeof record[key] === "string" && (record[key] as string).trim().length > 0;
+}
+
+/** Classifica o resultado real do trabalho para o preview limpo certo. */
+export function classifyJobResult(result: unknown): JobResultKind {
+  const record = asRecord(result);
+  if (!record) return "none";
+  if (Array.isArray(record.imagens) && record.imagens.length > 0) {
+    return "tiktok-images";
+  }
+  if (hasText(record, "summary")) return "summary";
+  if (hasText(record, "imageUrl") || hasText(record, "img")) return "image";
+  if (Array.isArray(record.media) && record.media.length > 0) return "download";
+  if (hasText(record, "filename") && hasText(record, "previewUrl")) return "download";
+  if (hasText(record, "downloadUrl")) return "media";
+  if (Array.isArray(record.images) && record.images.length > 0) return "media";
+  if (hasText(record, "text")) return "text";
+  return "none";
+}

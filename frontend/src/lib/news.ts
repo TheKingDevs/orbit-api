@@ -50,7 +50,10 @@ export const NEWS: NewsEntry[] = [
       "Documento, planilha e apresentação públicos do Drive aceitos pelo link copiado do editor; arquivo não compartilhado explica como liberar o acesso.",
       "OCR sem arquivo usa uma imagem de exemplo do próprio site; transcrever e resumir sem arquivo usam uma fala real de exemplo, com transcrição e resumo de verdade.",
       "TikTok Imagens vem com um post de fotos de verdade, em vez de um vídeo que gerava erro de tipo.",
-      "Geração de imagem segue melhor a descrição: exemplo em inglês com todos os elementos, modelo de qualidade já selecionado e descrição em português traduzida antes de gerar quando possível."
+      "Geração de imagem segue melhor a descrição: exemplo em inglês com todos os elementos, modelo de qualidade já selecionado e descrição em português traduzida antes de gerar quando possível.",
+      "Trabalhos ganharam playground: crie trabalho de imagem ou download, acompanhe o estado real, cancele e veja o resultado na mesma tela, com a lista dos seus trabalhos. Só criar consome request.",
+      "Play Audio, Play Video, Spotify, YTDL Áudio e YTDL Vídeo oferecem enviar como trabalho quando a origem recusa, com o custo dito antes: o trabalho roda em segundo plano com mais tempo e uma nova tentativa, e o erro real aparece se nem assim resolver.",
+      "IA de texto não chama mais de limite o que é indisponibilidade: limite só aparece quando o limite gratuito é atingido de verdade, com o tempo de espera real."
     ]
   },
   {
