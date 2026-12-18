@@ -252,7 +252,11 @@ class BaseDownloaderService implements IDownloaderService {
           // continua só com o arquivo e os dados necessários.
           const term = name.trim().slice(0, 500);
           const searchStartedAt = Date.now();
-          const search: any = await devWorldBRService.ytSearch(term);
+          // O play usa o primeiro vídeo da lista: pedir poucos não
+          // muda a coleta (a primeira página inteira aquece o
+          // cache) e não faz o play esperar completar limite que
+          // ele não vai usar.
+          const search: any = await devWorldBRService.ytSearch(term, 5);
           const entries = Array.isArray(search.data) ? search.data : Array.isArray(search.results) ? search.results : [];
           const item = entries.find((entry: any) => entry?.tipo !== 'live' && (entry?.link || entry?.url));
           const rawVideoUrl = item?.link || item?.url;

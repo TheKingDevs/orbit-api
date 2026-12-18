@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
-import { youtubeSearchDirect } from '@services/youtube.service';
+import { clearYoutubeSearchCache, rememberYoutubeSearch, youtubeSearchDirect } from '@services/youtube.service';
 
 const originalFetch = globalThis.fetch;
 
@@ -109,5 +109,108 @@ describe('youtubeSearchDirect', () => {
     const res = await youtubeSearchDirect('   ');
     expect(res.total).toBe(0);
     expect(res.data).toEqual([]);
+  });
+});
+
+describe('youtubeSearchDirect limite e paginação', () => {
+  function renderer(id: string) {
+    return {
+      videoRenderer: {
+        videoId: id,
+        title: { runs: [{ text: `Vídeo ${id}` }] },
+        lengthText: { simpleText: '3:21' },
+        viewCountText: { simpleText: '1 mil visualizações' },
+        ownerText: { runs: [{ text: 'Canal' }] },
+        thumbnail: { thumbnails: [{ url: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` }] }
+      }
+    };
+  }
+  function page(ids: string[], continuation?: string) {
+    return {
+      contents: {
+        section: {
+          contents: [
+            ...ids.map(renderer),
+            ...(continuation
+              ? [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: continuation } } } }]
+              : [])
+          ]
+        }
+      }
+    };
+  }
+  const ids = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `${prefix}${String(i).padStart(9, '0')}`);
+
+  /** Fonte falsa paginada: 20 + 19 + 20, com um repetido na 2ª. */
+  function mockPagedFetch() {
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.continuation === 'token-pagina-2') {
+        return Response.json(page([...ids('b', 19), ids('a', 1)[0]], 'token-pagina-3'));
+      }
+      if (body.continuation === 'token-pagina-3') {
+        return Response.json(page(ids('c', 20)));
+      }
+      return Response.json(page(ids('a', 20), 'token-pagina-2'));
+    }) as unknown as typeof fetch;
+    return bodies;
+  }
+
+  beforeEach(() => clearYoutubeSearchCache());
+  afterEach(() => clearYoutubeSearchCache());
+
+  test('limite 50 pagina até juntar 50, sem repetir vídeo', async () => {
+    const bodies = mockPagedFetch();
+    const res = await youtubeSearchDirect('termo paginado cinquenta', 50);
+    expect(res.total).toBe(50);
+    expect(new Set(res.data.map(item => item.id)).size).toBe(50);
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0].query).toBe('termo paginado cinquenta');
+    expect(bodies[1].continuation).toBe('token-pagina-2');
+    expect(bodies[2].continuation).toBe('token-pagina-3');
+  });
+
+  test('limites 5, 10 e 20 cortam exatos sem paginar à toa', async () => {
+    const bodies = mockPagedFetch();
+    expect((await youtubeSearchDirect('termo paginado cinco', 5)).total).toBe(5);
+    expect(bodies).toHaveLength(1);
+    // Cache da primeira página já cobre limites maiores até 20.
+    expect((await youtubeSearchDirect('termo paginado cinco', 10)).total).toBe(10);
+    expect((await youtubeSearchDirect('termo paginado cinco', 20)).total).toBe(20);
+    expect(bodies).toHaveLength(1);
+    // Limite 50 retoma da continuação guardada, sem reler a 1ª página.
+    const fifty = await youtubeSearchDirect('termo paginado cinco', 50);
+    expect(fifty.total).toBe(50);
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1].continuation).toBe('token-pagina-2');
+  });
+
+  test('lista curta da alternativa não prende limite maior', async () => {
+    rememberYoutubeSearch('termo alternativa curta', ids('x', 10).map(id => ({
+      tipo: 'video' as const,
+      id,
+      url: `https://www.youtube.com/watch?v=${id}`,
+      titulo: `Vídeo ${id}`,
+      thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      views: 0
+    })));
+    const bodies = mockPagedFetch();
+    // Limite coberto pela lista guardada não consulta a fonte.
+    expect((await youtubeSearchDirect('termo alternativa curta', 10)).total).toBe(10);
+    expect(bodies).toHaveLength(0);
+    // Limite maior completa pela fonte direta até o pedido.
+    const res = await youtubeSearchDirect('termo alternativa curta', 50);
+    expect(res.total).toBe(50);
+    expect(bodies.length).toBeGreaterThan(0);
+  });
+
+  test('fonte esgotada: total menor que o limite é o total real', async () => {
+    globalThis.fetch = (async () => Response.json(page(ids('z', 3)))) as unknown as typeof fetch;
+    const res = await youtubeSearchDirect('termo raro esgotado', 50);
+    expect(res.total).toBe(3);
+    expect(res.complete).toBe(true);
   });
 });

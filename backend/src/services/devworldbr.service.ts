@@ -308,15 +308,28 @@ class DevWorldBRService implements IDevWorldBRService {
     const label = language === 'pt' ? 'ytsearch' : 'ytsearch_v2';
     const endpoint = language === 'pt' ? 'pesquisas/youtube/v1' : 'pesquisas/youtube/v2';
     try {
-      return await hedgedFirstSuccessful<SdkResponse>(
+      // Lista menor que o limite pedido não vence a corrida sozinha:
+      // a alternativa entrega uma página só, e era ela vencendo que
+      // cortava limite 50 no tamanho dela. Ela continua de reserva
+      // quando a direta falha ou também volta curta; lista direta
+      // completa (fonte esgotada) é suficiente mesmo curta.
+      const result = await hedgedFirstSuccessful<{ response: SdkResponse; sufficient: boolean }>(
         async () => {
           const direct = await youtubeService.search(text, limit, language);
           if (direct.total <= 0) throw new Error('Busca direta retornou 0 resultados.');
-          return direct as unknown as SdkResponse;
+          const { complete, ...response } = direct;
+          return {
+            response: response as unknown as SdkResponse,
+            // `cached` curto só volta depois de a direta tentar
+            // completar e falhar: chamar a alternativa de novo
+            // devolveria a mesma lista guardada.
+            sufficient: Boolean(complete) || Boolean(direct.cached)
+              || direct.total >= Math.max(1, Math.min(limit, 50))
+          };
         },
         async () => {
-          // Lista completa da alternativa: entra no mesmo cache da
-          // busca direta e a resposta corta no limite pedido.
+          // Lista da alternativa: entra no mesmo cache da busca
+          // direta (como incompleta) e a resposta corta no limite.
           const normalized = normalizeYoutubeSearch(
             await execute(label, () => providerRequest(endpoint, { query: text })),
             text,
@@ -326,10 +339,15 @@ class DevWorldBRService implements IDevWorldBRService {
           if (Number(normalized.total ?? 0) <= 0) throw new Error('Busca alternativa retornou 0 resultados.');
           rememberYoutubeSearch(text, searchItemsToCache(normalized));
           const data = (normalized.data as unknown[]).slice(0, Math.max(1, Math.min(limit, 50)));
-          return { ...normalized, total: data.length, data } as SdkResponse;
+          return {
+            response: { ...normalized, total: data.length, data } as SdkResponse,
+            sufficient: data.length >= Math.max(1, Math.min(limit, 50))
+          };
         },
-        SEARCH_HEDGE_MS
+        SEARCH_HEDGE_MS,
+        candidate => candidate.sufficient
       );
+      return result.response;
     } catch {
       throw new DangerError('Não foi possível buscar vídeos no momento.', 502);
     }
