@@ -26,7 +26,26 @@ interface PreviewField {
   placeholder: string;
   hint?: string;
   multiline?: boolean;
+  /** Valores fechados viram seletor, sem digitar tipo errado. */
+  options?: { value: string; label: string }[];
 }
+
+const LANGUAGE_OPTIONS = [
+  { value: "auto", label: "Automático" },
+  { value: "pt", label: "Português" },
+  { value: "en", label: "Inglês" }
+];
+
+const STYLE_OPTIONS = [
+  { value: "paragraph", label: "Parágrafo" },
+  { value: "bullets", label: "Tópicos" }
+];
+
+const LENGTH_OPTIONS = [
+  { value: "short", label: "Curto" },
+  { value: "medium", label: "Médio" },
+  { value: "detailed", label: "Detalhado" }
+];
 
 interface YouTubeItem {
   title: string;
@@ -134,19 +153,19 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
     case "summarize":
       return [
         { name: "text", label: "Texto para resumir", placeholder: "Cole aqui o texto que deseja resumir.", multiline: true },
-        { name: "language", label: "Idioma", placeholder: "auto, pt ou en", hint: "Padrão: auto." },
-        { name: "style", label: "Formato", placeholder: "paragraph ou bullets" },
-        { name: "length", label: "Tamanho", placeholder: "short, medium ou detailed" }
+        { name: "language", label: "Idioma", placeholder: "auto", options: LANGUAGE_OPTIONS },
+        { name: "style", label: "Formato", placeholder: "paragraph", options: STYLE_OPTIONS },
+        { name: "length", label: "Tamanho", placeholder: "medium", options: LENGTH_OPTIONS }
       ];
     case "audio-summarize":
       return [
-        { name: "language", label: "Idioma do áudio", placeholder: "auto, pt ou en", hint: "Padrão: auto." },
-        { name: "style", label: "Formato do resumo", placeholder: "paragraph ou bullets" },
-        { name: "length", label: "Tamanho do resumo", placeholder: "short, medium ou detailed" }
+        { name: "language", label: "Idioma do áudio", placeholder: "auto", options: LANGUAGE_OPTIONS },
+        { name: "style", label: "Formato do resumo", placeholder: "paragraph", options: STYLE_OPTIONS },
+        { name: "length", label: "Tamanho do resumo", placeholder: "medium", options: LENGTH_OPTIONS }
       ];
     case "ocr":
       return [
-        { name: "language", label: "Idioma do texto", placeholder: "auto, pt ou en", hint: "Padrão: auto." }
+        { name: "language", label: "Idioma do texto", placeholder: "auto", options: LANGUAGE_OPTIONS }
       ];
     case "ai":
       return [
@@ -154,6 +173,15 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           name: "query",
           label: "Pergunta ou instrução",
           placeholder: "Explique o que é a Orbit API em uma frase."
+        },
+        {
+          name: "model",
+          label: "Perfil da resposta",
+          placeholder: "rapido",
+          options: [
+            { value: "rapido", label: "Rápido" },
+            { value: "equilibrado", label: "Equilibrado" }
+          ]
         }
       ];
     case "image-generation":
@@ -162,7 +190,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         { name: "width", label: "Largura", placeholder: "1024" },
         { name: "height", label: "Altura", placeholder: "1024" },
         { name: "seed", label: "Semente (opcional)", placeholder: "42" },
-        { name: "model", label: "Modelo (opcional)", placeholder: "flux ou turbo" }
+        { name: "model", label: "Modelo", placeholder: "flux", options: [{ value: "flux", label: "Flux (mais qualidade)" }, { value: "turbo", label: "Turbo (mais rápido)" }] }
       ];
     case "youtube":
       return [
@@ -182,8 +210,12 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         {
           name: "type",
           label: "Tipo de mídia",
-          placeholder: "image, gif ou video",
-          hint: "Padrão: image"
+          placeholder: "image",
+          options: [
+            { value: "image", label: "Imagem" },
+            { value: "gif", label: "GIF" },
+            { value: "video", label: "Vídeo" }
+          ]
         }
       ];
     case "shazam":
@@ -223,14 +255,18 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         fields.push({
           name: "type",
           label: "Tipo de mídia",
-          placeholder: "auto, video ou image",
-          hint: "Padrão: auto."
+          placeholder: "auto",
+          options: [
+            { value: "auto", label: "Automático" },
+            { value: "video", label: "Vídeo" },
+            { value: "image", label: "Imagem" }
+          ]
         });
       }
       return fields;
     }
     case "media":
-      if (doc.slug.includes("play-audio")) {
+      if (doc.path.endsWith("/play_audio")) {
         return [
           {
             name: "name",
@@ -239,7 +275,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           }
         ];
       }
-      if (doc.slug.includes("play-video")) {
+      if (doc.path.endsWith("/play_video")) {
         return [
           {
             name: "name",
@@ -248,7 +284,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           }
         ];
       }
-      if (doc.slug.includes("instagram")) {
+      if (doc.path.endsWith("/instagram")) {
         return [
           {
             name: "url",
@@ -258,21 +294,28 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "type",
             label: "Tipo de mídia",
-            placeholder: "video, image ou album",
-            hint: "Use album para todas as imagens."
+            placeholder: "video",
+            hint: "Álbum traz todas as imagens.",
+            options: [
+              { value: "video", label: "Vídeo" },
+              { value: "image", label: "Imagem" },
+              { value: "album", label: "Álbum" }
+            ]
           }
         ];
       }
-      if (doc.slug.some((slug) => slug.includes("tiktok"))) {
+      if (doc.path.includes("/tiktok_")) {
         return [
           {
             name: "url",
-            label: "URL do vídeo do TikTok",
+            label: doc.path.endsWith("/tiktok_audio")
+              ? "URL do vídeo do TikTok"
+              : "URL do post do TikTok",
             placeholder: "https://vm.tiktok.com/..."
           }
         ];
       }
-      if (doc.slug.includes("facebook")) {
+      if (doc.path.endsWith("/facebook")) {
         return [
           {
             name: "url",
@@ -282,12 +325,15 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           {
             name: "type",
             label: "Tipo de mídia",
-            placeholder: "video ou image",
-            hint: "Padrão: video."
+            placeholder: "video",
+            options: [
+              { value: "video", label: "Vídeo" },
+              { value: "image", label: "Imagem" }
+            ]
           }
         ];
       }
-      if (doc.slug.includes("soundcloud")) {
+      if (doc.path.endsWith("/soundcloud")) {
         return [
           {
             name: "url",
@@ -296,7 +342,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           }
         ];
       }
-      if (doc.slug.includes("spotify")) {
+      if (doc.path.endsWith("/spotify")) {
         return [
           {
             name: "url",
@@ -310,7 +356,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
           }
         ];
       }
-      if (doc.slug.includes("capcut")) {
+      if (doc.path.endsWith("/capcut")) {
         return [
           {
             name: "url",
@@ -355,8 +401,8 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
         {
           name: "language",
           label: "Idioma do áudio",
-          placeholder: "auto, pt ou en",
-          hint: "Padrão: auto."
+          placeholder: "auto",
+          options: LANGUAGE_OPTIONS
         }
       ];
     case "to-gif":
@@ -369,7 +415,7 @@ function fieldsFor(doc: ApiDoc, preview: DocPreview): PreviewField[] {
 function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
   switch (preview) {
     case "ai":
-      return { query: "Explique o que é a Orbit API em uma frase." };
+      return { query: "Explique o que é a Orbit API em uma frase.", model: "rapido" };
     case "summarize":
       return {
         text: "A Orbit API reúne downloads, inteligência artificial, canvas, stickers e utilitários em uma única integração para bots e projetos.",
@@ -406,31 +452,31 @@ function defaultsFor(doc: ApiDoc, preview: DocPreview): Record<string, string> {
       return examples[doc.slug[1]] ?? {};
     }
     case "media":
-      if (doc.slug.includes("play-audio")) {
+      if (doc.path.endsWith("/play_audio")) {
         return { name: "Shape of You" };
       }
-      if (doc.slug.includes("play-video")) {
+      if (doc.path.endsWith("/play_video")) {
         return { name: "Vídeo de gatos fofos" };
       }
-      if (doc.slug.includes("instagram")) {
+      if (doc.path.endsWith("/instagram")) {
         return {
           url: "https://www.instagram.com/reel/DfZkZLXP0gw/?vrfl=emx5aWQ5czR0ZmZo",
           type: "video"
         };
       }
-      if (doc.slug.some((slug) => slug.includes("tiktok"))) {
+      if (doc.path.includes("/tiktok_")) {
         return { url: "https://vm.tiktok.com/ZSpk6mMKE/" };
       }
-      if (doc.slug.includes("facebook")) {
+      if (doc.path.endsWith("/facebook")) {
         return { url: "https://www.facebook.com/cnn/videos/10155529876156509/", type: "video" };
       }
-      if (doc.slug.includes("soundcloud")) {
+      if (doc.path.endsWith("/soundcloud")) {
         return { url: SOUNDCLOUD_SAMPLE };
       }
-      if (doc.slug.includes("spotify")) {
+      if (doc.path.endsWith("/spotify")) {
         return { url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" };
       }
-      if (doc.slug.includes("capcut")) {
+      if (doc.path.endsWith("/capcut")) {
         return { url: "https://www.capcut.com/template-detail/7558294474535750973" };
       }
       return { url: "https://www.youtube.com/watch?v=kJQP7kiw5Fk" };
@@ -1387,7 +1433,7 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
   // Play, Spotify e YTDL: a origem recusa este servidor com frequência.
   // O playground oferece enviar como trabalho (mais tempo e nova
   // tentativa de resolução), com o custo dito antes do clique.
-  const jobOffer = jobOfferForDoc(doc.slug, values);
+  const jobOffer = jobOfferForDoc(doc.path, values);
 
   function sendAsJob(): void {
     if (!jobOffer) return;
@@ -1741,7 +1787,21 @@ export default function ApiPreview({ doc, preview }: { doc: ApiDoc; preview: Doc
                 <span className="mb-1.5 block text-xs font-medium text-zinc-500">
                   {field.label}
                 </span>
-                {field.multiline ? (
+                {field.options ? (
+                  <select
+                    value={values[field.name] ?? field.placeholder}
+                    onChange={(event) =>
+                      setValues((current) => ({ ...current, [field.name]: event.target.value }))
+                    }
+                    className="h-11 w-full rounded-xl border border-white/[0.08] bg-[#0c0c0e] px-3 text-sm text-white outline-none transition focus:border-white/20"
+                  >
+                    {field.options.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : field.multiline ? (
                   <textarea
                     value={values[field.name] ?? ""}
                     onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}

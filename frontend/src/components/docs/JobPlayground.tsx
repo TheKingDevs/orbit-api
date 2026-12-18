@@ -266,6 +266,14 @@ function formatJobTime(iso: string): string {
 
 type JobKind = "image" | "download";
 
+const MEDIA_TYPE_LABELS: Record<string, string> = {
+  auto: "Automático",
+  video: "Vídeo",
+  image: "Imagem",
+  album: "Álbum",
+  gif: "GIF"
+};
+
 export default function JobsPlayground({ renderResult }: { renderResult: JobResultRenderer }) {
   const [kind, setKind] = useState<JobKind>("image");
   const [image, setImage] = useState({
@@ -276,7 +284,8 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
     model: ""
   });
   const [download, setDownload] = useState({
-    platform: "play_audio",
+    platform: "play",
+    variant: "",
     url: "",
     name: "Shape of You",
     mediaType: ""
@@ -457,7 +466,7 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
               <select
                 value={download.platform}
                 onChange={(event) =>
-                  setDownload({ ...download, platform: event.target.value, mediaType: "" })
+                  setDownload({ ...download, platform: event.target.value, variant: "", mediaType: "" })
                 }
                 className={inputClass}
               >
@@ -468,6 +477,37 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
                 ))}
               </select>
             </label>
+            {platform?.variants && (
+              <div>
+                <span className={labelClass}>Tipo</span>
+                <div
+                  role="radiogroup"
+                  aria-label="Tipo"
+                  className="flex flex-wrap gap-1 rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-1 sm:inline-flex"
+                >
+                  {platform.variants.map((variant) => {
+                    const selected =
+                      (download.variant || platform.variants?.[0]?.value) === variant.value;
+                    return (
+                      <button
+                        key={variant.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setDownload({ ...download, variant: variant.value })}
+                        className={`h-10 flex-1 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 sm:flex-none ${
+                          selected
+                            ? "bg-violet-400/20 text-violet-100"
+                            : "text-zinc-500 hover:text-violet-200"
+                        }`}
+                      >
+                        {variant.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               {platform && platform.input !== "name" && (
                 <label className="block">
@@ -515,7 +555,7 @@ export default function JobsPlayground({ renderResult }: { renderResult: JobResu
                   >
                     {platform.mediaTypes.map((mediaType) => (
                       <option key={mediaType} value={mediaType}>
-                        {mediaType}
+                        {MEDIA_TYPE_LABELS[mediaType] ?? mediaType}
                       </option>
                     ))}
                   </select>

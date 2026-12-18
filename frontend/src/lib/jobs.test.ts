@@ -40,6 +40,39 @@ describe("trabalhos: corpo de criação", () => {
     assert.ok("error" in invalid && /largura/.test(invalid.error));
   });
 
+  test("plataforma unificada envia o código do tipo escolhido", () => {
+    assert.deepEqual(
+      buildDownloadJobPayload({
+        platform: "tiktok",
+        variant: "tiktok_images",
+        url: "https://www.tiktok.com/@usuario/photo/1"
+      }),
+      {
+        payload: {
+          type: "download",
+          platform: "tiktok_images",
+          url: "https://www.tiktok.com/@usuario/photo/1"
+        }
+      }
+    );
+    // Sem tipo, vale o primeiro; código direto também continua aceito.
+    const playDefault = buildDownloadJobPayload({ platform: "play", name: "Shape of You" });
+    assert.ok("payload" in playDefault);
+    assert.equal(playDefault.payload.platform, "play_audio");
+    const directCode = buildDownloadJobPayload({
+      platform: "ytdl_video",
+      url: "https://youtu.be/x"
+    });
+    assert.ok("payload" in directCode);
+    assert.equal(directCode.payload.platform, "ytdl_video");
+    const invalidVariant = buildDownloadJobPayload({
+      platform: "tiktok",
+      variant: "play_audio",
+      url: "https://vm.tiktok.com/x/"
+    });
+    assert.ok("error" in invalidVariant && /tipo válido/.test(invalidVariant.error));
+  });
+
   test("download por nome, por link e por link ou nome", () => {
     assert.deepEqual(
       buildDownloadJobPayload({ platform: "play_audio", name: "Shape of You" }),
@@ -83,33 +116,33 @@ describe("trabalhos: corpo de criação", () => {
 describe("trabalhos: oferta nos recursos de origem recusada", () => {
   test("play, spotify e ytdl montam o trabalho dos campos preenchidos", () => {
     assert.equal(
-      jobOfferForDoc(["downloads", "play-audio"], { name: "Shape of You" })?.payload.platform,
+      jobOfferForDoc("/api/download/play_audio", { name: "Shape of You" })?.payload.platform,
       "play_audio"
     );
     assert.equal(
-      jobOfferForDoc(["downloads", "play-video"], { name: "gatos" })?.payload.platform,
+      jobOfferForDoc("/api/download/play_video", { name: "gatos" })?.payload.platform,
       "play_video"
     );
     assert.deepEqual(
-      jobOfferForDoc(["downloads", "spotify"], { url: "https://open.spotify.com/track/x" })
+      jobOfferForDoc("/api/download/spotify", { url: "https://open.spotify.com/track/x" })
         ?.payload,
       { type: "download", platform: "spotify", url: "https://open.spotify.com/track/x" }
     );
     assert.equal(
-      jobOfferForDoc(["downloads", "ytdl-audio"], { url: "https://youtu.be/x" })?.payload
+      jobOfferForDoc("/api/download/ytdl_audio", { url: "https://youtu.be/x" })?.payload
         .platform,
       "ytdl_audio"
     );
     assert.equal(
-      jobOfferForDoc(["downloads", "ytdl-video"], { url: "https://youtu.be/x" })?.payload
+      jobOfferForDoc("/api/download/ytdl_video", { url: "https://youtu.be/x" })?.payload
         .platform,
       "ytdl_video"
     );
   });
 
   test("sem campo principal ou fora da lista, não oferece", () => {
-    assert.equal(jobOfferForDoc(["downloads", "play-audio"], {}), null);
-    assert.equal(jobOfferForDoc(["downloads", "instagram"], { url: "https://x" }), null);
+    assert.equal(jobOfferForDoc("/api/download/play_audio", {}), null);
+    assert.equal(jobOfferForDoc("/api/download/instagram", { url: "https://x" }), null);
   });
 });
 

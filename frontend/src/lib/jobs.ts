@@ -82,27 +82,59 @@ export function jobPollDelayMs(elapsedMs: number): number {
 
 export type JobPlatformInput = "url" | "name" | "url-or-name";
 
+export interface JobPlatformVariant {
+  /** Código enviado ao servidor para este tipo. */
+  value: string;
+  label: string;
+}
+
 export interface JobPlatform {
   value: string;
   label: string;
   input: JobPlatformInput;
   mediaTypes?: string[];
   mediaTypeDefault?: string;
+  /** Tipos da plataforma (ex.: TikTok vídeo/áudio/imagens). */
+  variants?: JobPlatformVariant[];
 }
 
-/** Plataformas de download aceitas na criação do trabalho. */
+/**
+ * Plataformas de download aceitas na criação do trabalho, uma por
+ * recurso: o tipo é escolhido à parte, igual ao menu.
+ */
 export const JOB_PLATFORMS: JobPlatform[] = [
-  { value: "play_audio", label: "Play Audio", input: "name" },
-  { value: "play_video", label: "Play Video", input: "name" },
+  {
+    value: "play",
+    label: "Play",
+    input: "name",
+    variants: [
+      { value: "play_audio", label: "Áudio" },
+      { value: "play_video", label: "Vídeo" }
+    ]
+  },
   { value: "spotify", label: "Spotify", input: "url-or-name" },
-  { value: "ytdl_audio", label: "YTDL Áudio", input: "url" },
-  { value: "ytdl_video", label: "YTDL Vídeo", input: "url" },
+  {
+    value: "ytdl",
+    label: "YTDL",
+    input: "url",
+    variants: [
+      { value: "ytdl_audio", label: "Áudio" },
+      { value: "ytdl_video", label: "Vídeo" }
+    ]
+  },
   { value: "instagram", label: "Instagram", input: "url", mediaTypes: ["video", "image", "album"], mediaTypeDefault: "video" },
   { value: "pinterest", label: "Pinterest", input: "url", mediaTypes: ["image", "gif", "video"], mediaTypeDefault: "image" },
   { value: "facebook", label: "Facebook", input: "url", mediaTypes: ["video", "image"], mediaTypeDefault: "video" },
-  { value: "tiktok_video", label: "TikTok Video", input: "url" },
-  { value: "tiktok_audio", label: "TikTok Audio", input: "url" },
-  { value: "tiktok_images", label: "TikTok Imagens", input: "url" },
+  {
+    value: "tiktok",
+    label: "TikTok",
+    input: "url",
+    variants: [
+      { value: "tiktok_video", label: "Vídeo" },
+      { value: "tiktok_audio", label: "Áudio" },
+      { value: "tiktok_images", label: "Imagens" }
+    ]
+  },
   { value: "threads", label: "Threads", input: "url", mediaTypes: ["auto", "video", "image"], mediaTypeDefault: "auto" },
   { value: "twitter", label: "Twitter / X", input: "url", mediaTypes: ["auto", "video", "image"], mediaTypeDefault: "auto" },
   { value: "soundcloud", label: "SoundCloud", input: "url" },
@@ -111,7 +143,11 @@ export const JOB_PLATFORMS: JobPlatform[] = [
 ];
 
 export function jobPlatform(value: string): JobPlatform | undefined {
-  return JOB_PLATFORMS.find((platform) => platform.value === value);
+  return JOB_PLATFORMS.find(
+    (platform) =>
+      platform.value === value ||
+      platform.variants?.some((variant) => variant.value === value)
+  );
 }
 
 export interface ImageJobInput {
@@ -172,6 +208,8 @@ export function buildImageJobPayload(input: ImageJobInput): JobPayloadResult {
 
 export interface DownloadJobInput {
   platform: string;
+  /** Tipo da plataforma unificada (ex.: tiktok_images). */
+  variant?: string;
   url?: string;
   name?: string;
   mediaType?: string;
@@ -182,11 +220,25 @@ export function buildDownloadJobPayload(input: DownloadJobInput): JobPayloadResu
   const platform = jobPlatform(input.platform);
   if (!platform) return { error: "Escolha uma plataforma válida." };
 
+  // Plataforma unificada: o código enviado é o do tipo escolhido.
+  // Aceita também o código direto (ex.: platform "tiktok_images").
+  let platformCode = platform.value;
+  if (platform.variants) {
+    const requested = input.variant?.trim() || input.platform;
+    const variant =
+      platform.variants.find((entry) => entry.value === requested) ??
+      platform.variants[0];
+    if (input.variant?.trim() && variant.value !== requested) {
+      return { error: "Escolha um tipo válido para esta plataforma." };
+    }
+    platformCode = variant.value;
+  }
+
   const url = input.url?.trim() ?? "";
   const name = input.name?.trim() ?? "";
   const payload: Record<string, unknown> = {
     type: "download",
-    platform: platform.value
+    platform: platformCode
   };
 
   if (platform.input === "name") {
@@ -223,34 +275,33 @@ export function buildDownloadJobPayload(input: DownloadJobInput): JobPayloadResu
  * ou falta o campo principal.
  */
 export function jobOfferForDoc(
-  slug: string[],
+  path: string,
   values: Record<string, string>
 ): { payload: Record<string, unknown>; label: string } | null {
-  const key = slug.join("/");
   const name = values.name?.trim() ?? "";
   const url = values.url?.trim() ?? "";
 
-  switch (key) {
-    case "downloads/play-audio":
+  switch (path) {
+    case "/api/download/play_audio":
       return name
-        ? { payload: { type: "download", platform: "play_audio", name }, label: "Play Audio" }
+        ? { payload: { type: "download", platform: "play_audio", name }, label: "Play Áudio" }
         : null;
-    case "downloads/play-video":
+    case "/api/download/play_video":
       return name
-        ? { payload: { type: "download", platform: "play_video", name }, label: "Play Video" }
+        ? { payload: { type: "download", platform: "play_video", name }, label: "Play Vídeo" }
         : null;
-    case "downloads/spotify": {
+    case "/api/download/spotify": {
       if (!url && !name) return null;
       const payload: Record<string, unknown> = { type: "download", platform: "spotify" };
       if (url) payload.url = url;
       if (name) payload.name = name;
       return { payload, label: "Spotify" };
     }
-    case "downloads/ytdl-audio":
+    case "/api/download/ytdl_audio":
       return url
         ? { payload: { type: "download", platform: "ytdl_audio", url }, label: "YTDL Áudio" }
         : null;
-    case "downloads/ytdl-video":
+    case "/api/download/ytdl_video":
       return url
         ? { payload: { type: "download", platform: "ytdl_video", url }, label: "YTDL Vídeo" }
         : null;

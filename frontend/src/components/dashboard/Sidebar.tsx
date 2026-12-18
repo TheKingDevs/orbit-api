@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { usePathname } from "next/navigation";
 
-import { DOCS, slugHref } from "@lib/docs";
+import { DOCS, resolveDoc, slugHref } from "@lib/docs";
 import { useAuth } from "@lib/auth/AuthProvider";
 import OrbitLogo from "@components/landing/OrbitLogo";
 import { Icon, type IconName } from "@components/dashboard/icons";
@@ -81,8 +81,17 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
   const { user, logout, status } = useAuth();
   const [accountOpen, setAccountOpen] = useState(false);
 
+  // Link antigo de recurso unificado destaca o item atual do menu.
+  const docSlug = pathname.startsWith("/app/doc/")
+    ? pathname.slice("/app/doc/".length).split("/").filter(Boolean)
+    : null;
+  const resolvedDoc = docSlug ? resolveDoc(docSlug) : undefined;
+  const canonicalPathname = resolvedDoc
+    ? slugHref(resolvedDoc.doc.slug)
+    : pathname;
+
   const activeGroup =
-    API_ITEMS.find((item) => item.children?.some((child) => pathname === slugHref(child.slug)))
+    API_ITEMS.find((item) => item.children?.some((child) => canonicalPathname === slugHref(child.slug)))
       ?.label ?? null;
   // O grupo aberto acompanha a rota atual sem efeito de sincronização. Um
   // override manual vale apenas para o pathname em que foi escolhido, então
@@ -101,7 +110,7 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
     : MISC_ITEMS;
 
   function isActive(slug: string[]): boolean {
-    return pathname === slugHref(slug);
+    return canonicalPathname === slugHref(slug);
   }
 
   function renderDirectLink(item: NavItem) {

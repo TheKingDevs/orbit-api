@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useAuth } from "@lib/auth/AuthProvider";
 import { useApiKey } from "@lib/auth/useApiKey";
-import type { ApiDoc, DocParam, DocPlayground } from "@lib/docs";
+import { effectiveDoc, type ApiDoc, type DocParam, type DocPlayground } from "@lib/docs";
 import { Icon, type IconName } from "@components/dashboard/icons";
 import ApiPreview from "@components/docs/ApiPreview";
 
@@ -304,9 +304,13 @@ function buildExample(
       ].join("\n");
     }
 
+    const extraFields = Object.entries(doc.example ?? {}).map(
+      ([name, value]) => `body.append(${JSON.stringify(name)}, ${JSON.stringify(value)});`
+    );
     return [
       "const body = new FormData();",
       'body.append("file", fileInput.files[0]);',
+      ...extraFields,
       "",
       "const response = await fetch(",
       `  "${url}",`,
@@ -426,7 +430,15 @@ function ColorPicker({ label, value, onChange }: ColorPickerProps) {
   );
 }
 
-export default function ApiDocView({ doc }: { doc: ApiDoc }) {
+export default function ApiDocView({
+  doc: baseDoc,
+  initialVariantId
+}: {
+  doc: ApiDoc;
+  initialVariantId?: string;
+}) {
+  const [variantId, setVariantId] = useState<string | undefined>(initialVariantId);
+  const doc = effectiveDoc(baseDoc, variantId);
   const { user } = useAuth();
   const { apiKey } = useApiKey();
   const browserOrigin = useBrowserOrigin();
@@ -469,6 +481,24 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
   const code = buildExample(doc, origin, tokenForDisplay, exampleValues);
   const copyCode = buildExample(doc, origin, token, exampleValues);
   const fullPath = `${origin.replace(/\/+$/, "")}${doc.path}` || doc.path;
+
+  function changeVariant(nextVariantId: string) {
+    if (nextVariantId === doc.variantId) return;
+    setVariantId(nextVariantId);
+
+    const url = new URL(window.location.href);
+    url.searchParams.set("tipo", nextVariantId);
+    window.history.replaceState(null, "", url);
+
+    const nextDoc = effectiveDoc(baseDoc, nextVariantId);
+    if (nextDoc.playground) {
+      const defaults = playgroundDefaults(nextDoc.playground, defaultUsername);
+      setValues(defaults);
+      setPreviewError(false);
+      setPreviewLoading(true);
+      setPreviewSrc(buildPreviewUrl(nextDoc.playground, defaults));
+    }
+  }
 
   function updateValue<K extends keyof PlaygroundValues>(
     field: K,
@@ -515,6 +545,39 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
           <span className="mt-3 inline-flex items-center rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-zinc-400">
             {doc.comingSoon ? "Em breve" : `Custo: ${doc.cost ?? "1 request"}`}
           </span>
+
+          {baseDoc.variants && baseDoc.variants.length > 1 && (
+            <div className="mt-5">
+              <span className="mb-2 block text-xs font-medium text-zinc-500">
+                {baseDoc.variantLabel ?? "Tipo"}
+              </span>
+              <div
+                role="radiogroup"
+                aria-label={baseDoc.variantLabel ?? "Tipo"}
+                className="flex flex-wrap gap-1 rounded-xl border border-white/[0.07] bg-[#0c0c0e] p-1 sm:inline-flex"
+              >
+                {baseDoc.variants.map((variant) => {
+                  const selected = doc.variantId === variant.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => changeVariant(variant.id)}
+                      className={`h-10 flex-1 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 sm:flex-none ${
+                        selected
+                          ? "bg-violet-400/20 text-violet-100"
+                          : "text-zinc-500 hover:text-violet-200"
+                      }`}
+                    >
+                      {variant.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </header>
 
         {doc.comingSoon ? (
@@ -583,7 +646,9 @@ export default function ApiDocView({ doc }: { doc: ApiDoc }) {
               </div>
             </div>
 
-            {doc.preview && <ApiPreview doc={doc} preview={doc.preview} />}
+            {doc.preview && (
+              <ApiPreview key={doc.variantId ?? doc.slug.join("/")} doc={doc} preview={doc.preview} />
+            )}
 
             {doc.playground && (
               <div className="mt-7">
