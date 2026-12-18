@@ -18,13 +18,15 @@ export const NEWS: NewsEntry[] = [
     date: "18 de dezembro de 2026",
     dateTime: "2026-12-18",
     version: "2.6.1",
-    title: "TikTok, Play e YTDL em um item só e parâmetros como documentado",
+    title: "Play Áudio e Play Vídeo separados e parâmetros como documentado",
     summary:
       "O mesmo recurso com tipos diferentes junto no menu, com seletor de tipo, e cada parâmetro fazendo o que a documentação diz.",
     items: [
       "**SoundCloud**: faixa que só existe como prévia curta não é mais entregue como completa; a resposta explica direto.",
       "**Downloads em paralelo**: pedidos ao mesmo tempo esperam a vez dentro do prazo; se o serviço estiver cheio, a resposta diz para aguardar em vez de falhar sem explicação.",
-      "**Menu**: TikTok, Play e download direto em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
+      "**Play Áudio** e **Play Vídeo** de volta a itens separados no menu, cada um com sua página; o endereço unificado continua abrindo.",
+      "**Play**: quando a origem recusa este servidor, a alternativa de rede entrega o arquivo em vez de só explicar a recusa.",
+      "**Menu**: TikTok e download direto em um item só, com seletor de tipo. Os links antigos continuam abrindo.",
       "**Instagram**: reel pedido como vídeo não é mais confundido com imagem; tipo incompatível continua dizendo qual tipo usar.",
       "**Parâmetros fora da faixa** (efeitos de imagem, nome de busca, fonte do sticker) agora respondem erro simples em vez de ajuste silencioso.",
       "**Sticker parado** não aceita efeito, duração nem fps: o erro aponta o sticker animado, onde eles funcionam.",

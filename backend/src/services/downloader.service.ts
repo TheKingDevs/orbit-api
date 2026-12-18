@@ -6,9 +6,9 @@ import { Logger } from '@utils/logger';
 import { MediaType, StoredMedia, storageService } from '@services/storage.service';
 import { fetchSafeUrl, validateSafeUrl, TrustedPlatform } from '@utils/urlSecurity.util';
 import { devWorldBRService } from '@services/devworldbr.service';
-import { cobaltService, ownInstanceAudioBitrate, ownInstanceVideoQuality } from '@services/cobalt.service';
+import { cobaltService, isAcceptedResolvedUrl, ownInstanceAudioBitrate, ownInstanceVideoQuality } from '@services/cobalt.service';
 import { extractorFailureDetailOf, ytDlpService } from '@services/ytdlp.service';
-import { invidiousService } from '@services/invidious.service';
+import { clearMirrorStreamsCache, invidiousService } from '@services/invidious.service';
 import { instagramPhotoService } from '@services/instagramPhoto.service';
 import { slowMediaFetchTimeoutMs } from '@utils/timeout.util';
 import { readJsonWithLimit, readTextWithLimit } from '@utils/responseLimit.util';
@@ -541,7 +541,7 @@ class BaseDownloaderService implements IDownloaderService {
     // resposta (medido: 33s só na alternativa do play vídeo).
     const alternativeCapMs = isJob
       ? (mediaType === 'audio' ? 40_000 : 55_000)
-      : (mediaType === 'audio' ? 18_000 : 25_000);
+      : (mediaType === 'audio' ? 28_000 : 32_000);
     const alternativeBudgetMs = () => Math.min(remainingMs(), alternativeCapMs);
     const startedAt = Date.now();
     const controller = new AbortController();
@@ -744,8 +744,15 @@ class BaseDownloaderService implements IDownloaderService {
     const deadline = Date.now() + Math.max(3_000, budgetMs);
     const remaining = () => deadline - Date.now();
     if (cobaltService.isConfigured() && remaining() >= 8_000) {
+      // A instância própria não herda o orçamento inteiro: túnel
+      // lento ou vazio (200 sem bytes) consumia tudo e o espelho,
+      // que entregaria, ficava sem tempo. Com folga, reserva-se o
+      // mínimo para o espelho tentar de verdade.
+      const ownBudgetMs = remaining() >= 20_000
+        ? Math.min(remaining() - 12_000, Math.max(8_000, Math.floor(remaining() * 0.6)))
+        : remaining();
       const own = await this.downloadYouTubeViaOwnInstance(
-        videoUrl, mediaType, baseUrl, fallbackMeta, signal, remaining(), quality
+        videoUrl, mediaType, baseUrl, fallbackMeta, signal, ownBudgetMs, quality
       ).catch(error => {
         if (signal.aborted) throw error;
         Logger.warning(
@@ -806,7 +813,7 @@ class BaseDownloaderService implements IDownloaderService {
           : cobaltService.pickItem(result.picker, 'video')?.url)
         : result.url;
       if (!directUrl) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
-      await this.downloadToTemp(directUrl, filePath, 200 * 1024 * 1024, Math.max(3_000, budgetMs), controller.signal);
+      await this.downloadToTemp(directUrl, filePath, 200 * 1024 * 1024, Math.max(3_000, budgetMs), controller.signal, { trustedOwnInstance: true });
       if (!statSync(filePath).size) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
       const stored = await storageService.registerLocalFile(filePath, mediaType, extension);
       ownInstanceCircuit.recordSuccess();
@@ -875,9 +882,29 @@ class BaseDownloaderService implements IDownloaderService {
     const startedAt = Date.now();
     const elapsed = () => `${Date.now() - startedAt}ms`;
     try {
-      const result = await this.downloadYouTubeViaMirrorInner(
-        videoUrl, mediaType, baseUrl, fallbackMeta, elapsed, controller.signal, quality
-      );
+      let result: DownloadResponseDTO;
+      try {
+        result = await this.downloadYouTubeViaMirrorInner(
+          videoUrl, mediaType, baseUrl, fallbackMeta, elapsed, controller.signal, quality
+        );
+      } catch (firstError) {
+        // Espelho intermitente (fluxo vazio, download recusado uma
+        // vez): com folga no orçamento, resolve de novo e tenta
+        // mais uma vez antes de declarar a recusa. Prazo estourado
+        // ou cancelamento não repetem.
+        const videoId = this.extractYouTubeVideoId(videoUrl);
+        if (signal.aborted || mirrorTimedOut || !videoId || Date.now() - startedAt > budgetMs - 8_000) {
+          throw firstError;
+        }
+        Logger.warning('Alternativa falhou uma vez; resolvendo de novo.', 'YouTubeDownloader');
+        clearMirrorStreamsCache(videoId);
+        // Segunda tentativa com fluxo direto da origem: o
+        // proxificado recusa alguns vídeos (403) que o direto
+        // entrega, e vice-versa — trocar a via salva o pedido.
+        result = await this.downloadYouTubeViaMirrorInner(
+          videoUrl, mediaType, baseUrl, fallbackMeta, elapsed, controller.signal, quality, false
+        );
+      }
       youtubeMirrorCircuit.recordSuccess();
       return result;
     } catch (error) {
@@ -890,6 +917,9 @@ class BaseDownloaderService implements IDownloaderService {
       // Prazo estourado conta como falha: sem isso a alternativa
       // pendurada nunca abria o disjuntor e todo pedido esperava.
       youtubeMirrorCircuit.recordFailure();
+      if (mirrorTimedOut || isBudgetAbort()) {
+        throw new WarningError(youtubeFailureMessage(source, mediaType, isJob, 'timeout'), 504);
+      }
       if (error instanceof WarningError || error instanceof DangerError) {
         // Limite/tipo confirmado mantém a mensagem própria; o resto
         // é a recusa da origem com a alternativa também sem entregar,
@@ -914,14 +944,17 @@ class BaseDownloaderService implements IDownloaderService {
     fallbackMeta: MediaMetadata,
     elapsed: () => string,
     signal: AbortSignal,
-    quality?: string
+    quality?: string,
+    proxied = true
   ): Promise<DownloadResponseDTO> {
     const videoId = this.extractYouTubeVideoId(videoUrl);
     if (!videoId) {
       throw new WarningError('Não foi possível obter esta mídia agora.', 502);
     }
     const streams = await invidiousService.getStreams(videoId, signal, {
-      maxHeight: mediaType === 'video' && quality ? Number(quality) : undefined
+      audioOnly: mediaType === 'audio',
+      maxHeight: mediaType === 'video' ? Number(quality ?? '720') : undefined,
+      proxied
     });
     Logger.info(`Alternativa resolveu os fluxos em ${elapsed()}.`, 'YouTubeDownloader');
     const meta = this.mergeMeta(fallbackMeta, {
@@ -962,11 +995,19 @@ class BaseDownloaderService implements IDownloaderService {
     const audioPath = join(getTempDir(), `yt-mirror-${tag}.m4a`);
     const outputPath = join(getTempDir(), `yt-mirror-${tag}-mux.mp4`);
     try {
-      await Promise.all([
-        this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 30_000, signal),
-        this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 30_000, signal)
-      ]);
-      await this.runFfmpeg(['-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 30_000, signal);
+      if (streams.combinedUrl) {
+        // Progressivo único (vídeo+áudio): baixa uma vez e só
+        // remonta com faststart, sem segundo fluxo.
+        await this.downloadToTemp(streams.combinedUrl, videoPath, 100 * 1024 * 1024, 30_000, signal);
+        await this.runFfmpeg(['-i', videoPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 30_000, signal);
+      } else {
+        await Promise.all([
+          this.downloadToTemp(streams.videoUrl, videoPath, 100 * 1024 * 1024, 30_000, signal),
+          this.downloadToTemp(streams.audioUrl, audioPath, 100 * 1024 * 1024, 30_000, signal)
+        ]);
+        await this.runFfmpeg(['-i', videoPath, '-i', audioPath, '-c', 'copy', '-movflags', '+faststart', outputPath], 30_000, signal);
+      }
+      if (!statSync(outputPath).size) throw new WarningError('Não foi possível obter esta mídia agora.', 502);
       const stored = await storageService.registerLocalFile(outputPath, 'video', 'mp4');
       return {
         success: true,
@@ -1005,16 +1046,37 @@ class BaseDownloaderService implements IDownloaderService {
     return undefined;
   }
 
-  private async downloadToTemp(url: string, filePath: string, maxBytes: number, timeoutMs = 120_000, signal?: AbortSignal): Promise<void> {
+  private async downloadToTemp(
+    url: string,
+    filePath: string,
+    maxBytes: number,
+    timeoutMs = 120_000,
+    signal?: AbortSignal,
+    options: { trustedOwnInstance?: boolean } = {}
+  ): Promise<void> {
     let response: Response;
+    // Túnel interno da instância própria (HTTP na mesma origem
+    // configurada pelo operador): o fetch seguro bloquearia o host
+    // interno, então baixa direto, sem redirect — redirect sairia
+    // da origem confiável e voltaria a ser URL arbitrária. Os
+    // limites de bytes e tempo abaixo valem igual.
+    const ownInstanceTunnel = options.trustedOwnInstance === true
+      && isAcceptedResolvedUrl(url)
+      && url.startsWith('http://');
     try {
-      response = await fetchSafeUrl(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          Accept: '*/*'
-        },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
-      });
+      response = ownInstanceTunnel
+        ? await fetch(url, {
+            headers: { Accept: '*/*' },
+            redirect: 'error',
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
+          })
+        : await fetchSafeUrl(url, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              Accept: '*/*'
+            },
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
+          });
     } catch (error) {
       if (signal?.aborted) throw error;
       // AbortSignal.timeout estoura como TimeoutError: é falha de origem

@@ -3,11 +3,12 @@ import { describe, test } from "node:test";
 import { DOCS, docVariant, effectiveDoc, resolveDoc } from "./docs";
 
 describe("catálogo: mesmo recurso com tipo unificado, recurso próprio separado", () => {
-  test("TikTok, Play e YTDL em um item só; cartões, stickers, áudio e busca cada um com o seu", () => {
+  test("TikTok e YTDL em um item só; Play Áudio e Play Vídeo separados, cartões, stickers, áudio e busca cada um com o seu", () => {
     const slugs = DOCS.map((doc) => doc.slug.join("/"));
     for (const slug of [
       "downloads/tiktok",
-      "downloads/play",
+      "downloads/play-audio",
+      "downloads/play-video",
       "downloads/ytdl",
       "canvas/welcome",
       "canvas/goodbye",
@@ -26,8 +27,7 @@ describe("catálogo: mesmo recurso com tipo unificado, recurso próprio separado
       "downloads/tiktok-audio",
       "downloads/tiktok-video",
       "downloads/tiktok-images",
-      "downloads/play-audio",
-      "downloads/play-video",
+      "downloads/play",
       "downloads/ytdl-audio",
       "downloads/ytdl-video",
       "pesquisa/youtube",
@@ -67,11 +67,27 @@ describe("catálogo: mesmo recurso com tipo unificado, recurso próprio separado
     assert.equal(docVariant(doc)?.id, "video");
   });
 
+  test("Play Áudio e Play Vídeo: itens próprios, sem seletor de tipo", () => {
+    const audio = resolveDoc(["downloads", "play-audio"]);
+    const video = resolveDoc(["downloads", "play-video"]);
+    assert.ok(audio && video);
+    assert.equal(audio.doc.title, "Play Áudio");
+    assert.equal(video.doc.title, "Play Vídeo");
+    assert.equal(audio.doc.path, "/api/download/play_audio");
+    assert.equal(video.doc.path, "/api/download/play_video");
+    assert.equal(audio.doc.variants, undefined);
+    assert.equal(video.doc.variants, undefined);
+    assert.equal(audio.doc.preview, "media");
+    assert.equal(video.doc.preview, "media");
+    assert.ok(audio.doc.params.some((param) => param.name === "name" && param.required));
+    assert.ok(video.doc.params.some((param) => param.name === "quality"));
+  });
+
   test("endereço antigo abre o recurso unificado no tipo certo", () => {
     const cases: [string[], string, string | undefined][] = [
       [["downloads", "tiktok-audio"], "downloads/tiktok", "audio"],
       [["downloads", "tiktok-images"], "downloads/tiktok", "imagens"],
-      [["downloads", "play-video"], "downloads/play", "video"],
+      [["downloads", "play"], "downloads/play-audio", undefined],
       [["downloads", "ytdl-audio"], "downloads/ytdl", "audio"],
       [["pesquisa", "youtube"], "pesquisa/youtube_search", undefined],
       [["audio", "transcricao"], "audio/transcribe", undefined],

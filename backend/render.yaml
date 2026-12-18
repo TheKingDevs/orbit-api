@@ -81,25 +81,79 @@ services:
         sync: false
       - key: MERCADO_PAGO_WEBHOOK_SECRET
         sync: false
-      # Descomente após subir a instância própria de resolução de mídia
-      # (segundo web service, imagem ghcr.io/imputnet/cobalt:11.7.1, porta 9000,
-      # variável API_URL com a URL pública da própria instância).
+      # Instância própria de resolução de mídia (opcional; sem ela,
+      # extrator local + espelho público assumem). Para ligar:
+      # 1. Descomente estas duas variáveis e os dois serviços
+      #    orbit-cobalt e orbit-yt-session no fim deste arquivo.
+      # 2. Gere um UUID novo (a chave da instância; nunca reutilize
+      #    exemplo de documentação).
+      # 3. No serviço orbit-cobalt, em Environment > Secret Files,
+      #    adicione o arquivo keys.json com o conteúdo:
+      #    {"<UUID>": {"name": "orbit-backend", "limit": "unlimited"}}
+      #    (ele aparece em /etc/secrets/keys.json, caminho que o
+      #    API_KEY_URL do serviço já aponta).
+      # 4. Informe o mesmo UUID em COBALT_API_KEY aqui no backend.
+      # 5. Se o nome orbit-cobalt já estiver tomado e o endereço
+      #    público sair diferente, ajuste API_URL (no serviço) e
+      #    COBALT_API_URL (aqui) para o endereço real, iguais.
+      # Sem a chave dos passos 2-4 a instância recusa tudo
+      # (API_AUTH_REQUIRED ligado de propósito: instância aberta
+      # seria usada por qualquer um).
       # - key: COBALT_API_URL
-      #   value: https://cobalt.seudominio.com
+      #   value: https://orbit-cobalt.onrender.com
       # - key: COBALT_API_KEY
       #   sync: false
 
-# Instância própria de resolução de mídia (opcional; os extratores locais
-# assumem sem ela). Para ativar, descomente o bloco e a variável
-# COBALT_API_URL acima com a URL pública deste serviço.
+# Instância própria de resolução de mídia + gerador de sessão do
+# YouTube dela. Descomente os dois serviços junto com as variáveis
+# COBALT_API_URL/COBALT_API_KEY do backend (passos acima).
+#
+# Portas alinhadas com a hospedagem: serviço web precisa escutar na
+# porta da variável PORT (padrão 10000). A instância escuta na porta
+# de API_PORT, então PORT e API_PORT vão iguais em 10000 — antes o
+# bloco trazia PORT 9000 sem API_PORT e a instância escutava em
+# outra porta, fora do alcance do roteador. O gerador de sessão
+# escuta fixo em 8080, então o PORT dele é 8080, e a instância fala
+# com ele pela rede privada (nome do serviço + 8080), sem passar
+# pela internet. Os dois precisam ficar na mesma região do backend
+# para a rede privada funcionar; confira a região do orbit-backend
+# no painel e ajuste o region abaixo se for outra.
+#
+# Plano gratuito dorme após inatividade (a primeira resolução pode
+# esperar o serviço acordar) e tem pouca memória para o navegador
+# do gerador de sessão: se ele cair por memória, suba só ele para
+# o plano starter. A instância na mesma nuvem ainda pode ser
+# recusada pela origem como o backend; o gerador de sessão é o que
+# dá a ela a sessão que a origem aceita.
 #  - type: web
 #    name: orbit-cobalt
 #    runtime: image
 #    image:
 #      url: ghcr.io/imputnet/cobalt:11.7.1
 #    plan: free
+#    region: oregon
 #    envVars:
-#      - key: API_URL
-#        value: https://orbit-cobalt.onrender.com
 #      - key: PORT
-#        value: 9000
+#        value: 10000
+#      - key: API_PORT
+#        value: 10000
+#      - key: API_URL
+#        value: https://orbit-cobalt.onrender.com/
+#      - key: API_AUTH_REQUIRED
+#        value: "1"
+#      - key: API_KEY_URL
+#        value: file:///etc/secrets/keys.json
+#      - key: CORS_WILDCARD
+#        value: "0"
+#      - key: YOUTUBE_SESSION_SERVER
+#        value: http://orbit-yt-session:8080/
+#  - type: web
+#    name: orbit-yt-session
+#    runtime: image
+#    image:
+#      url: ghcr.io/imputnet/yt-session-generator:webserver
+#    plan: free
+#    region: oregon
+#    envVars:
+#      - key: PORT
+#        value: 8080
