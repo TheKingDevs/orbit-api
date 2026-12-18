@@ -828,7 +828,7 @@ export function upgradeTwitterPhotoUrl(url: string): string {
  */
 export function pickTwitterVideoVariant(item: Record<string, unknown>): string | undefined {
   const lists = [item.formats, item.variants].filter(Array.isArray) as unknown[][];
-  const variants: Array<{ url: string; bitrate: number; width: number; shortSide: number }> = [];
+  const variants: Array<{ url: string; bitrate: number; width: number; height: number; shortSide: number }> = [];
   const seen = new Set<string>();
   for (const list of lists) {
     for (const entry of list) {
@@ -846,12 +846,14 @@ export function pickTwitterVideoVariant(item: Record<string, unknown>): string |
       const height = Number(variant.height) || Number(size?.[2]) || 0;
       const shortSide = width > 0 && height > 0 ? Math.min(width, height) : 0;
       seen.add(url);
-      variants.push({ url, bitrate, width, shortSide });
+      variants.push({ url, bitrate, width, height, shortSide });
     }
   }
   if (variants.length === 0) return undefined;
+  // Teto reproduzível na prévia: até 1920x1080. Variante mais
+  // larga que isso (ex.: 2538x1080 a 10 Mbps) é a que não abria.
   const playable = variants.filter(variant =>
-    variant.shortSide > 0 && variant.shortSide <= 720 && variant.width <= 1920);
+    variant.width > 0 && variant.width <= 1920 && variant.height > 0 && variant.height <= 1080);
   if (playable.length > 0) {
     return playable.sort((a, b) => b.bitrate - a.bitrate)[0].url;
   }
@@ -859,6 +861,11 @@ export function pickTwitterVideoVariant(item: Record<string, unknown>): string |
   const sized = variants.filter(variant => variant.shortSide > 0);
   if (sized.length > 0) {
     return sized.sort((a, b) => a.shortSide - b.shortSide || a.bitrate - b.bitrate)[0].url;
+  }
+  // Sem dimensão declarada, bitrate moderado é o teto seguro.
+  const moderate = variants.filter(variant => variant.bitrate <= 4_000_000);
+  if (moderate.length > 0) {
+    return moderate.sort((a, b) => b.bitrate - a.bitrate)[0].url;
   }
   return variants.sort((a, b) => a.bitrate - b.bitrate)[0].url;
 }
