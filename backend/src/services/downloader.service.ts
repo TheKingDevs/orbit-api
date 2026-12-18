@@ -18,7 +18,8 @@ import { extractPinterestPinId, parsePinterestPin, parsePinterestPinInfo, parseP
 import { isInstagramVideoUrl, isMediaTypeMismatch, mediaTypeMismatch } from '@utils/mediaMismatch.util';
 import { cleanMetadata } from '@utils/metadata.util';
 import { ownInstanceCircuit, youtubeMirrorCircuit, youtubeOriginCircuit } from '@utils/originCircuit.util';
-import { parseFacebookPublicPage } from '@utils/facebookPublic.util';
+import { isFacebookVideoUrl, parseFacebookPublicPage, type FacebookPublicMedia } from '@utils/facebookPublic.util';
+import { isSoundCloudShortUrl, normalizeSoundCloudTrackUrl } from '@utils/soundcloudUrl.util';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { childProcessEnv } from '@utils/subprocess.util';
@@ -348,11 +349,11 @@ class BaseDownloaderService implements IDownloaderService {
           }
         };
       } else {
-        // Álbum/carrossel do Instagram: devolve todas as imagens.
-        // type=image também detecta o álbum e inclui a lista, com
-        // downloadUrl apontando para a primeira (compatibilidade).
+        // Foto e álbum do Instagram são tipos distintos: carrossel
+        // pedido como imagem (e foto única pedida como álbum) é erro
+        // simples de tipo incompatível, não entrega trocada.
         if (platform === 'instagram' && (type === 'image' || type === 'album')) {
-          return this.downloadInstagramAlbum(url || '', baseUrl);
+          return this.downloadInstagramAlbum(url || '', baseUrl, type);
         }
         let resolved: ResolvedMedia | undefined | null;
         if (platform === 'facebook' && type === 'image') {
@@ -1199,16 +1200,22 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   /**
-   * Álbum/carrossel do Instagram: todas as imagens na ordem da
-   * publicação, cada uma hospedada em /storage/. Post de imagem
-   * única devolve a lista com um item. downloadUrl é a primeira
-   * imagem, para compatibilidade com quem já consome o recurso.
+   * Foto única (type=image) e álbum/carrossel (type=album) do
+   * Instagram, cada imagem hospedada em /storage/ e downloadUrl na
+   * primeira. Tipo pedido diferente do que a publicação é responde
+   * o erro simples de tipo incompatível (422). Título e autor são
+   * os reais da publicação, buscados em paralelo com a resolução.
    */
-  private async downloadInstagramAlbum(url: string, baseUrl: string): Promise<DownloadResponseDTO> {
-    // Link de reel/vídeo não é álbum de fotos: erro direto de tipo.
+  private async downloadInstagramAlbum(
+    url: string,
+    baseUrl: string,
+    type: 'image' | 'album'
+  ): Promise<DownloadResponseDTO> {
+    // Link de reel/vídeo não é foto nem álbum: erro direto de tipo.
     if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
     let imageUrls: string[] = [];
-    let metadata: MediaMetadata = { title: 'Instagram Media', duration: 0, author: 'Instagram' };
+    let metadata: MediaMetadata = { duration: 0 };
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
 
     if (cobaltService.isConfigured()) {
       try {
@@ -1218,9 +1225,12 @@ class BaseDownloaderService implements IDownloaderService {
             .filter(item => item.type === 'photo' || item.type === 'gif')
             .map(item => item.url);
           if (imageUrls.length === 0) throw mediaTypeMismatch('video');
+          if (type === 'image' && result.picker.length > 1) throw mediaTypeMismatch('album');
+          if (type === 'album' && result.picker.length === 1) throw mediaTypeMismatch('image');
           metadata.thumbnail = result.picker.find(item => item.thumb)?.thumb;
         } else if (result.status === 'redirect' || result.status === 'tunnel') {
           if (/\.mp4(?:[?#]|$)/i.test(result.filename || result.url)) throw mediaTypeMismatch('video');
+          if (type === 'album') throw mediaTypeMismatch('image');
           imageUrls = [result.url];
         }
       } catch (error) {
@@ -1230,7 +1240,7 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     if (imageUrls.length === 0) {
-      const shortcode = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]{1,30})/i)?.[1];
+      const shortcode = url.match(/instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{1,30})/i)?.[1];
       // Detecção de álbum e foto única em paralelo: antes a foto só
       // começava depois da extração do álbum terminar, mesmo quando
       // a publicação tinha uma imagem só (o caso comum).
@@ -1242,9 +1252,13 @@ class BaseDownloaderService implements IDownloaderService {
         })
       ]);
       if (codes.length > 1) {
+        // Carrossel confirmado: pedido como imagem, o erro de tipo
+        // responde na hora, sem baixar o álbum inteiro à toa.
+        if (type === 'image') throw mediaTypeMismatch('album');
         imageUrls = await instagramPhotoService.resolveAlbumPhotos(codes);
       }
       if (imageUrls.length === 0 && single) {
+        if (type === 'album') throw mediaTypeMismatch('image');
         imageUrls = [single.directUrl];
         metadata = single.metadata;
       }
@@ -1253,6 +1267,13 @@ class BaseDownloaderService implements IDownloaderService {
       }
     }
 
+    const realMetadata = await postMetadata;
+    metadata = {
+      title: metadata.title || realMetadata.title,
+      duration: 0,
+      author: metadata.author || realMetadata.author,
+      thumbnail: metadata.thumbnail || realMetadata.thumbnail
+    };
     const storedImages = await Promise.all(
       imageUrls.slice(0, 20).map(imageUrl => storageService.registerRemote(imageUrl, 'image', 'jpg'))
     );
@@ -1265,12 +1286,12 @@ class BaseDownloaderService implements IDownloaderService {
       downloadUrl: images[0],
       images,
       total: images.length,
-      thumbnail: metadata.thumbnail,
+      thumbnail: metadata.thumbnail ?? images[0],
       metadata: {
-        title: metadata.title || 'Instagram Media',
+        title: metadata.title,
         duration: 0,
-        author: metadata.author || 'Instagram',
-        thumbnail: metadata.thumbnail
+        author: metadata.author,
+        thumbnail: metadata.thumbnail ?? images[0]
       }
     };
   }
@@ -1278,34 +1299,76 @@ class BaseDownloaderService implements IDownloaderService {
 
   /**
    * Página pública da publicação: metadados de compartilhamento sem
-   * login. Reserva rápida quando a resolução externa falha — foto
-   * sai da imagem de compartilhamento e vídeo é reconhecido pelo
-   * fluxo declarado, sem 502 genérico demorado.
+   * login. Com identificação de navegador a origem devolve a página
+   * de login (ou erro) sem a mídia; lida como os serviços que montam
+   * a prévia do link, ela expõe foto, legenda e autor. Se a primeira
+   * leitura não trouxer mídia, o endereço móvel é a reserva.
    */
-  private async fetchFacebookPublic(url: string) {
+  private async fetchFacebookPublic(url: string): Promise<FacebookPublicMedia | undefined> {
+    const attempts: Array<{ url: string; userAgent: string }> = [
+      { url, userAgent: 'Twitterbot/1.0' }
+    ];
     try {
-      const res = await fetchSafeUrl(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
-        },
-        signal: AbortSignal.timeout(6_000)
-      }, { platform: 'facebook' });
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => undefined);
-        return undefined;
+      const parsed = new URL(url);
+      if (/^(?:www\.)?facebook\.com$/i.test(parsed.hostname)) {
+        parsed.hostname = 'm.facebook.com';
+        attempts.push({
+          url: parsed.toString(),
+          userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+        });
       }
-      const media = parseFacebookPublicPage(await readTextWithLimit(res, 2 * 1024 * 1024));
-      return media.imageUrl || media.videoUrl ? media : undefined;
-    } catch {
-      return undefined;
+    } catch { /* endereço já validado antes */ }
+
+    for (const attempt of attempts) {
+      try {
+        const res = await fetchSafeUrl(attempt.url, {
+          headers: {
+            'User-Agent': attempt.userAgent,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
+          },
+          signal: AbortSignal.timeout(6_000)
+        }, { platform: 'facebook' });
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          continue;
+        }
+        const media = parseFacebookPublicPage(await readTextWithLimit(res, 2 * 1024 * 1024));
+        if (media.imageUrl || media.videoUrl) return media;
+      } catch {
+        // Próxima leitura; sem mídia em nenhuma, os demais caminhos assumem.
+      }
     }
+    return undefined;
+  }
+
+  /**
+   * Título/autor reais da página pública, sem segurar a entrega: a
+   * leitura já roda em paralelo com a resolução e só uma espera
+   * curta adicional é aceita para não sair com título genérico.
+   */
+  private async facebookMetadata(
+    publicPage: Promise<FacebookPublicMedia | undefined>,
+    thumbnail?: string
+  ): Promise<MediaMetadata> {
+    const media = await Promise.race([
+      publicPage.catch(() => undefined),
+      new Promise<undefined>(resolve => {
+        const timer = setTimeout(() => resolve(undefined), 1_500);
+        timer.unref?.();
+      })
+    ]);
+    return {
+      title: media?.title,
+      duration: 0,
+      author: media?.author,
+      thumbnail: thumbnail || media?.imageUrl
+    };
   }
 
   /** Imagem de publicação pública do Facebook. */
   private async resolveFacebookImage(url: string): Promise<ResolvedMedia> {
-    if (/facebook\.com\/(?:reel|watch|[^/]+\/videos)\b/i.test(url)) throw mediaTypeMismatch('video');
+    if (isFacebookVideoUrl(url)) throw mediaTypeMismatch('video');
     const publicPage = this.fetchFacebookPublic(url);
     if (cobaltService.isConfigured()) {
       try {
@@ -1313,13 +1376,13 @@ class BaseDownloaderService implements IDownloaderService {
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'photo');
           if (item) {
-            return { mediaType: 'image', directUrl: item.url, metadata: { title: 'Facebook Media', duration: 0, author: 'Facebook', thumbnail: item.thumb } };
+            return { mediaType: 'image', directUrl: item.url, metadata: await this.facebookMetadata(publicPage, item.thumb) };
           }
           throw mediaTypeMismatch('video');
         }
         if (result.status === 'redirect' || result.status === 'tunnel') {
           if (/\.mp4(?:[?#]|$)/i.test(result.filename || result.url)) throw mediaTypeMismatch('video');
-          return { mediaType: 'image', directUrl: result.url, metadata: { title: 'Facebook Media', duration: 0, author: 'Facebook' } };
+          return { mediaType: 'image', directUrl: result.url, metadata: await this.facebookMetadata(publicPage) };
         }
       } catch (error) {
         if (isMediaTypeMismatch(error)) throw error;
@@ -1328,12 +1391,19 @@ class BaseDownloaderService implements IDownloaderService {
     }
 
     const publicMedia = await publicPage;
-    if (publicMedia?.isVideo) throw mediaTypeMismatch('video');
+    if (publicMedia?.hasVideoStream) throw mediaTypeMismatch('video');
     if (publicMedia?.imageUrl) {
+      // og:type pode declarar vídeo numa foto, sem fluxo algum: a
+      // imagem exposta é a foto da publicação.
       return {
         mediaType: 'image',
         directUrl: publicMedia.imageUrl,
-        metadata: { title: publicMedia.title, duration: 0, author: 'Facebook', thumbnail: publicMedia.imageUrl }
+        metadata: {
+          title: publicMedia.title,
+          duration: 0,
+          author: publicMedia.author,
+          thumbnail: publicMedia.imageUrl
+        }
       };
     }
     // Galeria e checagem de vídeo em paralelo: sem imagem, a
@@ -1345,24 +1415,39 @@ class BaseDownloaderService implements IDownloaderService {
     ]);
     const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
     if (imageUrl) {
-      return { mediaType: 'image', directUrl: imageUrl, metadata: { title: 'Facebook Media', duration: 0, author: 'Facebook' } };
+      return { mediaType: 'image', directUrl: imageUrl, metadata: await this.facebookMetadata(publicPage) };
     }
     if (urls.some(candidate => /\.mp4(?:[?#]|$)/i.test(candidate))) throw mediaTypeMismatch('video');
     if (hasVideo) throw mediaTypeMismatch('video');
     throw new WarningError('Não foi possível obter a imagem desta publicação do Facebook.', 502);
   }
 
+  /** Título/autor/capa reais da publicação; sem dado real, vazio. */
+  private async instagramMetadata(
+    postMetadata: Promise<MediaMetadata>,
+    thumbnail?: string
+  ): Promise<MediaMetadata> {
+    const real = await postMetadata;
+    return {
+      title: real.title,
+      duration: 0,
+      author: real.author,
+      thumbnail: thumbnail || real.thumbnail
+    };
+  }
+
   private async resolveInstagramVideo(url: string): Promise<ResolvedMedia> {
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
         if (result.status === 'redirect' || result.status === 'tunnel') {
-          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: await this.instagramMetadata(postMetadata) };
         }
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'video');
           if (item) {
-            return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+            return { mediaType: item.type === 'gif' ? 'gif' : 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: await this.instagramMetadata(postMetadata, item.thumb) };
           }
           // Reel cuja lista só traz a capa: não é publicação de
           // imagem. Cai para o extrator local em vez de responder
@@ -1394,17 +1479,18 @@ class BaseDownloaderService implements IDownloaderService {
 
   private async resolveInstagramImage(url: string): Promise<ResolvedMedia> {
     if (isInstagramVideoUrl(url)) throw mediaTypeMismatch('video');
+    const postMetadata = instagramPhotoService.getPostMetadata(url).catch(() => ({} as MediaMetadata));
     if (cobaltService.isConfigured()) {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
         if (result.status === 'redirect' || result.status === 'tunnel') {
           if (/\.mp4(?:[?#]|$)/i.test(result.filename || result.url)) throw mediaTypeMismatch('video');
-          return { mediaType: 'image', directUrl: result.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+          return { mediaType: 'image', directUrl: result.url, metadata: await this.instagramMetadata(postMetadata) };
         }
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'photo');
           if (item) {
-            return { mediaType: 'image', directUrl: item.url, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram', thumbnail: item.thumb } };
+            return { mediaType: 'image', directUrl: item.url, metadata: await this.instagramMetadata(postMetadata, item.thumb) };
           }
           throw mediaTypeMismatch('video');
         }
@@ -1423,7 +1509,7 @@ class BaseDownloaderService implements IDownloaderService {
     const urls = await ytDlpService.galleryDlUrls(url);
     const imageUrl = urls.find(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate));
     if (imageUrl) {
-      return { mediaType: 'image', directUrl: imageUrl, metadata: { title: 'Instagram Media', duration: 0, author: 'Instagram' } };
+      return { mediaType: 'image', directUrl: imageUrl, metadata: await this.instagramMetadata(postMetadata) };
     }
     throw new WarningError('Não foi possível obter a foto deste post do Instagram.', 502);
   }
@@ -1434,12 +1520,12 @@ class BaseDownloaderService implements IDownloaderService {
       try {
         const result = await cobaltService.resolve(url, { downloadMode: 'auto' });
         if (result.status === 'redirect' || result.status === 'tunnel') {
-          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: { title: 'Facebook Video', duration: 0, author: 'Facebook' } };
+          return { mediaType: 'video', directUrl: result.url, suggestedExt: 'mp4', separateAudioUrl: result.audio, metadata: await this.facebookMetadata(publicPage) };
         }
         if (result.status === 'picker') {
           const item = cobaltService.pickItem(result.picker, 'video');
           if (item) {
-            return { mediaType: 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: { title: 'Facebook Video', duration: 0, author: 'Facebook', thumbnail: item.thumb } };
+            return { mediaType: 'video', directUrl: item.url, suggestedExt: 'mp4', metadata: await this.facebookMetadata(publicPage, item.thumb) };
           }
           throw mediaTypeMismatch('image');
         }
@@ -1447,6 +1533,19 @@ class BaseDownloaderService implements IDownloaderService {
         if (isMediaTypeMismatch(error)) throw error;
         Logger.warning('Resolução externa do Facebook falhou; usando extrator local.', 'FacebookDownloader');
       }
+    }
+    // Foto pedida como vídeo (o padrão do endpoint): a página
+    // pública já lida em paralelo confirma a imagem sem fluxo e o
+    // erro de tipo responde sem uma extração longa condenada.
+    const earlyPublic = await Promise.race([
+      publicPage.catch(() => undefined),
+      new Promise<undefined>(resolve => {
+        const timer = setTimeout(() => resolve(undefined), 1_500);
+        timer.unref?.();
+      })
+    ]);
+    if (earlyPublic?.imageUrl && !earlyPublic.hasVideoStream && !isFacebookVideoUrl(url)) {
+      throw mediaTypeMismatch('image');
     }
     try {
       return await ytDlpService.resolve(url, 'video');
@@ -1460,10 +1559,13 @@ class BaseDownloaderService implements IDownloaderService {
           mediaType: 'video',
           directUrl: publicMedia.videoUrl,
           suggestedExt: 'mp4',
-          metadata: { title: publicMedia.title, duration: 0, author: 'Facebook', thumbnail: publicMedia.imageUrl }
+          metadata: { title: publicMedia.title, duration: 0, author: publicMedia.author, thumbnail: publicMedia.imageUrl }
         };
       }
-      if (publicMedia?.imageUrl && !publicMedia.isVideo) throw mediaTypeMismatch('image');
+      // Foto pedida como vídeo: sem fluxo e sem formato de link de
+      // vídeo, a imagem exposta confirma o tipo certo (og:type pode
+      // declarar vídeo mesmo numa foto).
+      if (publicMedia?.imageUrl && !isFacebookVideoUrl(url)) throw mediaTypeMismatch('image');
       const urls = await ytDlpService.galleryDlUrls(url).catch(() => [] as string[]);
       if (urls.some(candidate => /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(candidate))) {
         throw mediaTypeMismatch('image');
@@ -1473,17 +1575,36 @@ class BaseDownloaderService implements IDownloaderService {
   }
 
   private async downloadSoundCloudAudio(url: string, baseUrl: string, signal?: AbortSignal): Promise<DownloadResponseDTO> {
+    // Caminho conferido antes da extração: link curto resolve para
+    // a faixa, link de álbum/perfil responde o erro simples na
+    // hora e parâmetros de compartilhamento não vão para o extrator.
+    let trackUrl = url;
+    if (isSoundCloudShortUrl(url)) {
+      trackUrl = await this.resolveSoundCloudShortUrl(url);
+    }
+    trackUrl = normalizeSoundCloudTrackUrl(trackUrl);
     // Os links de stream do SoundCloud são listas HLS (não o arquivo):
     // não há entrega por referência aqui. Uma extração só baixa o
     // áudio (fragmentos em paralelo, sem reconversão quando a origem
     // já entrega AAC) e grava os metadados ao lado — antes uma segunda
     // extração em paralelo disputava o limite e somava segundos.
     const tmpBase = join(getTempDir(), `soundcloud-${randomUUID()}`);
-    const produced = await ytDlpService.downloadAudioBest(url, tmpBase, {
-      deadlineMs: signal ? 60_000 : 45_000,
-      signal,
-      writeInfoJson: true
-    });
+    let produced;
+    try {
+      produced = await ytDlpService.downloadAudioBest(trackUrl, tmpBase, {
+        deadlineMs: signal ? 60_000 : 45_000,
+        signal,
+        writeInfoJson: true
+      });
+    } catch (error) {
+      if (error instanceof WarningError && error.statusCode === 502) {
+        throw new WarningError(
+          'Não foi possível obter esta faixa agora. Confira se ela é pública e tente novamente.',
+          502
+        );
+      }
+      throw error;
+    }
     const metadata = await this.readInfoJsonMetadata(`${tmpBase}.info.json`);
     const stored = await storageService.registerLocalFile(produced.path, 'audio', produced.extension);
     return {
@@ -1499,6 +1620,29 @@ class BaseDownloaderService implements IDownloaderService {
         thumbnail: metadata.thumbnail
       }
     };
+  }
+
+  /** Link curto de compartilhamento: segue um salto validado até a faixa. */
+  private async resolveSoundCloudShortUrl(url: string): Promise<string> {
+    try {
+      const response = await fetchSafeUrl(url, {
+        method: 'HEAD',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        },
+        signal: AbortSignal.timeout(8_000)
+      }, { platform: 'soundcloud', maxRedirects: 0 });
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => undefined);
+      if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+        return validateSafeUrl(new URL(location, url).toString(), { platform: 'soundcloud' });
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      // Sem resolver aqui, o extrator ainda tenta o link curto.
+      return url;
+    }
+    return url;
   }
 
   /** Metadados reais gravados pela própria extração (sem segunda chamada). */

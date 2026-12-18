@@ -106,11 +106,26 @@ function providerFailure(response: unknown): string | undefined {
  * Extrai o id do arquivo de uma URL pública do Drive
  * (/file/d/<id>/view, /open?id=<id> ou /uc?id=<id>).
  */
-function extractDriveFileId(rawUrl: string): string | undefined {
+export function extractDriveFileId(rawUrl: string): string | undefined {
   const match =
     rawUrl.match(/\/(?:file|document|spreadsheets|presentation|drawings|forms)\/d\/([A-Za-z0-9_-]+)/)
     ?? rawUrl.match(/[?&]id=([A-Za-z0-9_-]+)/);
   return match?.[1];
+}
+
+/** Chave de recurso do link compartilhado, quando presente. */
+export function extractDriveResourceKey(rawUrl: string): string | undefined {
+  try {
+    const key = new URL(rawUrl).searchParams.get('resourcekey');
+    return key && /^[A-Za-z0-9_-]+$/.test(key) ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Link de pasta não é arquivo: erro simples dizendo o que enviar. */
+export function isDriveFolderUrl(rawUrl: string): boolean {
+  return /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders\/|embeddedfolderview)/i.test(rawUrl);
 }
 
 /**
@@ -131,82 +146,123 @@ export function driveNativeExport(rawUrl: string): { kind: string; exportUrl: st
   };
 }
 
+const DRIVE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+/** Nome real do arquivo no cabeçalho de download, com acento certo. */
+export function driveFilenameFromDisposition(disposition: string | null | undefined): string | undefined {
+  if (!disposition) return undefined;
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  const raw = (encoded ?? plain)?.trim();
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+interface DriveProbe {
+  ok: boolean;
+  name?: string;
+  size?: number;
+}
+
+/** Confere que o endereço responde o arquivo, não uma página. */
+async function probeDriveFile(url: string): Promise<DriveProbe> {
+  try {
+    const response = await fetchSafeUrl(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': DRIVE_USER_AGENT },
+      signal: AbortSignal.timeout(20_000)
+    });
+    const contentType = response.headers.get('content-type') ?? '';
+    await response.body?.cancel().catch(() => undefined);
+    if (!response.ok || contentType.includes('text/html')) return { ok: false };
+    const size = Number(response.headers.get('content-length'));
+    return {
+      ok: true,
+      name: driveFilenameFromDisposition(response.headers.get('content-disposition')),
+      size: Number.isFinite(size) && size > 0 ? size : undefined
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
- * Resolução direta de arquivo público do Drive, sem provedor: o link
- * `uc?export=download` devolve o arquivo ou, quando o Google exige
- * confirmação (aviso de verificação de vírus), uma página com o link de
- * download confirmado. Devolve metadados + link direto de download.
- * Usado como fallback quando o provedor secundário falha (502/503/504).
+ * Resolução direta de arquivo público do Drive, sem provedor. O
+ * link natural copiado do compartilhamento (/file/d/ID/view e
+ * variantes /open?id=, /uc?id=) é o caminho principal: o endereço
+ * de download devolve o arquivo ou, quando exige confirmação
+ * (aviso de verificação), uma página com o link confirmado.
+ *
+ * Documento nativo compartilhado também chega no formato de
+ * arquivo (/file/d/ID/view): nesse formato o download direto
+ * responde página de erro, e a exportação pública é quem entrega
+ * o arquivo. Sem reconhecer isso, arquivo público era recusado
+ * como "não está público" só pelo formato do link.
  */
 async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, unknown>> {
+  if (isDriveFolderUrl(rawUrl)) {
+    throw new WarningError(
+      'Este link é de uma pasta. Envie o link do arquivo dentro dela, compartilhado como "qualquer pessoa com o link".',
+      422
+    );
+  }
+  const resourceKey = extractDriveResourceKey(rawUrl);
+  const withResourceKey = (url: string) =>
+    resourceKey ? `${url}${url.includes('?') ? '&' : '?'}resourcekey=${resourceKey}` : url;
+
   const native = driveNativeExport(rawUrl);
   if (native) {
-    // Confirma que a exportação pública responde arquivo (documento
-    // privado devolve página de login): sem acesso, erro direto
-    // dizendo o que fazer, nunca 502 genérico.
-    try {
-      const probe = await fetchSafeUrl(native.exportUrl, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-        },
-        signal: AbortSignal.timeout(20_000)
-      });
-      const contentType = probe.headers.get('content-type') ?? '';
-      if (!probe.ok || contentType.includes('text/html')) {
-        throw new WarningError(
-          'Este documento não está público. Compartilhe como "qualquer pessoa com o link" ou exporte o arquivo e envie o link do arquivo exportado.',
-          422
-        );
-      }
-      const disposition = probe.headers.get('content-disposition') ?? '';
-      const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-      return {
-        status: true,
-        name: nameMatch?.[1]
-          ? decodeURIComponent(nameMatch[1].replace(/"/g, ''))
-          : `documento.${native.extension}`,
-        size: Number(probe.headers.get('content-length')) > 0
-          ? Number(probe.headers.get('content-length'))
-          : undefined,
-        download: native.exportUrl,
-        url: native.exportUrl
-      };
-    } catch (error) {
-      if (error instanceof WarningError) throw error;
+    const exportUrl = withResourceKey(native.exportUrl);
+    const probe = await probeDriveFile(exportUrl);
+    if (!probe.ok) {
       throw new WarningError(
-        'Não foi possível exportar este documento agora. Confira se ele está compartilhado como "qualquer pessoa com o link" e tente novamente.',
-        502
+        'Este documento não está público. Compartilhe como "qualquer pessoa com o link" ou exporte o arquivo e envie o link do arquivo exportado.',
+        422
       );
     }
+    return {
+      status: true,
+      name: probe.name ?? `documento.${native.extension}`,
+      size: probe.size,
+      download: exportUrl,
+      url: exportUrl
+    };
   }
 
   const fileId = extractDriveFileId(rawUrl);
   if (!fileId) {
-    throw new DangerError('Não foi possível identificar o arquivo do Google Drive.', 400);
+    throw new DangerError('Não foi possível identificar o arquivo do Google Drive. Envie o link de compartilhamento do arquivo.', 400);
   }
 
-  const directUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
-  try {
-    let response = await fetchSafeUrl(directUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-      },
-      signal: controller.signal
-    });
-    const contentType = response.headers.get('content-type') ?? '';
+  const directUrl = withResourceKey(`https://drive.google.com/uc?export=download&id=${fileId}`);
+  const directProbe = await probeDriveFile(directUrl);
+  if (directProbe.ok) {
+    return {
+      status: true,
+      name: directProbe.name ?? fileId,
+      size: directProbe.size,
+      download: directUrl,
+      url: directUrl
+    };
+  }
 
-    // Página de aviso de verificação de vírus: o download confirmado é
-    // um formulário (action + campos id/export/confirm/uuid) para o
-    // host de conteúdo do Drive. Monta a URL a partir dele.
+  // Página de confirmação (arquivo grande): o download confirmado é
+  // um formulário com os campos do pedido. Monta o endereço a
+  // partir dele e confere que responde arquivo.
+  try {
+    const page = await fetchSafeUrl(directUrl, {
+      headers: { 'User-Agent': DRIVE_USER_AGENT },
+      signal: AbortSignal.timeout(20_000)
+    });
+    const contentType = page.headers.get('content-type') ?? '';
     if (contentType.includes('text/html')) {
-      const html = await readTextWithLimit(response, 1_000_000).catch(() => '');
+      const html = await readTextWithLimit(page, 1_000_000).catch(() => '');
       const formMatch = html.match(/<form[^>]*action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/i);
-      let confirmedUrl: string | undefined;
       if (formMatch) {
         const params = new URLSearchParams();
         for (const input of formMatch[2].matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
@@ -214,64 +270,55 @@ async function resolveDriveFileDirect(rawUrl: string): Promise<Record<string, un
         }
         if (params.has('id') && params.has('confirm')) {
           const base = formMatch[1].startsWith('http') ? formMatch[1] : 'https://drive.google.com/uc';
-          confirmedUrl = `${base}?${params.toString()}`;
+          const confirmedUrl = `${base}?${params.toString()}`;
+          const confirmedProbe = await probeDriveFile(confirmedUrl);
+          if (confirmedProbe.ok) {
+            return {
+              status: true,
+              name: confirmedProbe.name ?? fileId,
+              size: confirmedProbe.size,
+              download: confirmedUrl,
+              url: confirmedUrl
+            };
+          }
         }
       }
-      if (!confirmedUrl) {
-        // Sem formulário de confirmação, a página é a de acesso/login:
-        // o arquivo não está compartilhado publicamente. Erro simples
-        // dizendo o que fazer, em vez de falha genérica de serviço.
-        throw new WarningError(
-          'Este arquivo não está público. Compartilhe como "qualquer pessoa com o link" e tente novamente.',
-          422
-        );
-      }
-      response = await fetchSafeUrl(confirmedUrl, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-        },
-        signal: controller.signal
-      });
-      const confirmedType = response.headers.get('content-type') ?? '';
-      if (!response.ok || confirmedType.includes('text/html')) {
-        throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
-      }
-      // Nome real do arquivo (com extensão): é ele que decide se a
-      // prévia toca/mostra aqui ou se o arquivo é apresentado limpo.
-      const confirmedDisposition = response.headers.get('content-disposition') ?? '';
-      const confirmedName = confirmedDisposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-      return {
-        status: true,
-        name: confirmedName?.[1]
-          ? decodeURIComponent(confirmedName[1].replace(/"/g, ''))
-          : fileId,
-        size: Number(response.headers.get('content-length')) > 0
-          ? Number(response.headers.get('content-length'))
-          : undefined,
-        download: confirmedUrl,
-        url: confirmedUrl
-      };
+    } else {
+      await page.body?.cancel().catch(() => undefined);
     }
+  } catch {
+    // Segue para reconhecer documento nativo no formato de arquivo.
+  }
 
-    if (!response.ok) {
-      throw new DangerError('Não foi possível baixar este arquivo do Drive agora. Tente novamente.', 502);
-    }
-    const disposition = response.headers.get('content-disposition') ?? '';
-    const nameMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+  // Documento nativo no formato de arquivo: só a exportação do tipo
+  // certo responde arquivo; as outras respondem página de erro.
+  const nativeKinds = [
+    { kind: 'document', extension: 'pdf' },
+    { kind: 'spreadsheets', extension: 'xlsx' },
+    { kind: 'presentation', extension: 'pdf' },
+    { kind: 'drawings', extension: 'pdf' }
+  ] as const;
+  const probes = await Promise.all(nativeKinds.map(async ({ kind, extension }) => {
+    const exportUrl = withResourceKey(
+      `https://docs.google.com/${kind}/d/${fileId}/export?format=${extension}`
+    );
+    return { exportUrl, extension, probe: await probeDriveFile(exportUrl) };
+  }));
+  const nativeHit = probes.find(entry => entry.probe.ok);
+  if (nativeHit) {
     return {
       status: true,
-      name: nameMatch?.[1] ? decodeURIComponent(nameMatch[1].replace(/"/g, '')) : fileId,
-      size: Number(response.headers.get('content-length')) > 0
-        ? Number(response.headers.get('content-length'))
-        : undefined,
-      download: directUrl,
-      url: directUrl
+      name: nativeHit.probe.name ?? `documento.${nativeHit.extension}`,
+      size: nativeHit.probe.size,
+      download: nativeHit.exportUrl,
+      url: nativeHit.exportUrl
     };
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  throw new WarningError(
+    'Este arquivo não está público. Compartilhe como "qualquer pessoa com o link" e tente novamente.',
+    422
+  );
 }
 
 export interface NormalizedMediaItem {
@@ -281,6 +328,7 @@ export interface NormalizedMediaItem {
   width?: number;
   height?: number;
   hasAudio?: boolean;
+  duration?: number;
 }
 
 /**
@@ -768,39 +816,58 @@ export function upgradeTwitterPhotoUrl(url: string): string {
 }
 
 /**
- * Variante de vídeo do X com o maior bitrate até 1080p (exportada para
+ * Variante de vídeo do X reproduzível no navegador (exportada para
  * testes), quando a fonte lista as variantes (`formats`/`variants`
- * com `bitrate` e `url`). Sem variantes utilizáveis, devolve
- * undefined e o chamador mantém a URL principal.
+ * com `bitrate` e `url`). Medido numa publicação nova: a escolha
+ * antiga pegava 2538×1080 a 10,4 Mbps (o lado menor cabia no teto,
+ * a largura não) e a prévia não abria. O teto é o mesmo dos outros
+ * vídeos: lado menor até 720 e largura até 1920, maior bitrate
+ * dentro disso. Lista de reprodução e codec não compatível com o
+ * navegador ficam fora. Sem variante utilizável, devolve undefined
+ * e o chamador mantém a URL principal.
  */
 export function pickTwitterVideoVariant(item: Record<string, unknown>): string | undefined {
   const lists = [item.formats, item.variants].filter(Array.isArray) as unknown[][];
-  const variants: Array<{ url: string; bitrate: number; shortSide: number }> = [];
+  const variants: Array<{ url: string; bitrate: number; width: number; height: number; shortSide: number }> = [];
+  const seen = new Set<string>();
   for (const list of lists) {
     for (const entry of list) {
       const variant = asRecord(entry);
       const url = asHttpUrl(variant.url);
       const bitrate = Number(variant.bitrate) || 0;
-      if (!url || !isTrustedMediaHost(url) || bitrate <= 0) continue;
+      if (!url || seen.has(url) || !isTrustedMediaHost(url) || bitrate <= 0) continue;
       if (!/\.mp4(?:[?#]|$)/i.test(url)) continue;
+      const codec = typeof variant.codec === 'string' ? variant.codec.toLowerCase() : '';
+      if (codec && !/h264|avc/.test(codec)) continue;
+      const contentType = typeof variant.content_type === 'string' ? variant.content_type : '';
+      if (contentType && contentType !== 'video/mp4') continue;
       const size = url.match(/\/(\d+)x(\d+)\//);
       const width = Number(variant.width) || Number(size?.[1]) || 0;
       const height = Number(variant.height) || Number(size?.[2]) || 0;
       const shortSide = width > 0 && height > 0 ? Math.min(width, height) : 0;
-      variants.push({ url, bitrate, shortSide });
+      seen.add(url);
+      variants.push({ url, bitrate, width, height, shortSide });
     }
   }
   if (variants.length === 0) return undefined;
-  // Maior qualidade sem passar de 1080 no lado menor: a variante 4K
-  // medida tinha 25 Mbps e o download do usuário arrastava, sem ganho
-  // visível no uso comum. Sem variante até 1080, a menor acima disso.
-  const withinCap = variants.filter(variant => variant.shortSide > 0 && variant.shortSide <= 1080);
-  if (withinCap.length > 0) {
-    return withinCap.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  // Teto reproduzível na prévia: até 1920x1080. Variante mais
+  // larga que isso (ex.: 2538x1080 a 10 Mbps) é a que não abria.
+  const playable = variants.filter(variant =>
+    variant.width > 0 && variant.width <= 1920 && variant.height > 0 && variant.height <= 1080);
+  if (playable.length > 0) {
+    return playable.sort((a, b) => b.bitrate - a.bitrate)[0].url;
   }
+  // Só variantes grandes: a menor delas, nunca a maior.
   const sized = variants.filter(variant => variant.shortSide > 0);
-  if (sized.length > 0) return sized.sort((a, b) => a.shortSide - b.shortSide)[0].url;
-  return variants.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  if (sized.length > 0) {
+    return sized.sort((a, b) => a.shortSide - b.shortSide || a.bitrate - b.bitrate)[0].url;
+  }
+  // Sem dimensão declarada, bitrate moderado é o teto seguro.
+  const moderate = variants.filter(variant => variant.bitrate <= 4_000_000);
+  if (moderate.length > 0) {
+    return moderate.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  }
+  return variants.sort((a, b) => a.bitrate - b.bitrate)[0].url;
 }
 
 async function fetchPublicJson(url: string): Promise<Record<string, unknown> | undefined> {
@@ -825,10 +892,17 @@ async function fetchPublicJson(url: string): Promise<Record<string, unknown> | u
  * texto, autor e todas as mídias (fotos e vídeos) com links reais.
  * Host fixo a partir de usuário/id validados — sem SSRF.
  */
+export interface TwitterResolvedMedia {
+  items: NormalizedMediaItem[];
+  title?: string;
+  text?: string;
+  creator?: string;
+  author?: string;
+}
+
 async function resolveTwitterPublic(
-  rawUrl: string,
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  rawUrl: string
+): Promise<TwitterResolvedMedia | undefined> {
   const status = extractTwitterStatus(rawUrl);
   if (!status) return undefined;
 
@@ -836,9 +910,9 @@ async function resolveTwitterPublic(
   // principal demorar, em vez de só começar depois dela falhar
   // (antes: até 15s + 15s em série no pior caso). Erro de tipo
   // definitivo da principal responde na hora, sem esperar a reserva.
-  let secondaryPromise: Promise<Record<string, unknown> | undefined> | undefined;
+  let secondaryPromise: Promise<TwitterResolvedMedia | undefined> | undefined;
   const startSecondary = () => {
-    secondaryPromise ??= resolveTwitterSecondary(status, type);
+    secondaryPromise ??= resolveTwitterSecondary(status);
     // Sem uso quando a principal resolve: evita rejeição não tratada.
     void secondaryPromise.catch(() => undefined);
     return secondaryPromise;
@@ -847,7 +921,7 @@ async function resolveTwitterPublic(
   timer.unref?.();
 
   try {
-    const primary = await resolveTwitterPrimary(status, type);
+    const primary = await resolveTwitterPrimary(status);
     if (primary) return primary;
   } catch (error) {
     if (!secondaryPromise) throw error;
@@ -862,9 +936,8 @@ async function resolveTwitterPublic(
 }
 
 async function resolveTwitterPrimary(
-  status: { user: string; id: string },
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  status: { user: string; id: string }
+): Promise<TwitterResolvedMedia | undefined> {
   const primary = await fetchPublicJson(
     `https://api.fxtwitter.com/${status.user}/status/${status.id}`
   );
@@ -884,27 +957,30 @@ async function resolveTwitterPrimary(
       items.push({
         type: kind,
         url,
-        thumbnail: asHttpUrl(item.thumbnail_url)
+        thumbnail: asHttpUrl(item.thumbnail_url),
+        width: Number(item.width) || undefined,
+        height: Number(item.height) || undefined,
+        duration: Number(item.duration) > 0 ? Number(item.duration) : undefined
       });
     }
     const author = asRecord(tweet.author);
     const screenName = typeof author.screen_name === 'string' ? author.screen_name : status.user;
     const text = typeof tweet.text === 'string' ? tweet.text : '';
-    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+    return {
+      items,
       title: text.slice(0, 200),
       text,
       creator: `@${screenName}`,
       author: typeof author.name === 'string' ? author.name : screenName
-    });
+    };
   }
 
   return undefined;
 }
 
 async function resolveTwitterSecondary(
-  status: { user: string; id: string },
-  type: BtchMediaKind
-): Promise<Record<string, unknown> | undefined> {
+  status: { user: string; id: string }
+): Promise<TwitterResolvedMedia | undefined> {
   const secondary = await fetchPublicJson(
     `https://api.vxtwitter.com/${status.user}/status/${status.id}`
   );
@@ -928,12 +1004,13 @@ async function resolveTwitterSecondary(
     const screenName = typeof secondary.user_screen_name === 'string'
       ? secondary.user_screen_name
       : status.user;
-    return mediaResponse(filterMediaKind(items, type, 'Twitter/X'), {
+    return {
+      items,
       title: text.slice(0, 200),
       text,
       creator: `@${screenName}`,
       author: typeof secondary.user_name === 'string' ? secondary.user_name : screenName
-    });
+    };
   }
 
   return undefined;
@@ -1044,6 +1121,109 @@ class BtchDownloaderService implements IBtchDownloaderService {
   }
 
   /**
+   * Confere que o arquivo de vídeo abre de verdade antes de
+   * entregar sucesso: a URL crua da rede de mídia já voltou
+   * expirada/recusada e a prévia mostrava mídia que não abria, com
+   * o player desabilitado. Sem prova, erro simples — nunca sucesso
+   * quebrado.
+   */
+  private async assertVideoPlayable(url: string): Promise<void> {
+    const probe = async (method: 'HEAD' | 'GET') => {
+      const response = await fetchSafeUrl(url, {
+        method,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: 'video/mp4,*/*',
+          ...(method === 'GET' ? { Range: 'bytes=0-0' } : {})
+        },
+        signal: AbortSignal.timeout(5_000)
+      });
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status, contentType };
+    };
+    try {
+      let result = await probe('HEAD');
+      if ([403, 405, 501].includes(result.status)) result = await probe('GET');
+      const playable = (result.status === 200 || result.status === 206)
+        && !result.contentType.includes('text/html');
+      if (!playable) {
+        throw new WarningError('Não foi possível obter o vídeo desta publicação agora. Tente novamente.', 502);
+      }
+    } catch (error) {
+      if (error instanceof WarningError) throw error;
+      throw new WarningError('Não foi possível obter o vídeo desta publicação agora. Tente novamente.', 502);
+    }
+  }
+
+  /**
+   * Entrega do X/Twitter no mesmo contrato dos demais downloads:
+   * link assinado daqui (nunca URL crua da rede de mídia, que pode
+   * expirar ou ser recusada na prévia), mensagem, mediaType,
+   * metadados reais e todas as fotos em `images`/`media`. Vídeo só
+   * sai depois da prova de que o arquivo abre.
+   */
+  private async deliverTwitter(
+    resolved: TwitterResolvedMedia,
+    type: BtchMediaKind,
+    baseUrl: string
+  ): Promise<Record<string, unknown>> {
+    const filtered = filterMediaKind(resolved.items, type, 'Twitter/X');
+    await Promise.all(filtered
+      .filter(item => item.type === 'video' || (item.type === 'gif' && /\.mp4(?:[?#]|$)/i.test(item.url)))
+      .map(item => this.assertVideoPlayable(item.url)));
+    const storedItems = await Promise.all(filtered.slice(0, 20).map(async item => {
+      const stored = await storageService.registerRemote(
+        item.url,
+        item.type,
+        item.type === 'video' ? 'mp4' : item.type === 'gif' ? 'gif' : 'jpg'
+      );
+      // Gif da publicação vem como vídeo curto MP4: na lista de
+      // mídias ele entra como vídeo, para tocar na prévia em vez de
+      // virar imagem quebrada.
+      const displayType = item.type === 'gif' && /\.mp4(?:[?#]|$)/i.test(item.url)
+        ? 'video' as const
+        : item.type;
+      return { ...item, type: displayType, url: storageService.signedUrl(baseUrl, stored.filename) };
+    }));
+    const first = storedItems[0];
+    const images = storedItems.filter(item => item.type !== 'video').map(item => item.url);
+    const thumbnail = first.thumbnail ?? (first.type !== 'video' ? first.url : undefined);
+    const metadata = cleanMetadata({
+      title: resolved.text || resolved.title,
+      author: resolved.author || resolved.creator,
+      thumbnail,
+      duration: first.duration
+    });
+    return {
+      status: true,
+      success: true,
+      message: first.type === 'video'
+        ? 'link do vídeo pronto para baixar!'
+        : images.length > 1
+          ? 'álbum baixado com sucesso!'
+          : first.type === 'gif'
+            ? 'gif baixado com sucesso!'
+            : 'imagem baixada com sucesso!',
+      type: first.type,
+      mediaType: first.type,
+      downloadUrl: first.url,
+      download: first.url,
+      ...(first.type === 'video' ? { video: first.url } : { image: first.url }),
+      images,
+      total: storedItems.length,
+      media: storedItems,
+      url: storedItems.map(item => ({ type: item.type, url: item.url, thumbnail: item.thumbnail })),
+      thumbnail: thumbnail ?? null,
+      title: resolved.title,
+      text: resolved.text,
+      creator: resolved.creator,
+      author: resolved.author,
+      metadata
+    };
+  }
+
+  /**
    * Entrega do Drive: mídia (vídeo, áudio, imagem, gif) vira link
    * assinado daqui, como os demais downloads, para tocar/mostrar no
    * player próprio; documento e planilha mantêm o link de download
@@ -1051,30 +1231,35 @@ class BtchDownloaderService implements IBtchDownloaderService {
    */
   private async deliverDrive(
     normalized: Record<string, unknown>,
-    baseUrl: string
+    baseUrl: string,
+    alreadyProbed = false
   ): Promise<Record<string, unknown>> {
     const mediaType = normalized.mediaType as DriveFileKind | undefined;
     const downloadUrl = asHttpUrl(normalized.downloadUrl);
     if (!mediaType || mediaType === 'file' || !downloadUrl) return normalized;
     const filename = typeof normalized.filename === 'string' ? normalized.filename : '';
     const extension = filename.split('.').pop()?.toLowerCase();
-    try {
-      const stored = await storageService.registerRemote(downloadUrl, mediaType, extension);
-      const signed = storageService.signedUrl(baseUrl, stored.filename);
-      const data = asRecord(normalized.data);
-      return {
-        ...normalized,
-        downloadUrl: signed,
-        previewUrl: signed,
-        download: signed,
-        url: signed,
-        data: { ...data, downloadUrl: signed, previewUrl: signed }
-      };
-    } catch {
-      // Sem o link assinado, o download direto continua válido e o
-      // player usa ele mesmo; nunca trocar por prévia incorporada.
-      return normalized;
+    // Mídia só sai com o arquivo provado: endereço que responde
+    // página (confirmação, login) viraria prévia quebrada com
+    // sucesso na resposta.
+    const probe = alreadyProbed ? { ok: true } : await probeDriveFile(downloadUrl);
+    if (!probe.ok) {
+      throw new WarningError(
+        'Não foi possível obter o arquivo agora. Confira se ele está compartilhado como "qualquer pessoa com o link" e tente novamente.',
+        502
+      );
     }
+    const stored = await storageService.registerRemote(downloadUrl, mediaType, extension);
+    const signed = storageService.signedUrl(baseUrl, stored.filename);
+    const data = asRecord(normalized.data);
+    return {
+      ...normalized,
+      downloadUrl: signed,
+      previewUrl: signed,
+      download: signed,
+      url: signed,
+      data: { ...data, downloadUrl: signed, previewUrl: signed }
+    };
   }
 
   async download(
@@ -1106,9 +1291,21 @@ class BtchDownloaderService implements IBtchDownloaderService {
   ): Promise<Record<string, unknown>> {
     const downloader = DOWNLOADERS[platform];
 
-    // Documento nativo do Drive: exportação direta, sem provedor.
-    if (platform === 'google-drive' && driveNativeExport(url)) {
-      return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
+    // Drive: o link natural de compartilhamento resolve direto,
+    // sem provedor — arquivo comum, documento nativo e documento
+    // nativo no formato de arquivo. O provedor secundário é só a
+    // reserva quando a resolução direta não reconhece o arquivo.
+    let driveDirectError: unknown;
+    if (platform === 'google-drive') {
+      try {
+        return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl, true);
+      } catch (error) {
+        if (error instanceof WarningError && error.statusCode === 422 && isDriveFolderUrl(url)) {
+          throw error;
+        }
+        driveDirectError = error;
+        Logger.warning('Resolução direta do Drive falhou; usando provedor secundário.', 'Provedor');
+      }
     }
 
     // Threads: a página pública é lida em paralelo com a instância
@@ -1185,8 +1382,8 @@ class BtchDownloaderService implements IBtchDownloaderService {
     // mídias; o provedor secundário só entra se ela falhar (ele já
     // devolveu sucesso vazio para publicação com fotos).
     if (platform === 'twitter') {
-      const resolved = await resolveTwitterPublic(url, type);
-      if (resolved) return resolved;
+      const resolved = await resolveTwitterPublic(url);
+      if (resolved) return this.deliverTwitter(resolved, type, baseUrl);
       Logger.warning('Resolução pública do Twitter/X falhou; usando provedor secundário.', 'Provedor');
     }
     if (activeCalls >= MAX_CONCURRENT_CALLS) {
@@ -1248,28 +1445,22 @@ class BtchDownloaderService implements IBtchDownloaderService {
       if (platform === 'google-drive') {
         return this.deliverDrive(normalizeDriveResponse(clean, url), baseUrl);
       }
-      return normalizeTwitterResponse(clean, type);
+      const normalized = normalizeTwitterResponse(clean, 'auto');
+      return this.deliverTwitter({
+        items: (normalized.media as NormalizedMediaItem[] | undefined) ?? [],
+        title: typeof normalized.title === 'string' ? normalized.title : undefined,
+        creator: typeof normalized.creator === 'string' ? normalized.creator : undefined
+      }, type, baseUrl);
     } catch (error) {
       if (error instanceof InvalidParameterError) throw error;
 
-      // Google Drive: quando o provedor secundário falha, resolve o
-      // arquivo público direto (sem provedor). Se o fallback também
-      // falhar, devolve o erro original do provedor.
-      if (platform === 'google-drive') {
-        try {
-          Logger.info('Provedor do Google Drive falhou; tentando resolução direta do arquivo público.', 'Provedor');
-          return this.deliverDrive(normalizeDriveResponse(await resolveDriveFileDirect(url), url), baseUrl);
-        } catch (fallbackError) {
-          // Arquivo não público é resposta definitiva e acionável:
-          // ela vale mais que o erro genérico do provedor.
-          if (fallbackError instanceof WarningError && fallbackError.statusCode === 422) {
-            throw fallbackError;
-          }
-          Logger.error(
-            `Falha na resolução direta do Google Drive: ${fallbackError instanceof Error ? fallbackError.message : 'erro desconhecido'}`,
-            'Provedor'
-          );
-        }
+      // Drive: provedor também falhou. Arquivo não público é
+      // resposta definitiva e acionável: ela vale mais que o erro
+      // genérico do provedor.
+      if (platform === 'google-drive'
+        && driveDirectError instanceof WarningError
+        && driveDirectError.statusCode === 422) {
+        throw driveDirectError;
       }
 
       // A página pública confirmou a mídia, só não é do tipo
