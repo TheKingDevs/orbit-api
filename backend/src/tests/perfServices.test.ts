@@ -149,18 +149,20 @@ describe('IA de texto com hedge', () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return chatResponse('O texto repete a mesma frase de teste sobre conteúdo suficiente para resumir do começo ao fim, sem acrescentar informações novas, exemplos diferentes ou conclusões ao longo dos nove mil caracteres apresentados para análise.');
+      return chatResponse('A cidade decidiu modernizar o ponto de embarque das balsas, com nova cobertura, bilheteria reorganizada e acesso mais simples para quem chega de ônibus ou a pé. Quem vende no mercado percebeu sábados e domingos bem mais cheios, com filas nas bancas de peixe, frutas e artesanato durante quase toda a manhã. Os moradores acompanham as obras com expectativa, porque o entorno também ganhará iluminação, bancos e ciclovia contínua. O ajardinamento da beira-mar tem entrega prevista para junho de 2028, fechando o conjunto de melhorias anunciado para a orla.');
     }) as unknown as typeof fetch;
 
-    const text = 'Frase de teste com conteúdo suficiente para resumir. '.repeat(170).slice(0, 9000);
+    const text = (
+      'A prefeitura anunciou a reforma do terminal de balsas da cidade. '.repeat(50) +
+      'Os comerciantes do mercado relatam movimento maior aos fins de semana. '.repeat(50) +
+      'A obra de paisagismo da orla deve terminar em junho de 2028. '.repeat(50)
+    ).slice(0, 9000);
     const summary = await SummarizationService.summarize(text, {
       language: 'pt',
       style: 'paragraph',
       length: 'medium'
     } as never);
-    // A validação nova pode recusar a resposta repetitiva da IA e cair para
-    // o resumo do servidor; o que este teste prova é a chamada única.
-    expect(summary.length).toBeGreaterThan(0);
+    expect(summary).toContain('junho de 2028');
     expect(calls).toBe(1);
   });
 });
